@@ -174,6 +174,38 @@ TEST(DamnCore, regrows_keep_values)
 #endif
 }
 
+// fills of raw memory as its spec: the first n set, the one after untouched (zero: a memset on
+//  the device, else a kernel)
+template<AllocationSpec spec>
+void check_mem_fills()
+{
+    for (double const val : {0.0, 1.5})
+        for (bool const async : {false, true})
+        {
+            damn::Vector<double, spec> v(101, 7.0);
+            if (async)
+            {
+                mem::fill_async<spec>(v.data(), 100, val);
+                DAMN_WITH_MKN_GPU(mkn::gpu::sync());
+            }
+            else
+                mem::fill<spec>(v.data(), 100, val);
+            for (std::size_t i = 0; i < 100; ++i)
+                EXPECT_EQ(v[i], val);
+            EXPECT_EQ(v[100], 7.0);
+        }
+}
+
+TEST(DamnCore, mem_fills)
+{
+    check_mem_fills<damn::Allocators::cpu>();
+    check_mem_fills<damn::Allocators::aligned>();
+#if DAMN_HAVE_MKN_GPU
+    check_mem_fills<damn::AllocationSpec{damn::Allocators::device, false}>();
+    check_mem_fills<damn::Allocators::device>();
+#endif
+}
+
 } // namespace damn::core
 
 // DAMN_DEBUG_DO: on unless NDEBUG; DAMN_SUPER_DEBUG_DO: only with -DDAMN_SUPER_DEBUG
