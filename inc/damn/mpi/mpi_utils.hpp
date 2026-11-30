@@ -6,11 +6,11 @@
 // and std::array; all_get_from(rank, fn) broadcasts fn's result on rank to every rank
 
 #include "damn/core/def.hpp"
-#include "damn/core/memory/span.hpp"
 
 #include "damn/mpi/damn_mpi.hpp" // IWYU pragma: keep
 
 #include "mkn/kul/meta.hpp"
+#include "mkn/kul/span.hpp"
 #include "mkn/kul/std/vector.hpp"
 
 #include <algorithm>
@@ -177,16 +177,20 @@ MKN_KUL_FN_SIG_RET std::vector<Vector> collectVector(Vector const& sendBuff, int
     return collected;
 }
 
+// every rank's sendBuff, in one buffer: a span per rank
 template<typename T, typename Vector>
-MKN_KUL_FN_SIG_RET core::SpanSet<T, int> collectSpanSet(Vector const& sendBuff, int mpi_size = 0)
+MKN_KUL_FN_SIG_RET auto collectSpanSet(Vector const& sendBuff, int mpi_size = 0)
 {
     if (mpi_size == 0)
         MPI_Comm_size(MPI_COMM_WORLD, &mpi_size);
 
-    core::SpanSet<T, int> rcvBuff{collect(static_cast<int>(sendBuff.size()), mpi_size)};
-    _collect_vector<T>(sendBuff, rcvBuff, rcvBuff.sizes, rcvBuff.displs, mpi_size);
+    std::vector<int> const sizes  = collect(static_cast<int>(sendBuff.size()), mpi_size);
+    std::vector<int> const displs = mkn::kul::displacementFrom(sizes);
+    std::vector<T> rcvBuff(
+        static_cast<std::size_t>(std::accumulate(sizes.begin(), sizes.end(), 0)));
+    _collect_vector<T>(sendBuff, rcvBuff, sizes, displs, mpi_size);
 
-    return rcvBuff;
+    return mkn::kul::owned_span_set<T, int>(std::move(rcvBuff), sizes);
 }
 
 
@@ -213,8 +217,7 @@ MKN_KUL_FN_SIG_RET auto collectArrays(std::array<T, size> const& arr, int mpi_si
 
 
 template<typename Vector>
-MKN_KUL_FN_SIG_RET core::SpanSet<typename Vector::value_type, int> collect_raw(Vector const& data,
-                                                                               int mpi_size)
+MKN_KUL_FN_SIG_RET auto collect_raw(Vector const& data, int mpi_size)
 {
     if (mpi_size == 0)
         MPI_Comm_size(MPI_COMM_WORLD, &mpi_size);

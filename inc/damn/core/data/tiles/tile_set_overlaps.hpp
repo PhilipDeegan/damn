@@ -10,6 +10,7 @@
 #include "damn/core/memory/span.hpp"
 
 #include "mkn/kul/math.hpp"
+#include "mkn/kul/span.hpp"
 
 #include <cassert>
 #include <cstddef>
@@ -44,7 +45,7 @@ struct NdSpanSet
     Box<std::uint32_t, dim> box_;
     std::vector<T> vec;
     std::vector<default_span_size_t> displs;
-    NdArrayVector<dim, Span<T>> cells{box_.shape()};
+    NdArrayVector<dim, mkn::kul::Span<T, default_span_size_t>> cells{box_.shape()};
 };
 
 template<std::size_t dim>
@@ -72,7 +73,7 @@ struct TileBoxSpanSet
     TileSet<Box<int, dim>> tiles{box_};
     std::vector<Tile_t*> vec;
     std::vector<default_span_size_t> displs;
-    NdArrayVector<dim, Span<Tile_t*>> cells{ghost_box_.shape()};
+    NdArrayVector<dim, mkn::kul::Span<Tile_t*, default_span_size_t>> cells{ghost_box_.shape()};
 };
 
 
@@ -102,10 +103,10 @@ auto make_nd_span_set_from(GridLayout_t const& layout, auto const ghostboxer)
 
     std::size_t offset = 0;
     for_each_point(patch_ghost_box, [&](auto const& bix) {
-        spanset.cells(bix).s = tiles_per_cell(bix);
+        spanset.cells(bix).set_size(tiles_per_cell(bix));
         auto const idx       = NdArrViewer::idx(patch_ghost_box.shape(), *bix);
         spanset.displs[idx]  = offset;
-        offset += spanset.cells(bix).s;
+        offset += spanset.cells(bix).size();
     });
 
     tiles_per_cell.zero();
@@ -117,8 +118,8 @@ auto make_nd_span_set_from(GridLayout_t const& layout, auto const ghostboxer)
     });
 
     for_each_point(patch_ghost_box, [&](auto const& bix) {
-        spanset.cells(bix).ptr
-            = &spanset.vec[spanset.displs[NdArrViewer::idx(patch_ghost_box.shape(), *bix)]];
+        spanset.cells(bix).set_data(
+            &spanset.vec[spanset.displs[NdArrViewer::idx(patch_ghost_box.shape(), *bix)]]);
     });
 
     return spanset;
@@ -163,10 +164,10 @@ auto make_nd_span_set_from(TileSet_t& tiles, GridLayout_t const& layout, auto&& 
 
     std::size_t offset = 0;
     for_each_point(patch_ghost_box, [&](auto const& bix) {
-        spanset.cells(bix).s = tiles_per_cell(bix);
+        spanset.cells(bix).set_size(tiles_per_cell(bix));
         auto const idx       = NdArrViewer::idx(patch_ghost_box.shape(), *bix);
         spanset.displs[idx]  = offset;
-        offset += spanset.cells(bix).s;
+        offset += spanset.cells(bix).size();
     });
 
     tiles_per_cell.zero();
@@ -178,8 +179,8 @@ auto make_nd_span_set_from(TileSet_t& tiles, GridLayout_t const& layout, auto&& 
     });
 
     for_each_point(patch_ghost_box, [&](auto const& bix) {
-        spanset.cells(bix).ptr
-            = &spanset.vec[spanset.displs[NdArrViewer::idx(patch_ghost_box.shape(), *bix)]];
+        spanset.cells(bix).set_data(
+            &spanset.vec[spanset.displs[NdArrViewer::idx(patch_ghost_box.shape(), *bix)]]);
     });
 
     return spanset;

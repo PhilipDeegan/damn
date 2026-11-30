@@ -3,7 +3,6 @@
 
 #include "damn/core/data/ndarray/ndarray_view.hpp"
 #include "damn/core/memory/allocators.hpp"
-#include "damn/core/memory/span.hpp"
 #include "damn/core/vector.hpp"
 
 #include "mkn/kul/math.hpp"
@@ -25,24 +24,28 @@ struct NdArrayConsts
 {
     auto static constexpr allocator_mode = allocator_mode_;
 
-    using vector_t  = Vector<Type, allocator_mode_>;
-    using stack_var = StackVar<vector_t>;
+    using vector_t = Vector<Type, allocator_mode_>;
 };
 
 
+// an NdArrayView over its own vector: the view is re-pointed at the vector in every constructor
+//  and assignment (the vector, a member, is made after the view)
 template<std::size_t dim, typename Type = double, bool c_ordering = true,
          auto allocator_mode_ = AllocatorMode::CPU,
          typename Consts      = NdArrayConsts<Type, allocator_mode_>>
-class NdArrayVector : public Consts::stack_var, public NdArrayView<dim, Type>
+class NdArrayVector : public NdArrayView<dim, Type>
 {
+    using vector_t = typename Consts::vector_t;
+
+    template<std::size_t, typename, bool, auto, typename>
+    friend class NdArrayVector;
+
 public:
     auto static constexpr allocator_mode = allocator_mode_;
     auto static constexpr dimension      = dim;
     static constexpr bool is_c_ordered   = c_ordering;
 
-    using Storage = typename Consts::stack_var;
-    using View    = NdArrayView<dim, Type>;
-    using Storage::var;
+    using View       = NdArrayView<dim, Type>;
     using value_type = Type;
     using View::data;
     using View::shape;
@@ -54,9 +57,9 @@ public:
 
     explicit NdArrayVector(std::array<std::uint32_t, dim> const& ncells,
                            std::optional<Type> const& value = std::nullopt)
-        : Storage{[&] {
-            using vector_t = typename Consts::vector_t;
-            auto const n   = mkn::kul::math::product(ncells);
+        : View{nullptr, ncells}
+        , var_{[&] {
+            auto const n = mkn::kul::math::product(ncells);
             if constexpr (std::is_trivially_copyable_v<Type>) // a device fill
                 return value ? vector_t(n, *value) : vector_t(n);
             else
@@ -65,8 +68,8 @@ public:
                 return vector_t(n);
             }
         }()}
-        , View{Storage::var.data(), ncells}
     {
+        View::reset(var_, ncells);
     }
 
     template<typename... Nodes>
@@ -78,73 +81,69 @@ public:
     }
 
 
-
     NdArrayVector(NdArrayVector const& that)
-        : Storage{that.var}
-        , View{Storage::var.data(), that.shape()}
+        : View{that}
+        , var_{that.var_}
     {
+        View::reset(var_, that.shape());
     }
 
+    NdArrayVector(NdArrayVector&& that)
+        : View{that}
+        , var_{std::move(that.var_)}
+    {
+        View::reset(var_, View::shape());
+    }
 
     template<std::size_t d, typename T, bool c, auto a, typename C>
     NdArrayVector(NdArrayVector<d, T, c, a, C>&& that)
-        : Storage{[&] {
-            using vector_t = typename Consts::vector_t;
-            if constexpr (std::is_same_v<vector_t, std::decay_t<decltype(that.var)>>)
-                return std::move(that.var);
+        : View{nullptr, that.shape()}
+        , var_{[&] {
+            if constexpr (std::is_same_v<vector_t, std::decay_t<decltype(that.var_)>>)
+                return std::move(that.var_);
             else
-                return vector_t(that.var);
+                return vector_t(that.var_);
         }()}
-        , View{Storage::var.data(), that.shape()}
     {
+        View::reset(var_, that.shape());
     }
-
-
-
-    NdArrayVector(NdArrayVector&& that) = default;
 
 
     auto& operator=(std::array<std::uint32_t, dim> const& ncells)
     {
-        Storage::var = typename Consts::vector_t(mkn::kul::math::product(ncells));
-        View::reset(this->var, ncells);
+        var_ = vector_t(mkn::kul::math::product(ncells));
+        View::reset(var_, ncells);
         return *this;
     }
 
-
     auto& operator=(NdArrayVector const& that)
     {
-        this->var = that.var;
-
-        View::reset(this->var, that.shape());
-
+        var_ = that.var_;
+        View::reset(var_, that.shape());
         return *this;
     }
 
     auto& operator=(NdArrayVector&& that)
     {
-        this->var = std::move(that.var);
-
-        View::reset(this->var, that.shape());
-
+        auto const shape_ = that.shape();
+        var_              = std::move(that.var_);
+        View::reset(var_, shape_);
         return *this;
     }
-
-
 
 
     void zero()
     {
         if (size() == 0)
             return;
-        this->var.fill(0);
+        var_.fill(0);
     }
 
 
-    auto& vector() { return Storage::var; }
-    auto& vector() const { return Storage::var; }
+    auto& vector() { return var_; }
+    auto& vector() const { return var_; }
 
-    void reset() { View::reset(this->var, shape()); }
+    void reset() { View::reset(var_, shape()); }
 
     View const& view() const { return *this; }
     View& view() { return *this; }
@@ -158,6 +157,9 @@ public:
         View::reshape(shape);
         return *this;
     }
+
+private:
+    vector_t var_;
 };
 
 
