@@ -5,6 +5,7 @@
 
 #include "damn/core/def.hpp"
 #include "damn/core/def/damn_config.hpp"
+
 #include "mkn/kul/span.hpp"
 
 #include <array>
