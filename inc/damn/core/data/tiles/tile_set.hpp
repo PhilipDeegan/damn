@@ -27,7 +27,8 @@
 namespace damn::core
 {
 
-template<typename Tile, typename Span_t = Span<Tile>, typename CellSpan_t = Span<Tile*>>
+template<typename Tile, typename Span_t = mkn::kul::Span<Tile, default_span_size_t>,
+         typename CellSpan_t = mkn::kul::Span<Tile*, default_span_size_t>>
 class TileSetView
 {
 public:
@@ -95,7 +96,7 @@ public:
             reset(i, tileset[i]);
     }
 
-    void reset() { tiles_.ptr = nullptr; }
+    void reset() { tiles_.set_data(nullptr); }
 
 protected:
     auto cell_idx(auto const&... ijk) const DAMN_ALL

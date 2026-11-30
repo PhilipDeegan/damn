@@ -143,12 +143,12 @@ TEST(MPICollect, collectVector)
 
 TEST(MPICollect, collect_raw_and_collectSpanSet)
 {
-    auto const check = [](auto const& spans) {
-        ASSERT_EQ(spans.sizes.size(), static_cast<std::size_t>(mpi::size()));
+    auto const check = [](auto const& spans) { // a shared_ptr to a span per rank
+        ASSERT_EQ(spans->spans(), static_cast<std::size_t>(mpi::size()));
         for (int i = 0; i < mpi::size(); ++i)
         {
             auto const expected = vector_for(i);
-            auto const span     = spans[i];
+            auto const span     = (*spans)[i];
             ASSERT_EQ(static_cast<std::size_t>(span.size()), expected.size());
             EXPECT_TRUE(std::equal(span.begin(), span.end(), expected.begin()));
         }

@@ -280,6 +280,13 @@ public:
             else
                 return mpi::collect(data, mpi_size);
         }();
+        // collect_raw: a span set behind a shared_ptr, collect: a vector
+        auto const value_of = [&](int const i) -> decltype(auto) {
+            if constexpr (data_is_vector)
+                return (*values)[i];
+            else
+                return values[i];
+        };
         auto const paths = mpi::collect(path, mpi_size);
 
         for (int i = 0; i < mpi_size; ++i)
@@ -292,13 +299,13 @@ public:
                 && h5file_.getObjectType(keyPath) == HighFive::ObjectType::Dataset)
             {
                 if (!h5file_.getDataSet(keyPath).hasAttribute(key))
-                    doAttribute(h5file_.getDataSet(keyPath), key, values[i]);
+                    doAttribute(h5file_.getDataSet(keyPath), key, value_of(i));
             }
             else // group
             {
                 createGroupsToDataSet(keyPath + "/dataset");
                 if (!h5file_.getGroup(keyPath).hasAttribute(key))
-                    doAttribute(h5file_.getGroup(keyPath), key, values[i]);
+                    doAttribute(h5file_.getGroup(keyPath), key, value_of(i));
             }
         }
     }
