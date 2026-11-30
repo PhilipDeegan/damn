@@ -13,9 +13,9 @@
 #include "damn/core/memory/span.hpp"
 #include "damn/core/vector.hpp"
 #include "tile_set_mapper.hpp"
-
 #include "mkn/kul/for.hpp"
 #include "mkn/kul/math.hpp"
+#include "mkn/kul/span.hpp"
 
 #include <algorithm>
 #include <array>

@@ -5,17 +5,12 @@
 
 #include "damn/core/def.hpp"
 #include "damn/core/def/damn_config.hpp"
-
 #include "mkn/kul/span.hpp"
-#include "mkn/kul/std/vector.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
-#include <numeric>
 #include <type_traits>
-#include <utility>
 #include <vector>
 
 
