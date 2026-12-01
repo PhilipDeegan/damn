@@ -21,8 +21,7 @@ permissions:
 env:
   OMPI_ALLOW_RUN_AS_ROOT: 1
   OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: 1
-  CURL_GET: curl -fL --retry 3 --retry-delay 2
-  PATH_GET: https://github.com/mkn/mkn/releases/latest/download
+  CURL_GET: curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors
 
 jobs:
   # CUDA on a simulated NVIDIA H100, clang (the image's nvcc is not used). The simulator needs a
@@ -41,7 +40,7 @@ jobs:
       run: |
         # clang 22 (apt.llvm.org): clang 21, Ubuntu 26.04's, cannot compile CUDA 13's headers
         apt-get update && apt-get install -y curl wget gnupg lsb-release software-properties-common libnuma-dev
-        curl -fsSLo llvm.sh https://apt.llvm.org/llvm.sh && bash llvm.sh 22
+        $CURL_GET -o llvm.sh https://apt.llvm.org/llvm.sh && bash llvm.sh 22
         ln -sf /usr/bin/clang-22 /usr/local/bin/clang
         ln -sf /usr/bin/clang++-22 /usr/local/bin/clang++
         ln -sf /usr/bin/llvm-ar-22 /usr/local/bin/llvm-ar # the profiles' archiver
@@ -62,8 +61,7 @@ jobs:
         grep -n "^path:\|cuda.arch" res/mkn/clang_cuda_ci.yaml
         sed -e "s/^super: clang_cuda$/super: clang_cuda_ci/" \
           res/mkn/clang_cuda_mpi.yaml > res/mkn/clang_cuda_mpi_ci.yaml
-        $CURL_GET -o mkn $PATH_GET/mkn_nix
-        chmod +x mkn && mv mkn /usr/local/bin/mkn
+    - uses: ./.github/actions/mkn
     - name: Build/Test core
       run: |
         KLOG=3 vgpu run mkn clean build test -dtKOqp test_damn_core -x res/mkn/clang_cuda_ci
@@ -100,8 +98,7 @@ jobs:
         #  developer's: CI uses mkn's defaults (~/.maiken/repo, https)
         sed -i -e '/^local:/,+2d' -e '/^remote:/,+2d' res/mkn/hip_thrust_ci.yaml
         cat res/mkn/hip_thrust_ci.yaml
-        $CURL_GET -o mkn $PATH_GET/mkn_nix
-        chmod +x mkn && mv mkn /usr/local/bin/mkn
+    - uses: ./.github/actions/mkn
     - name: Build/Test core
       run: |
         KLOG=3 vgpu run mkn clean build test -dtKOqp test_damn_core -x res/mkn/hip_thrust_ci

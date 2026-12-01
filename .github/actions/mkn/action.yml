@@ -1,0 +1,13 @@
+name: mkn
+description: >-
+  mkn's latest release on PATH (curl retried on every error: a release download can fail with
+  codes --retry skips)
+
+runs:
+  using: composite
+  steps:
+  - shell: bash
+    run: |
+      curl -fsSL --retry 5 --retry-delay 5 --retry-all-errors -o mkn https://github.com/mkn/mkn/releases/latest/download/mkn_nix
+      chmod +x mkn && mkdir -p "$RUNNER_TEMP/mkn" && mv mkn "$RUNNER_TEMP/mkn/"
+      echo "$RUNNER_TEMP/mkn" >> $GITHUB_PATH
