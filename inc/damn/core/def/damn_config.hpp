@@ -2,7 +2,8 @@
 #define DAMN_CORE_DEF_DAMN_CONFIG_HPP
 
 
-// mkn.gpu first: it defines MKN_KUL_FN_SIG_ALL (device functions) before mkn.avx includes mkn.kul
+// mkn.kul's device signatures (MKN_KUL_FN_SIG_ALL): the GPU settings' cxx.flags, so these need no
+//  particular order
 #include "damn/core/def/detail/mkn_avx.hpp"
 #include "damn/core/def/detail/mkn_gpu.hpp"
 
