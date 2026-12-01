@@ -15,8 +15,6 @@ env:
   CCACHE_DISABLE: 1
   OMPI_ALLOW_RUN_AS_ROOT: 1
   OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: 1
-  CURL_GET: curl -fL --retry 3 --retry-delay 2
-  PATH_GET: https://github.com/mkn/mkn/releases/latest/download
 
 jobs:
   build:
@@ -28,13 +26,13 @@ jobs:
     steps:
     - uses: actions/checkout@v4
 
+    - run: apt update && apt install -y curl ccache
+    - uses: ./.github/actions/mkn
+
     - run: |
-        apt update && apt install -y curl ccache
-        $CURL_GET -o mkn $PATH_GET/mkn_nix
-        chmod +x mkn
         # build builds the test executables (bin/<profile>/test), phlop runs them below
         for p in test_damn_core test_damn_mpi test_damn_hdf5; do
-          KLOG=3 ./mkn clean build -dtKOqp $p -W 9 -a "-Wno-unused-parameter -Wno-unused-variable -Wno-error=strict-aliasing" -x res/mkn/mpi
+          KLOG=3 mkn clean build -dtKOqp $p -W 9 -a "-Wno-unused-parameter -Wno-unused-variable -Wno-error=strict-aliasing" -x res/mkn/mpi
         done
 
     # tst/.phlop.exec.yaml: each test once, the mpi ones on 1 rank and most on 2, 3 and 8 (-c 8:
