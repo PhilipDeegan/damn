@@ -30,7 +30,7 @@ MKN_KUL_FN_SIG_RET inline bool env_flag(char const* const name)
 MKN_KUL_FN_SIG_RET inline bool scope_timing_active()
 {
 #if DAMN_HAVE_PHLOP
-    return phlop::mpi::scope_timer().active;
+    return phlop::mpi::para::scope_timer().active;
 #else
     return false;
 #endif
@@ -43,8 +43,8 @@ inline void start_scope_timing(std::string const& file_prefix)
 #if DAMN_HAVE_PHLOP
     int rank = 0;
     MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-    phlop::mpi::scope_timer().file_name(file_prefix + std::to_string(rank) + ".txt").init();
-    phlop::mpi::sync_clock();
+    phlop::mpi::para::scope_timer().file_name(file_prefix + std::to_string(rank) + ".txt").init();
+    phlop::mpi::para::sync_clock();
 #else
     (void)file_prefix;
 #endif
@@ -56,8 +56,8 @@ inline void stop_scope_timing()
 #if DAMN_HAVE_PHLOP
     if (!scope_timing_active())
         return;
-    phlop::mpi::sync_clock();
-    phlop::mpi::shutdown_scope_timer();
+    phlop::mpi::para::sync_clock();
+    phlop::mpi::para::shutdown_scope_timer();
 #endif
 }
 
@@ -66,7 +66,7 @@ inline void stop_scope_timing()
 inline void reset_scope_timing()
 {
 #if DAMN_HAVE_PHLOP
-    phlop::mpi::reset_scope_timer();
+    phlop::mpi::para::reset_scope_timer();
 #endif
 }
 
