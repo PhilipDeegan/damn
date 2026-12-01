@@ -4,11 +4,12 @@
 
 #include "phlop/timing/scope.hpp" // IWYU pragma: keep
 // IWYU pragma: no_include "damn/core/logger.hpp"
-#if __has_include("phlop/timing/mpi_scope_timer.hpp")                                              \
+#if __has_include("phlop/timing/mpi_para_scope_timer.hpp")                                         \
                   and (!defined(DAMN_HAVE_PHLOP) || DAMN_HAVE_PHLOP == 1)
 
 #if __has_include("mpi.h")
-#include "phlop/timing/mpi_scope_timer.hpp" // IWYU pragma: keep
+// scopes open on any thread (e.g. ThreadedStreamLauncher's): one stack per thread
+#include "phlop/timing/mpi_para_scope_timer.hpp" // IWYU pragma: keep
 #else
 #include "phlop/timing/scope_timer.hpp" // IWYU pragma: keep
 #endif
