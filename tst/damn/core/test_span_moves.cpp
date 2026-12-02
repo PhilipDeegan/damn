@@ -11,6 +11,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <numeric>
 #include <stdexcept>
 #include <vector>
@@ -177,6 +178,63 @@ TEST(SpanMoves, construct_run_join)
     std::vector<double> again(4, -1); // one expression
     SpanMoves{std::vector{SpanMove<double>{at(from, 0, 4), at(again, 0, 4)}}}().join();
     EXPECT_EQ(again, iota(4));
+}
+
+// a value whose size is not a power of two: blocks never throw, starts aligned
+TEST(Staging, values_of_any_size)
+{
+    struct V3
+    {
+        double v[3];
+    };
+    Staging<V3, cpu> packed{{1, 2}};
+    packed();
+    EXPECT_EQ(reinterpret_cast<std::uintptr_t>(packed[0].data()) % alignof(V3), 0u);
+    Staging<V3, cpu> aligned{{3, 5}, {}, 32};
+    aligned();
+    for (std::size_t i = 0; i < aligned.size(); ++i)
+        EXPECT_EQ(reinterpret_cast<std::uintptr_t>(aligned[i].data()) % 32, 0u) << i;
+}
+
+TEST(Staging, refuses_sizes_past_size_t)
+{
+    auto constexpr max = (std::numeric_limits<std::size_t>::max)();
+    EXPECT_THROW((Staging<double, cpu>{{max}}()), std::length_error);
+    EXPECT_THROW((Staging<double, cpu>{{max / 8 - 1, max / 8 - 1}}()), std::length_error); // total
+}
+
+// a move joins a wave only if no source in it, its own wave's included, is in its way: the first
+//  move's source is the second's destination, so the second waits for the next wave
+TEST(SpanMoves, a_wave_holds_no_move_onto_its_own_sources)
+{
+    auto block = iota(9);
+    std::vector moves{SpanMove<double>{at(block, 0, 3), at(block, 3, 3)},
+                      SpanMove<double>{at(block, 6, 3), at(block, 0, 3)}};
+    std::vector<SpanMove<double>> wave;
+    detail::take_wave(moves, wave);
+    ASSERT_EQ(wave.size(), 1u);
+    EXPECT_EQ(wave[0].to.data(), block.data() + 3);
+    detail::take_wave(moves, wave);
+    ASSERT_EQ(wave.size(), 1u);
+    EXPECT_EQ(wave[0].to.data(), block.data());
+    EXPECT_TRUE(moves.empty());
+}
+
+// the same on the pools' threads, values checked
+TEST(SpanMoves, a_wave_keeps_its_own_sources)
+{
+    auto& pools = ThreadPool::INSTANCE();
+    pools.configure(2, 2);
+    std::size_t constexpr n = std::size_t{1} << 20;
+    auto block              = iota(3 * n);
+    SpanMoves{std::vector{SpanMove<double>{at(block, 0, n), at(block, n, n)},
+                          SpanMove<double>{at(block, 2 * n, n), at(block, 0, n)}}}();
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        ASSERT_EQ(block[n + i], static_cast<double>(i)) << i;
+        ASSERT_EQ(block[i], static_cast<double>(2 * n + i)) << i;
+    }
+    pools.configure(1, 1);
 }
 
 TEST(SpanMoves, across_blocks_and_in_place)

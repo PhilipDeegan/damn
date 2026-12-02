@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <list>
 #include <optional>
 #include <stdexcept>
@@ -39,8 +40,10 @@ namespace damn::core::mem::detail
 // spans taken in turn from swap's spans (first fit: memory nothing reads meanwhile, apart from
 //  the values moved), else from blocks of their own: one per take that fits nowhere, or one for
 //  all of a take_all's that do not. Each span starts align bytes aligned (default_align: the
-//  memory's), a staged span the patch slice it stands for. Raw values: trivially copyable,
-//  copied as bytes on the device too
+//  memory's; at least the values' own alignment), a staged span the patch slice it stands for:
+//  from the swap at its first value so aligned (a span with none is skipped), from a block of its
+//  own always (bytes, the values created in them). Raw values: trivially copyable, copied as
+//  bytes on the device too. Sizes padded past std::size_t: std::length_error
 template<typename T, AllocationSpec spec = {}>
 class SwapSpace
 {
@@ -51,10 +54,10 @@ public:
     explicit SwapSpace(mkn::kul::SpanSet<T> swap = {},
                        std::size_t const align   = default_align(spec))
         : swap_{std::move(swap)}
-        , align_{(std::max)(align, sizeof(T))} // at least the values' own
+        , align_{(std::max)(align, alignof(T))} // at least the values' own
     {
-        if (align_ % sizeof(T))
-            throw std::invalid_argument("SwapSpace: align not a whole number of values");
+        if (align_ % alignof(T))
+            throw std::invalid_argument("SwapSpace: align not a multiple of the values'");
     }
 
     // the swap's spans free for takes, none taken
@@ -83,7 +86,7 @@ public:
     {
         if (auto const span = from_swap_(n))
             return *span;
-        return {block_(n), n};
+        return {reinterpret_cast<T*>(block_(bytes_(n))), n};
     }
 
     // every one of a take_all's spans assigned before read: unset until then
@@ -95,17 +98,20 @@ public:
         Spans_t out;
         out.resize(sizes.size(), /*copy=*/false);
         std::vector<std::size_t> missed;
-        std::size_t total = 0;
+        std::size_t total = 0; // bytes, each span's start aligned
         for (std::size_t i = 0; i < sizes.size(); ++i)
             if (auto const span = from_swap_(sizes[i]))
                 out[i] = *span;
             else
-                missed.push_back(i), total += aligned_(sizes[i]);
+                missed.push_back(i), total = add_(total, padded_(bytes_(sizes[i])));
         if (!missed.empty())
         {
             auto* at = block_(total);
             for (auto const i : missed)
-                out[i] = {at, sizes[i]}, at += aligned_(sizes[i]);
+            {
+                out[i] = {reinterpret_cast<T*>(at), sizes[i]};
+                at += padded_(bytes_(sizes[i]));
+            }
         }
         return out;
     }
@@ -114,54 +120,60 @@ public:
     MKN_KUL_FN_SIG_RET bool allocated() const { return !owned_.empty(); }
 
 private:
-    // n values and what is left to the next align boundary after them
-    std::size_t aligned_(std::size_t const n) const
+    // a + b, std::length_error past std::size_t
+    static std::size_t add_(std::size_t const a, std::size_t const b)
     {
-        auto const values = align_ / sizeof(T);
-        return (n + values - 1) / values * values;
+        if (b > (std::numeric_limits<std::size_t>::max)() - a)
+            throw std::length_error("SwapSpace: a size past std::size_t");
+        return a + b;
+    }
+    static std::size_t bytes_(std::size_t const n)
+    {
+        if (n > (std::numeric_limits<std::size_t>::max)() / sizeof(T))
+            throw std::length_error("SwapSpace: a size past std::size_t");
+        return n * sizeof(T);
+    }
+    // bytes up to the next align boundary after them
+    std::size_t padded_(std::size_t const bytes) const
+    {
+        return add_(bytes, (align_ - bytes % align_) % align_);
     }
 
-    // values from p to its next align boundary: none when not a whole number of values
-    std::optional<std::size_t> skip_(T const* const p) const
-    {
-        auto const bytes = (align_ - reinterpret_cast<std::uintptr_t>(p) % align_) % align_;
-        if (bytes % sizeof(T))
-            return std::nullopt;
-        return bytes / sizeof(T);
-    }
-
-    // first fit from a swap span's first aligned value
+    // first fit from a swap span's first value aligned (stepping a value at a time: a span whose
+    //  values never land on a boundary is skipped)
     std::optional<mkn::kul::Span<T>> from_swap_(std::size_t const n)
     {
         for (auto& span : free_)
         {
-            auto const skip = skip_(span.data());
-            if (!skip or span.size() < *skip or span.size() - *skip < n)
+            auto const addr = reinterpret_cast<std::uintptr_t>(span.data());
+            std::optional<std::size_t> skip;
+            for (std::size_t k = 0; k <= align_ / alignof(T) and k < span.size() and !skip; ++k)
+                if ((addr + k * sizeof(T)) % align_ == 0)
+                    skip = k;
+            if (!skip or span.size() - *skip < n)
                 continue;
             mkn::kul::Span<T> const taken{span.data() + *skip, n};
-            auto const used = (std::min)(span.size(), *skip + aligned_(n));
-            span            = mkn::kul::Span<T>{span.data() + used, span.size() - used};
+            span = mkn::kul::Span<T>{taken.data() + n, span.size() - *skip - n};
             return taken;
         }
         return std::nullopt;
     }
-    // a block of its own: over by align, its first aligned value returned (whatever the
+    // a block of its own: bytes, over by align, from its first aligned byte (whatever the
     //  allocator aligns to)
-    T* block_(std::size_t const n)
+    std::byte* block_(std::size_t const bytes)
     {
         auto& block = owned_.emplace_back();
-        block.resize(n + align_ / sizeof(T), /*copy=*/false);
-        auto const skip = skip_(block.data());
-        if (!skip)
-            throw std::runtime_error("SwapSpace: a block not aligned to its values");
-        return block.data() + *skip;
+        block.resize(add_(bytes, align_), /*copy=*/false);
+        auto const addr = reinterpret_cast<std::uintptr_t>(block.data());
+        return block.data() + (align_ - addr % align_) % align_;
     }
 
     mkn::kul::SpanSet<T> swap_;
     std::size_t align_;
 
     std::vector<mkn::kul::Span<T>> free_;
-    std::list<damn::Vector<T, spec>> owned_; // a list: blocks stay where they are
+    // a list: blocks stay where they are; bytes, unset (a take writes before it reads)
+    std::list<damn::Vector<std::byte, AllocationSpec{spec.type, false}>> owned_;
 };
 
 // a wave's moves, none in another's way, on the host: non overlapping moves cut into chunks
@@ -231,6 +243,29 @@ void host_wave(std::vector<SpanMove<T>> const& wave)
             for (auto c = pool * ThreadPool::threads_per_pool + t; c < chunks.size(); c += workers)
                 run(chunks[c]);
         });
+}
+
+// wave: the moves waiting on nothing, taken out of moves: none's to overlaps the from of a move
+//  left, nor of one already in the wave (its moves run at once, each source read while they do)
+template<typename T>
+void take_wave(std::vector<SpanMove<T>>& moves, std::vector<SpanMove<T>>& wave)
+{
+    wave.clear();
+    for (std::size_t i = 0; i < moves.size();)
+    {
+        bool waits = false;
+        for (std::size_t k = 0; k < wave.size() and !waits; ++k)
+            waits = mkn::kul::overlap(moves[i].to, wave[k].from);
+        for (std::size_t k = 0; k < moves.size() and !waits; ++k)
+            waits = k != i and mkn::kul::overlap(moves[i].to, moves[k].from);
+        if (waits)
+            ++i;
+        else
+        {
+            wave.push_back(moves[i]);
+            moves.erase(moves.begin() + static_cast<std::ptrdiff_t>(i));
+        }
+    }
 }
 
 } // namespace damn::core::mem::detail
@@ -340,20 +375,7 @@ SpanMoves<T, spec>& SpanMoves<T, spec>::operator()()
     std::vector<SpanMove<T>> wave;
     while (!moves.empty())
     {
-        wave.clear();
-        for (std::size_t i = 0; i < moves.size();)
-        {
-            bool waits = false;
-            for (std::size_t k = 0; k < moves.size() and !waits; ++k)
-                waits = k != i and mkn::kul::overlap(moves[i].to, moves[k].from);
-            if (waits)
-                ++i;
-            else
-            {
-                wave.push_back(moves[i]);
-                moves.erase(moves.begin() + static_cast<std::ptrdiff_t>(i));
-            }
-        }
+        detail::take_wave(moves, wave);
         if (!wave.empty())
         {
             if constexpr (host)

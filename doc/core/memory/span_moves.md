@@ -49,8 +49,8 @@ move overlapping itself stays one `memmove`. Not from a pool task: the pools do 
 
 On device memory every copy is queued on the default stream (`copy_async`: no host wait, no pointer
 queries), the stream keeping the waves' order: the moved values are ready for later work on that
-stream, the host after a sync, as `fill_async`. `SpanMoves` waits before returning only when it
-allocated blocks of its own, which queued copies may still read.
+stream, the host after a sync, as `fill_async`. On device memory, `SpanMoves` waits only in `join()`,
+or in its destructor when it allocated blocks of its own that queued copies may still read.
 
 ## Construct, run, join
 
