@@ -91,6 +91,24 @@ TEST(move_spans, a_cycle_through_the_swap)
     EXPECT_EQ(again, (std::vector<double>{2, 3, 4, 0, 1}));
 }
 
+// a move waiting on a cycle it is not part of: the cycle's own from staged, not the waiting one's
+TEST(move_spans, a_cycle_another_move_waits_on)
+{
+    auto block = iota(10);
+    move_spans<cpu>(std::vector{SpanMove<double>{at(block, 8, 1), at(block, 0, 1)},
+                                SpanMove<double>{at(block, 0, 2), at(block, 3, 2)},
+                                SpanMove<double>{at(block, 3, 2), at(block, 1, 2)}});
+    EXPECT_EQ(values(at(block, 0, 1)), (std::vector<double>{8}));
+    EXPECT_EQ(values(at(block, 1, 2)), (std::vector<double>{3, 4}));
+    EXPECT_EQ(values(at(block, 3, 2)), (std::vector<double>{0, 1}));
+}
+
+TEST(Staging, one_block_for_what_does_not_fit)
+{
+    Staging<cpu, double> const staging{{2, 3}}; // no swap
+    EXPECT_EQ(staging[1].data(), staging[0].data() + 2);
+}
+
 TEST(move_spans, across_blocks_and_in_place)
 {
     auto from = iota(4);
