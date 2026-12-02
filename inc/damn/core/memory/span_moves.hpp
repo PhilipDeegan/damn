@@ -309,8 +309,12 @@ void move_spans(std::vector<SpanMove<T>> moves, mkn::kul::SpanSet<T> const& swap
             }
     }
     if constexpr (!host) // queued copies may read blocks of space's own: done before freed
+    {
         if (space.allocated())
+        {
             DAMN_WITH_MKN_GPU(mkn::gpu::sync());
+        }
+    }
 }
 
 } // namespace damn::core::mem

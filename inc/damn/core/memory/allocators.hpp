@@ -63,7 +63,7 @@ struct AllocationSpec
 //  MKN_AVX_ALIGN_AS overriding it) when known, else a double's own (no padding);
 //  -DDAMN_ALIGNED_BYTES=n overrides both
 #if defined(DAMN_ALIGNED_BYTES)
-inline constexpr std::size_t aligned_bytes = DAMN_ALIGNED_BYTES;
+inline constexpr std::size_t aligned_bytes = (DAMN_ALIGNED_BYTES);
 #elif DAMN_HAVE_MKN_AVX
 inline constexpr std::size_t aligned_bytes = mkn::avx::Options::ALIGN();
 #else
