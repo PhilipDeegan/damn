@@ -7,9 +7,11 @@
 //  build (ROCm): <rocm>/llvm/bin/clang++ -std=c++20 -O3 -x hip --offload-arch=gfx<arch>
 //                -DMKN_GPU_ROCM=1 -I<mkn.gpu>/inc -I<mkn.kul>/inc curl_gpu.cpp -o curl_gpu
 //                -I<rocm>/include -L<rocm>/lib -lamdhip64
-//  run:          ./curl_gpu [MiB of the large case, the three fields, default 1024]
+//  run:          ./curl_gpu [MiB of the large case, the three fields, default 1024, less if the
+//                device has not the memory free]
 #include "mkn/gpu.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -17,6 +19,18 @@
 #include <vector>
 
 using namespace mkn::gpu;
+
+// the device's free memory: the large case is cut down to fit
+std::size_t device_free_bytes()
+{
+    std::size_t free = 0, total = 0;
+#if MKN_GPU_ROCM
+    gpuAssert(hipMemGetInfo(&free, &total));
+#else
+    gpuAssert(cudaMemGetInfo(&free, &total));
+#endif
+    return free;
+}
 
 struct Shape
 {
@@ -97,14 +111,16 @@ double run(std::size_t const total_bytes, std::uint32_t const cells, std::size_t
         launch();
     stop();
     float const ms            = stop - start;
-    std::size_t const outputs = n_tiles * std::size_t{sj.n0} * sj.n1 * sj.n2;
+    std::size_t const outputs = n_tiles * std::size_t{sj.n0} * (sz.n1 - 1) * (sy.n2 - 1);
     return outputs * reps / (ms * 1e-3) / 1e9; // G Jx values/s
 }
 
 int main(int argc, char** argv)
 {
-    std::size_t const big = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 1024; // MiB
-    std::printf("device: %s\n", getDeviceProperties().name.c_str());
+    std::size_t const asked = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 1024; // MiB
+    // rows padded: up to a quarter more than asked, and a margin
+    std::size_t const big = std::min(asked, device_free_bytes() / 2 >> 20);
+    std::printf("device: %s, big: %zu MiB\n", getDeviceProperties().name.c_str(), big);
     std::printf("%-8s %-6s %10s %10s %12s\n", "fields", "cells", "packed", "tiles256", "rows128");
     for (std::size_t const mib : {std::size_t{24}, big})
         for (std::uint32_t const cells : {8u, 16u})

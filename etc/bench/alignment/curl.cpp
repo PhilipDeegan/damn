@@ -9,6 +9,22 @@
 #include <cstdlib>
 #include <vector>
 
+// MemAvailable: what can be allocated without swapping; a case that does not fit is skipped, as
+//  Linux overcommits (an allocation succeeds and the process is killed when it touches the pages)
+std::size_t available_bytes()
+{
+    std::size_t kib = 0;
+    if (std::FILE* f = std::fopen("/proc/meminfo", "r"))
+    {
+        char line[128];
+        while (std::fgets(line, sizeof line, f))
+            if (std::sscanf(line, "MemAvailable: %zu kB", &kib) == 1)
+                break;
+        std::fclose(f);
+    }
+    return kib ? kib << 10 : ~std::size_t{0};
+}
+
 struct Shape
 {
     std::uint32_t n0, n1, n2, row;
@@ -91,11 +107,15 @@ int main()
         char const* name;
         std::size_t bytes;
     };
+    std::size_t const avail = available_bytes();
     for (auto const& s :
          {Size{"768 KiB", 768u << 10}, Size{"24 MiB", 24u << 20}, Size{"1 GiB", 1u << 30}})
         for (std::uint32_t cells : {8u, 16u})
-            std::printf("%-12s %-6u %10.2f %10.2f %12.2f\n", s.name, cells,
-                        run(s.bytes, cells, 8, 1), run(s.bytes, cells, 64, 1),
-                        run(s.bytes, cells, 64, 8));
+            if (s.bytes + (s.bytes >> 2) > avail) // rows padded: up to a quarter more
+                std::printf("%-12s %-6u skipped: %zu MiB available\n", s.name, cells, avail >> 20);
+            else
+                std::printf("%-12s %-6u %10.2f %10.2f %12.2f\n", s.name, cells,
+                            run(s.bytes, cells, 8, 1), run(s.bytes, cells, 64, 1),
+                            run(s.bytes, cells, 64, 8));
     std::printf("(G Jx values/s, one core; 3D, ghosts 2)\n");
 }

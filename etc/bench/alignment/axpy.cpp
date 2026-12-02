@@ -10,6 +10,22 @@
 #include <cstdlib>
 #include <immintrin.h>
 
+// MemAvailable: what can be allocated without swapping; a case that does not fit is skipped, as
+//  Linux overcommits (an allocation succeeds and the process is killed when it touches the pages)
+std::size_t available_bytes()
+{
+    std::size_t kib = 0;
+    if (std::FILE* f = std::fopen("/proc/meminfo", "r"))
+    {
+        char line[128];
+        while (std::fgets(line, sizeof line, f))
+            if (std::sscanf(line, "MemAvailable: %zu kB", &kib) == 1)
+                break;
+        std::fclose(f);
+    }
+    return kib ? kib << 10 : ~std::size_t{0};
+}
+
 template<std::size_t N, bool aligned_instr>
 __attribute__((noinline)) void axpy(double* __restrict y, double const* __restrict x, double a,
                                     std::size_t n)
@@ -73,8 +89,14 @@ int main()
                           {"DRAM (2x512MiB)", 64u << 20}};
     std::printf("%-16s %-8s %12s %12s %12s\n", "size", "width", "aligned/ld", "aligned/ldu",
                 "offset8/ldu");
+    std::size_t const avail = available_bytes();
     for (auto const& s : sizes)
     {
+        if (2 * (s.n + 16) * sizeof(double) > avail)
+        {
+            std::printf("%-16s skipped: %zu MiB available\n", s.name, avail >> 20);
+            continue;
+        }
         std::size_t const work = s.n > (1u << 22) ? s.n * 24 * 4 : (std::size_t{1} << 32);
         std::printf("%-16s %-8s %12.4f %12.4f %12.4f\n", s.name, "AVX2", run<4, true>(s.n, 0, work),
                     run<4, false>(s.n, 0, work), run<4, false>(s.n, 1, work));
