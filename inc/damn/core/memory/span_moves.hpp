@@ -164,15 +164,6 @@ private:
     std::list<damn::Vector<T, spec>> owned_; // a list: blocks stay where they are
 };
 
-template<typename T>
-bool overlap(mkn::kul::Span<T> const& a, mkn::kul::Span<T> const& b)
-{
-    auto const a0 = reinterpret_cast<std::uintptr_t>(a.data());
-    auto const b0 = reinterpret_cast<std::uintptr_t>(b.data());
-    return a.size() and b.size() and a0 < b0 + b.size() * sizeof(T)
-           and b0 < a0 + a.size() * sizeof(T);
-}
-
 // a wave's moves, none in another's way, on the host: non overlapping moves cut into chunks
 //  (destination edges on cache lines: no line written by two threads), a move overlapping
 //  itself one memmove, the chunks spread over every thread of the pools (serial with one, or
@@ -202,7 +193,7 @@ void host_wave(std::vector<SpanMove<T>> const& wave)
         auto* to         = reinterpret_cast<std::byte*>(m.to.data());
         auto const* from = reinterpret_cast<std::byte const*>(m.from.data());
         auto const bytes = m.to.size() * sizeof(T);
-        if (overlap(m.from, m.to))
+        if (mkn::kul::overlap(m.from, m.to))
         {
             chunks.push_back({to, from, bytes, true});
             continue;
@@ -328,7 +319,7 @@ public:
 private:
     void device_move_(SpanMove<T> const& m)
     {
-        if (!detail::overlap(m.from, m.to))
+        if (!mkn::kul::overlap(m.from, m.to))
             return copy_async<spec>(m.to.data(), m.from.data(), m.to.size());
         auto const tmp = space_.take(m.to.size());
         copy_async<spec>(tmp.data(), m.from.data(), tmp.size());
@@ -354,7 +345,7 @@ SpanMoves<T, spec>& SpanMoves<T, spec>::operator()()
         {
             bool waits = false;
             for (std::size_t k = 0; k < moves.size() and !waits; ++k)
-                waits = k != i and detail::overlap(moves[i].to, moves[k].from);
+                waits = k != i and mkn::kul::overlap(moves[i].to, moves[k].from);
             if (waits)
                 ++i;
             else
@@ -376,7 +367,7 @@ SpanMoves<T, spec>& SpanMoves<T, spec>::operator()()
         //  it again), so each staging frees a move
         for (auto& m : moves)
             if (std::ranges::any_of(moves, [&](auto const& k) {
-                    return &k != &m and detail::overlap(k.to, m.from);
+                    return &k != &m and mkn::kul::overlap(k.to, m.from);
                 }))
             {
                 auto const tmp = space_.take(m.from.size());
