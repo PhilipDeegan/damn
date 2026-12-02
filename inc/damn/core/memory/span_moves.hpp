@@ -18,6 +18,7 @@
 #include <cstring>
 #include <list>
 #include <optional>
+#include <stdexcept>
 #include <type_traits>
 #include <vector>
 
@@ -32,15 +33,21 @@ struct SpanMove
 
 // spans taken in turn from swap's spans (first fit: memory nothing reads meanwhile, apart from
 //  the values moved), else from blocks of their own: one per take that fits nowhere, or one for all
-//  of a take_all's that do not. Raw values: trivially copyable, copied as bytes on the device too
+//  of a take_all's that do not. Each span starts align bytes aligned (default_align: the memory's),
+//  a staged span the patch slice it stands for. Raw values: trivially copyable, copied as bytes on
+//  the device too
 template<AllocationSpec spec, typename T>
 class SwapSpace
 {
     static_assert(std::is_trivially_copyable_v<T>, "SwapSpace: values copied as bytes");
 
 public:
-    explicit SwapSpace(mkn::kul::SpanSet<T> const& swap = {})
+    explicit SwapSpace(mkn::kul::SpanSet<T> const& swap = {},
+                       std::size_t const align          = default_align(spec))
+        : align_{align}
     {
+        if (align_ == 0 or align_ % sizeof(T))
+            throw std::invalid_argument("SwapSpace: align not a whole number of values");
         for (auto const& span : swap)
             free_.push_back(span);
     }
@@ -68,12 +75,12 @@ public:
             if (auto const span = from_swap_(sizes[i]))
                 out[i] = *span;
             else
-                missed.push_back(i), total += sizes[i];
+                missed.push_back(i), total += aligned_(sizes[i]);
         if (!missed.empty())
         {
             auto* at = block_(total);
             for (auto const i : missed)
-                out[i] = {at, sizes[i]}, at += sizes[i];
+                out[i] = {at, sizes[i]}, at += aligned_(sizes[i]);
         }
         return out;
     }
@@ -82,23 +89,50 @@ public:
     MKN_KUL_FN_SIG_RET bool allocated() const { return !owned_.empty(); }
 
 private:
+    // n values and what is left to the next align boundary after them
+    std::size_t aligned_(std::size_t const n) const
+    {
+        auto const values = align_ / sizeof(T);
+        return (n + values - 1) / values * values;
+    }
+
+    // values from p to its next align boundary: none when not a whole number of values
+    std::optional<std::size_t> skip_(T const* const p) const
+    {
+        auto const bytes = (align_ - reinterpret_cast<std::uintptr_t>(p) % align_) % align_;
+        if (bytes % sizeof(T))
+            return std::nullopt;
+        return bytes / sizeof(T);
+    }
+
+    // first fit from a swap span's first aligned value
     std::optional<mkn::kul::Span<T>> from_swap_(std::size_t const n)
     {
         for (auto& span : free_)
-            if (span.size() >= n)
-            {
-                mkn::kul::Span<T> const taken{span.data(), n};
-                span = mkn::kul::Span<T>{span.data() + n, span.size() - n};
-                return taken;
-            }
+        {
+            auto const skip = skip_(span.data());
+            if (!skip or span.size() < *skip or span.size() - *skip < n)
+                continue;
+            mkn::kul::Span<T> const taken{span.data() + *skip, n};
+            auto const used = (std::min)(span.size(), *skip + aligned_(n));
+            span            = mkn::kul::Span<T>{span.data() + used, span.size() - used};
+            return taken;
+        }
         return std::nullopt;
     }
+    // a block of its own: over by align, its first aligned value returned (whatever the allocator
+    //  aligns to)
     T* block_(std::size_t const n)
     {
         auto& block = owned_.emplace_back();
-        block.resize(n, /*copy=*/false);
-        return block.data();
+        block.resize(n + align_ / sizeof(T), /*copy=*/false);
+        auto const skip = skip_(block.data());
+        if (!skip)
+            throw std::runtime_error("SwapSpace: a block not aligned to its values");
+        return block.data() + *skip;
     }
+
+    std::size_t align_;
 
     std::vector<mkn::kul::Span<T>> free_;
     std::list<damn::Vector<T, spec>> owned_; // a list: blocks stay where they are
@@ -110,8 +144,9 @@ template<AllocationSpec spec, typename T>
 class Staging
 {
 public:
-    Staging(std::vector<std::size_t> const& sizes, mkn::kul::SpanSet<T> const& swap = {})
-        : space_{swap}
+    Staging(std::vector<std::size_t> const& sizes, mkn::kul::SpanSet<T> const& swap = {},
+            std::size_t const align = default_align(spec))
+        : space_{swap, align}
         , spans_{space_.take_all(sizes)}
     {
     }
@@ -145,7 +180,7 @@ namespace detail
 template<AllocationSpec spec, typename T>
 void move_spans(std::vector<SpanMove<T>> moves, mkn::kul::SpanSet<T> const& swap = {})
 {
-    SwapSpace<spec, T> space{swap};
+    SwapSpace<spec, T> space{swap, sizeof(T)}; // temporaries, copied back: packed
     std::erase_if(moves, [](auto const& m) { return m.from.data() == m.to.data(); });
 
     auto const move = [&](SpanMove<T> const& m) {

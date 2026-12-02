@@ -8,6 +8,7 @@
 #include "mkn/gpu.hpp"
 #include "mkn/kul/alloc.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <new>
@@ -63,6 +64,14 @@ inline constexpr std::int32_t aligned_bytes = mkn::avx::Options::ALIGN();
 #else
 inline constexpr std::int32_t aligned_bytes = 32;
 #endif
+
+// the alignment in bytes a layout over memory of spec defaults to: host loops vectorised over it
+//  stream aligned (in cache, misaligned values cost up to half again); a device's coalesced
+//  accesses gain little (packed)
+constexpr std::size_t default_align(AllocationSpec const spec)
+{
+    return spec.type == Allocators::device ? 1 : static_cast<std::size_t>(aligned_bytes);
+}
 
 namespace detail
 {

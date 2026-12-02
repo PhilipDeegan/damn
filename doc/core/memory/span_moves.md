@@ -16,9 +16,17 @@ nowhere there from blocks of its own: `Staging` asks for all its spans at once, 
 as bytes, on the device too). `Staging` and `SwapSpace` move, never copy: their spans may be into
 their own blocks.
 
+A staged span stands for a patch's slice, so it starts aligned as the slice would: `align` bytes,
+by default the memory's (`default_align(spec)`: `aligned_bytes` on the host, where vectorised loops
+over cache resident values run up to half again slower misaligned; packed on the device, where
+coalesced accesses gain little). Takes from the swap start at its next aligned value, a block of its
+own is allocated `align` over and used from its first aligned value, whatever the allocator. A
+context wanting otherwise (packed host memory, sector aligned device memory) passes its own.
+`move_spans`' temporaries, copied straight back, are packed.
+
 | | |
 |---|---|
-| `Staging<spec, T>(sizes, swap = {})` | spans of `sizes` for values in flight; `allocated()`: whether a block was needed |
+| `Staging<spec, T>(sizes, swap = {}, align = default_align(spec))` | spans of `sizes` for values in flight; `allocated()`: whether a block was needed |
 | `move_spans<spec>(moves, swap = {})` | each `SpanMove{from, to}` done, within one block or across blocks |
 
 ## Ordering

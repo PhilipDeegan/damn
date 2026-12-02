@@ -9,7 +9,9 @@
 #include "gtest/gtest.h"
 
 #include <cstddef>
+#include <cstdint>
 #include <numeric>
+#include <stdexcept>
 #include <vector>
 
 namespace damn::core::mem
@@ -41,7 +43,7 @@ TEST(Staging, in_the_swap_when_it_fits)
 {
     std::vector<double> a(5), b(8);
     mkn::kul::SpanSet<double> const swap{{Span_t{a}, Span_t{b}}};
-    Staging<cpu, double> const staging{{3, 6, 2}, swap};
+    Staging<cpu, double> const staging{{3, 6, 2}, swap, sizeof(double)}; // packed
     EXPECT_FALSE(staging.allocated());
     EXPECT_EQ(staging[0].data(), a.data());     // first fit
     EXPECT_EQ(staging[1].data(), b.data());     // a's 2 left too small
@@ -51,7 +53,8 @@ TEST(Staging, in_the_swap_when_it_fits)
 TEST(Staging, a_block_for_what_does_not_fit)
 {
     std::vector<double> a(4);
-    Staging<cpu, double> const staging{{3, 9}, mkn::kul::SpanSet<double>{{Span_t{a}}}};
+    Staging<cpu, double> const staging{
+        {3, 9}, mkn::kul::SpanSet<double>{{Span_t{a}}}, sizeof(double)};
     EXPECT_TRUE(staging.allocated());
     EXPECT_EQ(staging[0].data(), a.data());
     EXPECT_EQ(staging[1].size(), 9u);
@@ -105,8 +108,27 @@ TEST(move_spans, a_cycle_another_move_waits_on)
 
 TEST(Staging, one_block_for_what_does_not_fit)
 {
-    Staging<cpu, double> const staging{{2, 3}}; // no swap
+    Staging<cpu, double> const staging{{2, 3}, {}, sizeof(double)}; // no swap, packed
     EXPECT_EQ(staging[1].data(), staging[0].data() + 2);
+}
+
+// the memory's default alignment (host: aligned_bytes): every span's start, the swap's (from its
+//  first aligned value) and a block's
+TEST(Staging, aligned_as_the_memory)
+{
+    static_assert(default_align(cpu) == static_cast<std::size_t>(aligned_bytes));
+    std::size_t constexpr A = aligned_bytes / sizeof(double);
+    std::vector<double> a(8 * A);
+    mkn::kul::SpanSet<double> const swap{{Span_t{a.data() + 1, 4 * A}}}; // a start out of line
+    Staging<cpu, double> const staging{{1, A + 1, 3 * A, 2}, swap};
+    for (std::size_t i = 0; i < staging.size(); ++i)
+        EXPECT_EQ(reinterpret_cast<std::uintptr_t>(staging[i].data()) % aligned_bytes, 0u) << i;
+    EXPECT_TRUE(staging.allocated()); // 3A does not fit what the first two leave
+}
+
+TEST(SwapSpace, refuses_an_align_not_of_whole_values)
+{
+    EXPECT_THROW((SwapSpace<cpu, double>{{}, 12}), std::invalid_argument);
 }
 
 TEST(move_spans, across_blocks_and_in_place)
