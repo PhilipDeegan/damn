@@ -1,9 +1,11 @@
 // spans of values moved, staged in swap space or a block of their own
 //  (damn/core/memory/span_moves.hpp)
 
+#include "damn/core/def/detail/mkn_gpu.hpp"
 #include "damn/core/exec/thread_pool.hpp"
 #include "damn/core/memory/allocators.hpp"
 #include "damn/core/memory/span_moves.hpp"
+#include "damn/core/vector.hpp"
 
 #include "mkn/kul/span.hpp"
 
@@ -34,11 +36,6 @@ namespace
         std::iota(v.begin(), v.end(), 0.);
         return v;
     }
-
-    std::vector<double> values(Span_t const& s)
-    {
-        return {s.begin(), s.end()};
-    }
 } // namespace
 
 TEST(Staging, in_the_swap_when_it_fits)
@@ -65,49 +62,6 @@ TEST(Staging, a_block_for_what_does_not_fit)
     Staging<double, cpu> none{{2}};
     none(); // no swap: a block
     EXPECT_TRUE(none.allocated());
-}
-
-// chunks of 3 then 2 values shifted up, then down: the one in the other's way moves first
-TEST(SpanMoves, shifts_either_way)
-{
-    auto block = iota(10); // [0 1 2] [3 4] up by 2 and 2: the second first
-    SpanMoves{std::vector{SpanMove<double>{at(block, 0, 3), at(block, 2, 3)},
-                          SpanMove<double>{at(block, 3, 2), at(block, 5, 2)}}}();
-    EXPECT_EQ(values(at(block, 2, 3)), (std::vector<double>{0, 1, 2}));
-    EXPECT_EQ(values(at(block, 5, 2)), (std::vector<double>{3, 4}));
-
-    auto down = iota(10);
-    SpanMoves{std::vector{SpanMove<double>{at(down, 4, 3), at(down, 1, 3)},
-                          SpanMove<double>{at(down, 7, 2), at(down, 4, 2)}}}();
-    EXPECT_EQ(values(at(down, 1, 3)), (std::vector<double>{4, 5, 6}));
-    EXPECT_EQ(values(at(down, 4, 2)), (std::vector<double>{7, 8}));
-}
-
-TEST(SpanMoves, a_cycle_through_the_swap)
-{
-    auto block = iota(5); // [0 1] [2 3 4] -> [2 3 4] [0 1]
-    std::vector<double> swap(3);
-    SpanMoves{std::vector{SpanMove<double>{at(block, 0, 2), at(block, 3, 2)},
-                          SpanMove<double>{at(block, 2, 3), at(block, 0, 3)}},
-              mkn::kul::SpanSet<double>{{Span_t{swap}}}}();
-    EXPECT_EQ(block, (std::vector<double>{2, 3, 4, 0, 1}));
-
-    auto again = iota(5); // no swap: a block of its own
-    SpanMoves{std::vector{SpanMove<double>{at(again, 0, 2), at(again, 3, 2)},
-                          SpanMove<double>{at(again, 2, 3), at(again, 0, 3)}}}();
-    EXPECT_EQ(again, (std::vector<double>{2, 3, 4, 0, 1}));
-}
-
-// a move waiting on a cycle it is not part of: the cycle's own from staged, not the waiting one's
-TEST(SpanMoves, a_cycle_another_move_waits_on)
-{
-    auto block = iota(10);
-    SpanMoves{std::vector{SpanMove<double>{at(block, 8, 1), at(block, 0, 1)},
-                          SpanMove<double>{at(block, 0, 2), at(block, 3, 2)},
-                          SpanMove<double>{at(block, 3, 2), at(block, 1, 2)}}}();
-    EXPECT_EQ(values(at(block, 0, 1)), (std::vector<double>{8}));
-    EXPECT_EQ(values(at(block, 1, 2)), (std::vector<double>{3, 4}));
-    EXPECT_EQ(values(at(block, 3, 2)), (std::vector<double>{0, 1}));
 }
 
 TEST(Staging, one_block_for_what_does_not_fit)
@@ -138,46 +92,6 @@ TEST(Staging, refuses_an_align_not_of_whole_values)
 {
     EXPECT_THROW((Staging<double, cpu>{{1}, {}, 12}), std::invalid_argument);
     EXPECT_NO_THROW((Staging<double, cpu>{{1}, {}, 1})); // packed: a double's own
-}
-
-// host moves split over the pools' threads: large enough to be cut into chunks
-TEST(SpanMoves, on_the_pools)
-{
-    auto& pools = ThreadPool::INSTANCE();
-    pools.configure(2, 2);
-    std::size_t constexpr n = std::size_t{1} << 20; // 8 MiB a move
-    auto from               = iota(3 * n);
-    std::vector<double> to(3 * n, -1);
-    SpanMoves{std::vector{SpanMove<double>{at(from, 0, n), at(to, 2 * n, n)},
-                          SpanMove<double>{at(from, n, 2 * n), at(to, 0, 2 * n)}}}();
-    for (std::size_t i = 0; i < n; ++i)
-        ASSERT_EQ(to[2 * n + i], static_cast<double>(i)) << i;
-    for (std::size_t i = 0; i < 2 * n; ++i)
-        ASSERT_EQ(to[i], static_cast<double>(n + i)) << i;
-
-    auto block = iota(3 * n); // [A][B B] -> [B B][A]: a cycle, through swap
-    SpanMoves{std::vector{SpanMove<double>{at(block, 0, n), at(block, 2 * n, n)},
-                          SpanMove<double>{at(block, n, 2 * n), at(block, 0, 2 * n)}}}();
-    for (std::size_t i = 0; i < 2 * n; ++i)
-        ASSERT_EQ(block[i], static_cast<double>(n + i)) << i;
-    for (std::size_t i = 0; i < n; ++i)
-        ASSERT_EQ(block[2 * n + i], static_cast<double>(i)) << i;
-    pools.configure(1, 1);
-}
-
-// nothing done on construction; operator() moves, join() waits (nothing to wait for on the host)
-TEST(SpanMoves, construct_run_join)
-{
-    auto from = iota(4);
-    std::vector<double> to(4, -1);
-    SpanMoves moves{std::vector{SpanMove<double>{at(from, 0, 4), at(to, 0, 4)}}};
-    EXPECT_EQ(to, std::vector<double>(4, -1));
-    moves().join();
-    EXPECT_EQ(to, iota(4));
-
-    std::vector<double> again(4, -1); // one expression
-    SpanMoves{std::vector{SpanMove<double>{at(from, 0, 4), at(again, 0, 4)}}}().join();
-    EXPECT_EQ(again, iota(4));
 }
 
 // a value whose size is not a power of two: blocks never throw, starts aligned
@@ -220,15 +134,132 @@ TEST(SpanMoves, a_wave_holds_no_move_onto_its_own_sources)
     EXPECT_TRUE(moves.empty());
 }
 
-// the same on the pools' threads, values checked
-TEST(SpanMoves, a_wave_keeps_its_own_sources)
+// the moves on every memory the build has: host (cpu, aligned), and the device's (managed: filled
+//  and checked on the host, after join)
+template<AllocationSpec spec_>
+struct Spec
+{
+    static constexpr AllocationSpec spec = spec_;
+};
+
+template<typename Spec_t>
+struct SpanMovesTest : ::testing::Test
+{
+    static constexpr AllocationSpec spec = Spec_t::spec;
+    using Block_t                        = damn::Vector<double, spec>;
+    using Moves_t                        = std::vector<SpanMove<double>>;
+
+    static Block_t iota(std::size_t const n)
+    {
+        Block_t block(n);
+        for (std::size_t i = 0; i < n; ++i)
+            block[i] = static_cast<double>(i);
+        return block;
+    }
+    static Block_t filled(std::size_t const n, double const v)
+    {
+        Block_t block(n);
+        for (std::size_t i = 0; i < n; ++i)
+            block[i] = v;
+        return block;
+    }
+    static Span_t at(Block_t& block, std::size_t const offset, std::size_t const size)
+    {
+        return {block.data() + offset, size};
+    }
+    static std::vector<double> values(Block_t const& block, std::size_t const offset,
+                                      std::size_t const size)
+    {
+        return {block.data() + offset, block.data() + offset + size};
+    }
+    static void run(Moves_t moves, mkn::kul::SpanSet<double> const& swap = {})
+    {
+        SpanMoves<double, spec>{std::move(moves), swap}().join();
+    }
+};
+
+using Specs = ::testing::Types<Spec<cpu>,
+                               Spec<AllocationSpec{Allocators::aligned}> //
+                                   DAMN_WITH_MKN_GPU(, Spec<AllocationSpec{Allocators::device}>)>;
+TYPED_TEST_SUITE(SpanMovesTest, Specs, );
+
+// chunks of 3 then 2 values shifted up, then down: the one in the other's way moves first
+TYPED_TEST(SpanMovesTest, shifts_either_way)
+{
+    auto block = this->iota(10); // [0 1 2] [3 4] up by 2 and 2: the second first
+    this->run({{this->at(block, 0, 3), this->at(block, 2, 3)},
+               {this->at(block, 3, 2), this->at(block, 5, 2)}});
+    EXPECT_EQ(this->values(block, 2, 3), (std::vector<double>{0, 1, 2}));
+    EXPECT_EQ(this->values(block, 5, 2), (std::vector<double>{3, 4}));
+
+    auto down = this->iota(10);
+    this->run({{this->at(down, 4, 3), this->at(down, 1, 3)},
+               {this->at(down, 7, 2), this->at(down, 4, 2)}});
+    EXPECT_EQ(this->values(down, 1, 3), (std::vector<double>{4, 5, 6}));
+    EXPECT_EQ(this->values(down, 4, 2), (std::vector<double>{7, 8}));
+}
+
+TYPED_TEST(SpanMovesTest, a_cycle_through_the_swap)
+{
+    auto block = this->iota(5); // [0 1] [2 3 4] -> [2 3 4] [0 1]
+    auto swap  = this->filled(3, 0);
+    this->run({{this->at(block, 0, 2), this->at(block, 3, 2)},
+               {this->at(block, 2, 3), this->at(block, 0, 3)}},
+              mkn::kul::SpanSet<double>{{this->at(swap, 0, 3)}});
+    EXPECT_EQ(this->values(block, 0, 5), (std::vector<double>{2, 3, 4, 0, 1}));
+
+    auto again = this->iota(5); // no swap: a block of its own
+    this->run({{this->at(again, 0, 2), this->at(again, 3, 2)},
+               {this->at(again, 2, 3), this->at(again, 0, 3)}});
+    EXPECT_EQ(this->values(again, 0, 5), (std::vector<double>{2, 3, 4, 0, 1}));
+}
+
+// a move waiting on a cycle it is not part of: the cycle's own from staged, not the waiting one's
+TYPED_TEST(SpanMovesTest, a_cycle_another_move_waits_on)
+{
+    auto block = this->iota(10);
+    this->run({{this->at(block, 8, 1), this->at(block, 0, 1)},
+               {this->at(block, 0, 2), this->at(block, 3, 2)},
+               {this->at(block, 3, 2), this->at(block, 1, 2)}});
+    EXPECT_EQ(this->values(block, 0, 1), (std::vector<double>{8}));
+    EXPECT_EQ(this->values(block, 1, 2), (std::vector<double>{3, 4}));
+    EXPECT_EQ(this->values(block, 3, 2), (std::vector<double>{0, 1}));
+}
+
+// moves large enough to be cut into chunks over the pools' threads (host), queued on the device
+TYPED_TEST(SpanMovesTest, large_on_the_pools)
+{
+    auto& pools = ThreadPool::INSTANCE();
+    pools.configure(2, 2);
+    std::size_t constexpr n = std::size_t{1} << 20; // 8 MiB a move
+    auto from               = this->iota(3 * n);
+    auto to                 = this->filled(3 * n, -1);
+    this->run({{this->at(from, 0, n), this->at(to, 2 * n, n)},
+               {this->at(from, n, 2 * n), this->at(to, 0, 2 * n)}});
+    for (std::size_t i = 0; i < n; ++i)
+        ASSERT_EQ(to[2 * n + i], static_cast<double>(i)) << i;
+    for (std::size_t i = 0; i < 2 * n; ++i)
+        ASSERT_EQ(to[i], static_cast<double>(n + i)) << i;
+
+    auto block = this->iota(3 * n); // [A][B B] -> [B B][A]: a cycle, through swap
+    this->run({{this->at(block, 0, n), this->at(block, 2 * n, n)},
+               {this->at(block, n, 2 * n), this->at(block, 0, 2 * n)}});
+    for (std::size_t i = 0; i < 2 * n; ++i)
+        ASSERT_EQ(block[i], static_cast<double>(n + i)) << i;
+    for (std::size_t i = 0; i < n; ++i)
+        ASSERT_EQ(block[2 * n + i], static_cast<double>(i)) << i;
+    pools.configure(1, 1);
+}
+
+// a wave's moves run at once: the second, onto the first's source, waits (values checked)
+TYPED_TEST(SpanMovesTest, a_wave_keeps_its_own_sources)
 {
     auto& pools = ThreadPool::INSTANCE();
     pools.configure(2, 2);
     std::size_t constexpr n = std::size_t{1} << 20;
-    auto block              = iota(3 * n);
-    SpanMoves{std::vector{SpanMove<double>{at(block, 0, n), at(block, n, n)},
-                          SpanMove<double>{at(block, 2 * n, n), at(block, 0, n)}}}();
+    auto block              = this->iota(3 * n);
+    this->run({{this->at(block, 0, n), this->at(block, n, n)},
+               {this->at(block, 2 * n, n), this->at(block, 0, n)}});
     for (std::size_t i = 0; i < n; ++i)
     {
         ASSERT_EQ(block[n + i], static_cast<double>(i)) << i;
@@ -237,14 +268,40 @@ TEST(SpanMoves, a_wave_keeps_its_own_sources)
     pools.configure(1, 1);
 }
 
-TEST(SpanMoves, across_blocks_and_in_place)
+// nothing done on construction; operator() moves, join() waits
+TYPED_TEST(SpanMovesTest, construct_run_join)
 {
-    auto from = iota(4);
-    std::vector<double> to(4, -1);
-    SpanMoves{std::vector{SpanMove<double>{at(from, 0, 4), at(to, 0, 4)},
-                          SpanMove<double>{at(from, 1, 2), at(from, 1, 2)}}}(); // in place
-    EXPECT_EQ(to, iota(4));
-    EXPECT_EQ(from, iota(4));
+    static constexpr auto spec = TestFixture::spec;
+    auto from                  = this->iota(4);
+    auto to                    = this->filled(4, -1);
+    SpanMoves<double, spec> moves{{{this->at(from, 0, 4), this->at(to, 0, 4)}}};
+    EXPECT_EQ(this->values(to, 0, 4), std::vector<double>(4, -1));
+    moves().join();
+    EXPECT_EQ(this->values(to, 0, 4), (std::vector<double>{0, 1, 2, 3}));
+}
+
+// a cycle without swap, not joined: its own blocks outlive the queued copies (the destructor
+//  waits), the values there after
+TYPED_TEST(SpanMovesTest, destruction_waits_for_its_own_blocks)
+{
+    static constexpr auto spec = TestFixture::spec;
+    auto block                 = this->iota(5);
+    {
+        SpanMoves<double, spec> moves{{{this->at(block, 0, 2), this->at(block, 3, 2)},
+                                       {this->at(block, 2, 3), this->at(block, 0, 3)}}};
+        moves();
+    }
+    EXPECT_EQ(this->values(block, 0, 5), (std::vector<double>{2, 3, 4, 0, 1}));
+}
+
+TYPED_TEST(SpanMovesTest, across_blocks_and_in_place)
+{
+    auto from = this->iota(4);
+    auto to   = this->filled(4, -1);
+    this->run({{this->at(from, 0, 4), this->at(to, 0, 4)},
+               {this->at(from, 1, 2), this->at(from, 1, 2)}}); // in place
+    EXPECT_EQ(this->values(to, 0, 4), (std::vector<double>{0, 1, 2, 3}));
+    EXPECT_EQ(this->values(from, 0, 4), (std::vector<double>{0, 1, 2, 3}));
 }
 
 } // namespace damn::core::mem
