@@ -5,6 +5,7 @@
 //  when given (memory nothing reads meanwhile), else a block of its own; span moves ordered so no
 //  value is overwritten before it moved: doc/core/memory/span_moves.md
 
+#include "damn/core/exec/thread_pool.hpp"
 #include "damn/core/memory/allocators.hpp"
 #include "damn/core/memory/operators.hpp"
 #include "damn/core/vector.hpp"
@@ -172,49 +173,128 @@ namespace detail
     }
 } // namespace detail
 
+namespace detail
+{
+    // a wave's moves, none in another's way, on the host: non overlapping moves cut into chunks
+    //  (destination edges on cache lines: no line written by two threads), a move overlapping
+    //  itself one memmove, the chunks spread over every thread of the pools (serial with one, or
+    //  a wave too small to pay for it)
+    template<typename T>
+    void host_wave(std::vector<SpanMove<T>> const& wave)
+    {
+        static constexpr std::size_t line = 64, min_chunk = std::size_t{64} << 10; // bytes
+        struct Chunk
+        {
+            std::byte* to;
+            std::byte const* from;
+            std::size_t bytes;
+            bool overlapping;
+        };
+        static thread_local std::vector<Chunk> chunks_; // the calling thread's
+        auto& chunks = chunks_;                         // the pool's threads read this one
+        chunks.clear();
+        std::size_t total = 0;
+        for (auto const& m : wave)
+            total += m.to.size() * sizeof(T);
+        auto const workers = ThreadPool::n_pools * ThreadPool::threads_per_pool;
+        auto const target
+            = (std::max)(min_chunk, (total / (std::max)(workers, std::size_t{1})) / line * line);
+        for (auto const& m : wave)
+        {
+            auto* to         = reinterpret_cast<std::byte*>(m.to.data());
+            auto const* from = reinterpret_cast<std::byte const*>(m.from.data());
+            auto const bytes = m.to.size() * sizeof(T);
+            if (overlap(m.from, m.to))
+            {
+                chunks.push_back({to, from, bytes, true});
+                continue;
+            }
+            std::size_t at = 0;
+            while (at < bytes)
+            {
+                // to the next cache line edge of the destination past target
+                auto end = (std::min)(bytes, at + target);
+                if (end < bytes)
+                {
+                    auto const addr = reinterpret_cast<std::uintptr_t>(to + end);
+                    end             = (std::min)(bytes, end + (line - addr % line) % line);
+                }
+                chunks.push_back({to + at, from + at, end - at, false});
+                at = end;
+            }
+        }
+        auto const run = [](Chunk const& c) {
+            if (c.overlapping)
+                std::memmove(c.to, c.from, c.bytes);
+            else
+                std::memcpy(c.to, c.from, c.bytes);
+        };
+        if (workers < 2 or total < min_chunk * 2 or chunks.size() < 2)
+        {
+            for (auto const& c : chunks)
+                run(c);
+            return;
+        }
+        ThreadPool::INSTANCE().tile_exec(
+            ThreadPool::n_pools, [](std::size_t const p) { return p; },
+            [](auto) { return ThreadPool::threads_per_pool; },
+            [&chunks, &run, workers](std::size_t const pool, std::size_t const t) {
+                for (auto c = pool * ThreadPool::threads_per_pool + t; c < chunks.size();
+                     c += workers)
+                    run(chunks[c]);
+            });
+    }
+} // namespace detail
+
 // every move's values to its to, within one block or across blocks, no value overwritten before
 //  it moved: a move waits while its to overlaps another waiting move's from; moves waiting on
 //  each other (a cycle): the from of one a move waits on copied into swap (SwapSpace, apart from
-//  every move's spans), which frees that move. A move overlapping itself (a shift by less than its
-//  size): std::memmove on the host, through swap on the device
+//  every move's spans), which frees that move. Moves in waves, those waiting on nothing at once:
+//  host memory on every thread of the pools (detail::host_wave; not from a pool task: pools do
+//  not nest), device memory queued on the default stream (copy_async: ready for later work there,
+//  the host after a sync); a move overlapping itself a memmove on the host, through swap on the
+//  device
 template<typename T, AllocationSpec spec = {}>
 void move_spans(std::vector<SpanMove<T>> moves, mkn::kul::SpanSet<T> const& swap = {})
 {
+    static constexpr bool host = VectorOps<spec.type>::host;
     SwapSpace<T, spec> space{swap, sizeof(T)}; // temporaries, copied back: packed
     std::erase_if(moves, [](auto const& m) { return m.from.data() == m.to.data(); });
 
-    auto const move = [&](SpanMove<T> const& m) {
+    auto const device_move = [&](SpanMove<T> const& m) {
         if (!detail::overlap(m.from, m.to))
-            return copy<spec>(m.to.data(), m.from.data(), m.to.size());
-        if constexpr (VectorOps<spec.type>::host)
-            std::memmove(m.to.data(), m.from.data(), m.to.size() * sizeof(T));
-        else
-        {
-            auto const tmp = space.take(m.to.size());
-            copy<spec>(tmp.data(), m.from.data(), tmp.size());
-            copy<spec>(m.to.data(), tmp.data(), tmp.size());
-        }
+            return copy_async<spec>(m.to.data(), m.from.data(), m.to.size());
+        auto const tmp = space.take(m.to.size());
+        copy_async<spec>(tmp.data(), m.from.data(), tmp.size());
+        copy_async<spec>(m.to.data(), tmp.data(), tmp.size());
     };
 
+    std::vector<SpanMove<T>> wave;
     while (!moves.empty())
     {
-        bool moved = false;
+        wave.clear();
         for (std::size_t i = 0; i < moves.size();)
         {
             bool waits = false;
             for (std::size_t k = 0; k < moves.size() and !waits; ++k)
                 waits = k != i and detail::overlap(moves[i].to, moves[k].from);
             if (waits)
-            {
                 ++i;
-                continue;
+            else
+            {
+                wave.push_back(moves[i]);
+                moves.erase(moves.begin() + static_cast<std::ptrdiff_t>(i));
             }
-            move(moves[i]);
-            moves.erase(moves.begin() + static_cast<std::ptrdiff_t>(i));
-            moved = true;
         }
-        if (moved)
+        if (!wave.empty())
+        {
+            if constexpr (host)
+                detail::host_wave(wave);
+            else
+                for (auto const& m : wave)
+                    device_move(m);
             continue;
+        }
         // every move waits: a from some move waits on out of its way (in swap, no to overlaps it
         //  again), so each staging frees a move
         for (auto& m : moves)
@@ -223,11 +303,14 @@ void move_spans(std::vector<SpanMove<T>> moves, mkn::kul::SpanSet<T> const& swap
                 }))
             {
                 auto const tmp = space.take(m.from.size());
-                copy<spec>(tmp.data(), m.from.data(), tmp.size());
+                copy_async<spec>(tmp.data(), m.from.data(), tmp.size());
                 m.from = tmp;
                 break;
             }
     }
+    if constexpr (!host) // queued copies may read blocks of space's own: done before freed
+        if (space.allocated())
+            DAMN_WITH_MKN_GPU(mkn::gpu::sync());
 }
 
 } // namespace damn::core::mem

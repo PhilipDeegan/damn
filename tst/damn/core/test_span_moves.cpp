@@ -1,6 +1,7 @@
 // spans of values moved, staged in swap space or a block of their own
 //  (damn/core/memory/span_moves.hpp)
 
+#include "damn/core/exec/thread_pool.hpp"
 #include "damn/core/memory/allocators.hpp"
 #include "damn/core/memory/span_moves.hpp"
 
@@ -132,6 +133,31 @@ TEST(SwapSpace, refuses_an_align_not_of_whole_values)
 {
     EXPECT_THROW((SwapSpace<double, cpu>{{}, 12}), std::invalid_argument);
     EXPECT_NO_THROW((SwapSpace<double, cpu>{{}, 1})); // packed: a double's own
+}
+
+// host moves split over the pools' threads: large enough to be cut into chunks
+TEST(move_spans, on_the_pools)
+{
+    auto& pools = ThreadPool::INSTANCE();
+    pools.configure(2, 2);
+    std::size_t constexpr n = std::size_t{1} << 20; // 8 MiB a move
+    auto from               = iota(3 * n);
+    std::vector<double> to(3 * n, -1);
+    move_spans(std::vector{SpanMove<double>{at(from, 0, n), at(to, 2 * n, n)},
+                           SpanMove<double>{at(from, n, 2 * n), at(to, 0, 2 * n)}});
+    for (std::size_t i = 0; i < n; ++i)
+        ASSERT_EQ(to[2 * n + i], static_cast<double>(i)) << i;
+    for (std::size_t i = 0; i < 2 * n; ++i)
+        ASSERT_EQ(to[i], static_cast<double>(n + i)) << i;
+
+    auto block = iota(3 * n); // [A][B B] -> [B B][A]: a cycle, through swap
+    move_spans(std::vector{SpanMove<double>{at(block, 0, n), at(block, 2 * n, n)},
+                           SpanMove<double>{at(block, n, 2 * n), at(block, 0, 2 * n)}});
+    for (std::size_t i = 0; i < 2 * n; ++i)
+        ASSERT_EQ(block[i], static_cast<double>(n + i)) << i;
+    for (std::size_t i = 0; i < n; ++i)
+        ASSERT_EQ(block[2 * n + i], static_cast<double>(i)) << i;
+    pools.configure(1, 1);
 }
 
 TEST(move_spans, across_blocks_and_in_place)

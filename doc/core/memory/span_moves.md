@@ -38,3 +38,16 @@ another one waits on is copied into swap space: that frees the waiting move, and
 space is never in a `to`'s way again. A move overlapping itself (a shift by less than its size) is a
 `std::memmove` on the host; on the device, where copies must not overlap, it goes through swap
 space.
+
+## Waves, threads and streams
+
+Moves go in waves: all those waiting on nothing at once, none in another's way. On host memory (the
+spec says so) a wave runs on every thread of damn's pools (`ThreadPool`, `tile_exec`: serial with
+one pool of one thread, and for a wave too small to pay for it): non overlapping moves cut into
+chunks of at least 64 KiB, destination edges on cache lines so no line is written by two threads; a
+move overlapping itself stays one `memmove`. Not from a pool task: the pools do not nest.
+
+On device memory every copy is queued on the default stream (`copy_async`: no host wait, no pointer
+queries), the stream keeping the waves' order: the moved values are ready for later work on that
+stream, the host after a sync, as `fill_async`. `move_spans` waits before returning only when it
+allocated blocks of its own, which queued copies may still read.
