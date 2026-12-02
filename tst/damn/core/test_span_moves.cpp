@@ -1,8 +1,8 @@
-// values moved between layouts of a block, staged in swap space or a block of their own
-//  (damn/core/memory/relayout.hpp)
+// spans of values moved, staged in swap space or a block of their own
+//  (damn/core/memory/span_moves.hpp)
 
 #include "damn/core/memory/allocators.hpp"
-#include "damn/core/memory/relayout.hpp"
+#include "damn/core/memory/span_moves.hpp"
 
 #include "mkn/kul/span.hpp"
 

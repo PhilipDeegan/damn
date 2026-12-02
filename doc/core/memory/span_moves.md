@@ -1,7 +1,7 @@
-# Relayout
+# Span moves
 
-`inc/damn/core/memory/relayout.hpp`: values moved from one layout of a block to another, as a
-level's memory is laid out again on regrid (its patches in the new level's order, kept ones moved,
+`inc/damn/core/memory/span_moves.hpp`: spans of values moved, within a block or between blocks, as
+a level's memory is laid out again on regrid (its patches in the new level's order, kept ones moved,
 new ones filled first elsewhere). A block is laid out as a `mkn::kul::NestedSpanSet` (fields, patches,
 tiles): the moves are between its spans.
 

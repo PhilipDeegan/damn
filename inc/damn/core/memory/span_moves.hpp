@@ -1,10 +1,9 @@
-#ifndef DAMN_CORE_MEMORY_RELAYOUT_HPP
-#define DAMN_CORE_MEMORY_RELAYOUT_HPP
+#ifndef DAMN_CORE_MEMORY_SPAN_MOVES_HPP
+#define DAMN_CORE_MEMORY_SPAN_MOVES_HPP
 
-// values moved from one layout of a block to another (a level's memory on regrid): staging for
-//  values in flight, in swap space when given (memory nothing reads meanwhile), else a block of
-//  its own; span moves ordered so no value is overwritten before it moved:
-//  doc/core/memory/relayout.md
+// spans of values moved (a level's memory on regrid): staging for values in flight, in swap space
+//  when given (memory nothing reads meanwhile), else a block of its own; span moves ordered so no
+//  value is overwritten before it moved: doc/core/memory/span_moves.md
 
 #include "damn/core/memory/allocators.hpp"
 #include "damn/core/memory/operators.hpp"
@@ -147,4 +146,4 @@ void move_spans(std::vector<SpanMove<T>> moves, mkn::kul::SpanSet<T> const& swap
 
 } // namespace damn::core::mem
 
-#endif // DAMN_CORE_MEMORY_RELAYOUT_HPP
+#endif // DAMN_CORE_MEMORY_SPAN_MOVES_HPP
