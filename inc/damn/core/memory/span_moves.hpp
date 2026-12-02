@@ -5,11 +5,13 @@
 //  when given (memory nothing reads meanwhile), else a block of its own; span moves ordered so no
 //  value is overwritten before it moved: doc/core/memory/span_moves.md
 
+#include "damn/core/def/detail/mkn_gpu.hpp"
 #include "damn/core/exec/thread_pool.hpp"
 #include "damn/core/memory/allocators.hpp"
 #include "damn/core/memory/operators.hpp"
 #include "damn/core/vector.hpp"
 
+#include "mkn/gpu.hpp"
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
 #include "mkn/kul/span.hpp"
 
@@ -22,6 +24,7 @@
 #include <optional>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace damn::core::mem
@@ -329,7 +332,7 @@ class SpanMoves
 public:
     SpanMoves(std::vector<SpanMove<T>> moves, mkn::kul::SpanSet<T> swap = {})
         : moves_{std::move(moves)}
-        , space_{std::move(swap), sizeof(T)} // temporaries, copied back: packed
+        , space_{std::move(swap), alignof(T)} // temporaries, copied back: packed
     {
     }
     SpanMoves(SpanMoves&&)            = default;
@@ -350,6 +353,9 @@ public:
         space_.join();
         return *this;
     }
+
+    // whether temporaries needed blocks of its own: the swap was too small, or there was none
+    MKN_KUL_FN_SIG_RET bool allocated() const { return space_.allocated(); }
 
 private:
     void device_move_(SpanMove<T> const& m)

@@ -136,6 +136,17 @@ TEST(SpanMoves, a_wave_holds_no_move_onto_its_own_sources)
 
 // the moves on every memory the build has: host (cpu, aligned), and the device's (managed: filled
 //  and checked on the host, after join)
+// the pools as given for a scope, back to 1x1 after it, a failed assertion's return too (the pools
+//  are the process's)
+struct Pools
+{
+    Pools(std::size_t const pools, std::size_t const threads)
+    {
+        ThreadPool::INSTANCE().configure(pools, threads);
+    }
+    ~Pools() { ThreadPool::INSTANCE().configure(1, 1); }
+};
+
 template<AllocationSpec spec_>
 struct Spec
 {
@@ -229,8 +240,7 @@ TYPED_TEST(SpanMovesTest, a_cycle_another_move_waits_on)
 // moves large enough to be cut into chunks over the pools' threads (host), queued on the device
 TYPED_TEST(SpanMovesTest, large_on_the_pools)
 {
-    auto& pools = ThreadPool::INSTANCE();
-    pools.configure(2, 2);
+    Pools const pools{2, 2};
     std::size_t constexpr n = std::size_t{1} << 20; // 8 MiB a move
     auto from               = this->iota(3 * n);
     auto to                 = this->filled(3 * n, -1);
@@ -248,14 +258,12 @@ TYPED_TEST(SpanMovesTest, large_on_the_pools)
         ASSERT_EQ(block[i], static_cast<double>(n + i)) << i;
     for (std::size_t i = 0; i < n; ++i)
         ASSERT_EQ(block[2 * n + i], static_cast<double>(i)) << i;
-    pools.configure(1, 1);
 }
 
 // a wave's moves run at once: the second, onto the first's source, waits (values checked)
 TYPED_TEST(SpanMovesTest, a_wave_keeps_its_own_sources)
 {
-    auto& pools = ThreadPool::INSTANCE();
-    pools.configure(2, 2);
+    Pools const pools{2, 2};
     std::size_t constexpr n = std::size_t{1} << 20;
     auto block              = this->iota(3 * n);
     this->run({{this->at(block, 0, n), this->at(block, n, n)},
@@ -265,7 +273,6 @@ TYPED_TEST(SpanMovesTest, a_wave_keeps_its_own_sources)
         ASSERT_EQ(block[n + i], static_cast<double>(i)) << i;
         ASSERT_EQ(block[i], static_cast<double>(2 * n + i)) << i;
     }
-    pools.configure(1, 1);
 }
 
 // nothing done on construction; operator() moves, join() waits
@@ -292,6 +299,33 @@ TYPED_TEST(SpanMovesTest, destruction_waits_for_its_own_blocks)
         moves();
     }
     EXPECT_EQ(this->values(block, 0, 5), (std::vector<double>{2, 3, 4, 0, 1}));
+}
+
+// a value of 24 B, 8 B aligned: a swap span at any of its own boundaries holds the temporaries
+//  (the cycle's), no block allocated
+TEST(SpanMoves, temporaries_of_any_size_in_the_swap)
+{
+    struct V3
+    {
+        double v[3];
+    };
+    for (std::size_t const offset : {0, 1}) // the swap at its start, or one value (24 B) in
+    {
+        std::vector<V3> block(5), swap(4);
+        for (std::size_t i = 0; i < block.size(); ++i)
+            block[i] = V3{{static_cast<double>(i), 0, 0}};
+        auto const at = [&](std::size_t const o, std::size_t const n) {
+            return mkn::kul::Span<V3>{block.data() + o, n};
+        };
+        SpanMoves<V3> moves{{{at(0, 2), at(3, 2)}, {at(2, 3), at(0, 3)}}, // [0 1][2 3 4] swapped
+                            mkn::kul::SpanSet<V3>{{mkn::kul::Span<V3>{swap.data() + offset, 3}}}};
+        moves().join();
+        EXPECT_FALSE(moves.allocated()) << offset;
+        std::vector<double> got;
+        for (auto const& v : block)
+            got.push_back(v.v[0]);
+        EXPECT_EQ(got, (std::vector<double>{2, 3, 4, 0, 1})) << offset;
+    }
 }
 
 TYPED_TEST(SpanMovesTest, across_blocks_and_in_place)
