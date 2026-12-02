@@ -163,6 +163,23 @@ void copy(T0* const dst, T1* const src, Size const size)
     DAMN_WITH_MKN_GPU(mkn::gpu::copy(dst, src, size));
 }
 
+// size values from src to dst within memory of spec: std::copy on the host, else queued on the
+//  device's default stream (mkn.gpu's copy_on_device_async, no pointer queries): dst ready for
+//  later work on that stream, the host after a sync
+template<AllocationSpec spec, typename T, typename Size>
+void copy_async(T* const dst, T const* const src, Size const size)
+    requires(VectorOps<spec.type>::host)
+{
+    std::copy(src, src + size, dst);
+}
+
+template<AllocationSpec spec, typename T, typename Size>
+void copy_async(T* const dst, T const* const src, Size const size)
+    requires(not VectorOps<spec.type>::host)
+{
+    DAMN_WITH_MKN_GPU(mkn::gpu::copy_on_device_async(dst, src, size));
+}
+
 // size values from data set to val, memory as spec: std::fill_n when host only, else mkn.gpu's
 //  fill on the device (no host loop over device data); fill waits for it, fill_async does not (on
 //  the default stream: later kernels there or on blocking streams see it, the host after a sync)
