@@ -8,7 +8,7 @@
 //                -DMKN_GPU_ROCM=1 -I<mkn.gpu>/inc -I<mkn.kul>/inc axpy_gpu.cpp -o axpy_gpu
 //                -I<rocm>/include -L<rocm>/lib -lamdhip64
 //  run:          ./axpy_gpu [MiB of the large case, default 1024, less if the device has not
-//                the memory free]
+//                the memory]
 #include "mkn/gpu.hpp"
 
 #include <algorithm>
@@ -20,18 +20,6 @@
 #include <vector>
 
 using namespace mkn::gpu;
-
-// the device's free memory: the large case is cut down to fit
-std::size_t device_free_bytes()
-{
-    std::size_t free = 0, total = 0;
-#if MKN_GPU_ROCM
-    gpuAssert(hipMemGetInfo(&free, &total));
-#else
-    gpuAssert(cudaMemGetInfo(&free, &total));
-#endif
-    return free;
-}
 
 enum class Mode { level, level_stride, per_tile, flat_search, flat_table };
 
@@ -150,8 +138,8 @@ double run(std::size_t const total_bytes, int const dim, int const cells,
 int main(int argc, char** argv)
 {
     std::size_t const asked = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 1024; // MiB
-    // x and y, each the case's size, and a margin
-    std::size_t const big = std::min(asked, device_free_bytes() / 3 >> 20);
+    // x and y, each the case's size, and a margin (the device to ourselves: its total is free)
+    std::size_t const big = std::min(asked, getDeviceProperties().totalGlobalMem / 3 >> 20);
     std::printf("device: %s, big: %zu MiB\n", getDeviceProperties().name.c_str(), big);
     std::printf("%-8s %-4s %8s %8s %11s %10s | %8s %8s %8s %8s %8s\n", "region", "tile", "level",
                 "stride", "flat+search", "flat+table", "packed", "32B", "64B", "128B", "256B");
