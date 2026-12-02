@@ -36,7 +36,7 @@ struct SpanMove
 //  of a take_all's that do not. Each span starts align bytes aligned (default_align: the memory's),
 //  a staged span the patch slice it stands for. Raw values: trivially copyable, copied as bytes on
 //  the device too
-template<AllocationSpec spec, typename T>
+template<typename T, AllocationSpec spec = {}>
 class SwapSpace
 {
     static_assert(std::is_trivially_copyable_v<T>, "SwapSpace: values copied as bytes");
@@ -44,9 +44,9 @@ class SwapSpace
 public:
     explicit SwapSpace(mkn::kul::SpanSet<T> const& swap = {},
                        std::size_t const align          = default_align(spec))
-        : align_{align}
+        : align_{(std::max)(align, sizeof(T))} // at least the values' own
     {
-        if (align_ == 0 or align_ % sizeof(T))
+        if (align_ % sizeof(T))
             throw std::invalid_argument("SwapSpace: align not a whole number of values");
         for (auto const& span : swap)
             free_.push_back(span);
@@ -140,7 +140,7 @@ private:
 
 // spans of sizes for values in flight, from swap (SwapSpace::take_all: at most one block); moved,
 //  not copied (its spans may be into its own block)
-template<AllocationSpec spec, typename T>
+template<typename T, AllocationSpec spec = {}>
 class Staging
 {
 public:
@@ -156,7 +156,7 @@ public:
     MKN_KUL_FN_SIG_RET bool allocated() const { return space_.allocated(); }
 
 private:
-    SwapSpace<spec, T> space_;
+    SwapSpace<T, spec> space_;
     std::vector<mkn::kul::Span<T>> spans_;
 };
 
@@ -177,10 +177,10 @@ namespace detail
 //  each other (a cycle): the from of one a move waits on copied into swap (SwapSpace, apart from
 //  every move's spans), which frees that move. A move overlapping itself (a shift by less than its
 //  size): std::memmove on the host, through swap on the device
-template<AllocationSpec spec, typename T>
+template<typename T, AllocationSpec spec = {}>
 void move_spans(std::vector<SpanMove<T>> moves, mkn::kul::SpanSet<T> const& swap = {})
 {
-    SwapSpace<spec, T> space{swap, sizeof(T)}; // temporaries, copied back: packed
+    SwapSpace<T, spec> space{swap, sizeof(T)}; // temporaries, copied back: packed
     std::erase_if(moves, [](auto const& m) { return m.from.data() == m.to.data(); });
 
     auto const move = [&](SpanMove<T> const& m) {

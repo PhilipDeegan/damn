@@ -59,19 +59,25 @@ struct AllocationSpec
 };
 
 
-#if DAMN_HAVE_MKN_AVX
-inline constexpr std::int32_t aligned_bytes = mkn::avx::Options::ALIGN();
+// the aligned allocation type's alignment, by default the build's vector width (mkn.avx's ALIGN(),
+//  MKN_AVX_ALIGN_AS overriding it) when known, else a double's own (no padding);
+//  -DDAMN_ALIGNED_BYTES=n overrides both
+#if defined(DAMN_ALIGNED_BYTES)
+inline constexpr std::size_t aligned_bytes = DAMN_ALIGNED_BYTES;
+#elif DAMN_HAVE_MKN_AVX
+inline constexpr std::size_t aligned_bytes = mkn::avx::Options::ALIGN();
 #else
-inline constexpr std::int32_t aligned_bytes = 32;
+inline constexpr std::size_t aligned_bytes = 8;
 #endif
 
-// the alignment in bytes a layout over memory of spec defaults to: host loops vectorised over it
-//  stream aligned (in cache, misaligned values cost up to half again); a device's coalesced
-//  accesses gain little (packed)
+// the alignment in bytes a layout over memory of spec defaults to, as its allocator gives it:
+//  aligned_bytes for the aligned type (host loops vectorised over it stream aligned: in cache,
+//  misaligned values cost up to half again), else none beyond the values' own (packed)
 constexpr std::size_t default_align(AllocationSpec const spec)
 {
-    return spec.type == Allocators::device ? 1 : static_cast<std::size_t>(aligned_bytes);
+    return spec.type == Allocators::aligned ? aligned_bytes : 1;
 }
+
 
 namespace detail
 {
