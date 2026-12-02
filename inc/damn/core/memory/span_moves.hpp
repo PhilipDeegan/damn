@@ -87,12 +87,12 @@ public:
     }
 
     // every one of a take_all's spans assigned before read: unset until then
-    using Spans = damn::Vector<mkn::kul::Span<T>, AllocationSpec{Allocators::cpu, false}>;
+    using Spans_t = damn::Vector<mkn::kul::Span<T>, AllocationSpec{Allocators::cpu, false}>;
 
     // spans of sizes, those fitting nowhere in the swap in one block
-    MKN_KUL_FN_SIG_RET Spans take_all(std::vector<std::size_t> const& sizes)
+    MKN_KUL_FN_SIG_RET Spans_t take_all(std::vector<std::size_t> const& sizes)
     {
-        Spans out;
+        Spans_t out;
         out.resize(sizes.size(), /*copy=*/false);
         std::vector<std::size_t> missed;
         std::size_t total = 0;
@@ -251,6 +251,9 @@ namespace damn::core::mem
 template<typename T, AllocationSpec spec = {}>
 class Staging
 {
+    using SwapSpace_t = detail::SwapSpace<T, spec>;
+    using Spans_t     = SwapSpace_t::Spans_t;
+
 public:
     // nothing taken until operator()
     Staging(std::vector<std::size_t> sizes, mkn::kul::SpanSet<T> swap = {},
@@ -278,8 +281,8 @@ public:
 
 private:
     std::vector<std::size_t> sizes_;
-    detail::SwapSpace<T, spec> space_;
-    detail::SwapSpace<T, spec>::Spans spans_;
+    SwapSpace_t space_;
+    Spans_t spans_;
 };
 
 // every move's values to its to, within one block or across blocks, no value overwritten before
@@ -295,6 +298,7 @@ template<typename T, AllocationSpec spec = {}>
 class SpanMoves
 {
     static constexpr bool host = VectorOps<spec.type>::host;
+    using SwapSpace_t          = detail::SwapSpace<T, spec>;
 
 public:
     SpanMoves(std::vector<SpanMove<T>> moves, mkn::kul::SpanSet<T> swap = {})
@@ -332,7 +336,7 @@ private:
     }
 
     std::vector<SpanMove<T>> moves_;
-    detail::SwapSpace<T, spec> space_;
+    SwapSpace_t space_;
 };
 
 template<typename T, AllocationSpec spec>
