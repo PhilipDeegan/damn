@@ -86,11 +86,14 @@ public:
         return {block_(n), n};
     }
 
+    // every one of a take_all's spans assigned before read: unset until then
+    using Spans = damn::Vector<mkn::kul::Span<T>, AllocationSpec{Allocators::cpu, false}>;
+
     // spans of sizes, those fitting nowhere in the swap in one block
-    MKN_KUL_FN_SIG_RET std::vector<mkn::kul::Span<T>>
-    take_all(std::vector<std::size_t> const& sizes)
+    MKN_KUL_FN_SIG_RET Spans take_all(std::vector<std::size_t> const& sizes)
     {
-        std::vector<mkn::kul::Span<T>> out(sizes.size());
+        Spans out;
+        out.resize(sizes.size(), /*copy=*/false);
         std::vector<std::size_t> missed;
         std::size_t total = 0;
         for (std::size_t i = 0; i < sizes.size(); ++i)
@@ -276,7 +279,7 @@ public:
 private:
     std::vector<std::size_t> sizes_;
     detail::SwapSpace<T, spec> space_;
-    std::vector<mkn::kul::Span<T>> spans_;
+    typename detail::SwapSpace<T, spec>::Spans spans_;
 };
 
 // every move's values to its to, within one block or across blocks, no value overwritten before
