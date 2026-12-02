@@ -279,7 +279,7 @@ public:
 private:
     std::vector<std::size_t> sizes_;
     detail::SwapSpace<T, spec> space_;
-    typename detail::SwapSpace<T, spec>::Spans spans_;
+    detail::SwapSpace<T, spec>::Spans spans_;
 };
 
 // every move's values to its to, within one block or across blocks, no value overwritten before
