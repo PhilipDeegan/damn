@@ -1,0 +1,110 @@
+// values moved between layouts of a block, staged in swap space or a block of their own
+//  (damn/core/memory/relayout.hpp)
+
+#include "damn/core/memory/allocators.hpp"
+#include "damn/core/memory/relayout.hpp"
+
+#include "mkn/kul/span.hpp"
+
+#include "gtest/gtest.h"
+
+#include <cstddef>
+#include <numeric>
+#include <vector>
+
+namespace damn::core::mem
+{
+namespace
+{
+    constexpr AllocationSpec cpu{};
+    using Span_t = mkn::kul::Span<double>;
+
+    Span_t at(std::vector<double>& block, std::size_t const offset, std::size_t const size)
+    {
+        return {block.data() + offset, size};
+    }
+
+    std::vector<double> iota(std::size_t const n)
+    {
+        std::vector<double> v(n);
+        std::iota(v.begin(), v.end(), 0.);
+        return v;
+    }
+
+    std::vector<double> values(Span_t const& s)
+    {
+        return {s.begin(), s.end()};
+    }
+} // namespace
+
+TEST(Staging, in_the_swap_when_it_fits)
+{
+    std::vector<double> a(5), b(8);
+    mkn::kul::SpanSet<double> const swap{{Span_t{a}, Span_t{b}}};
+    Staging<cpu, double> const staging{{3, 6, 2}, swap};
+    EXPECT_FALSE(staging.allocated());
+    EXPECT_EQ(staging[0].data(), a.data());     // first fit
+    EXPECT_EQ(staging[1].data(), b.data());     // a's 2 left too small
+    EXPECT_EQ(staging[2].data(), a.data() + 3); // a's 2 left
+}
+
+TEST(Staging, a_block_for_what_does_not_fit)
+{
+    std::vector<double> a(4);
+    Staging<cpu, double> const staging{{3, 9}, mkn::kul::SpanSet<double>{{Span_t{a}}}};
+    EXPECT_TRUE(staging.allocated());
+    EXPECT_EQ(staging[0].data(), a.data());
+    EXPECT_EQ(staging[1].size(), 9u);
+
+    Staging<cpu, double> const none{{2}}; // no swap: a block
+    EXPECT_TRUE(none.allocated());
+}
+
+// chunks of 3 then 2 values shifted up, then down: the one in the other's way moves first
+TEST(move_spans, shifts_either_way)
+{
+    auto block = iota(10); // [0 1 2] [3 4] up by 2 and 2: the second first
+    move_spans<cpu>(std::vector{SpanMove<double>{at(block, 0, 3), at(block, 2, 3)},
+                                SpanMove<double>{at(block, 3, 2), at(block, 5, 2)}});
+    EXPECT_EQ(values(at(block, 2, 3)), (std::vector<double>{0, 1, 2}));
+    EXPECT_EQ(values(at(block, 5, 2)), (std::vector<double>{3, 4}));
+
+    auto down = iota(10);
+    move_spans<cpu>(std::vector{SpanMove<double>{at(down, 4, 3), at(down, 1, 3)},
+                                SpanMove<double>{at(down, 7, 2), at(down, 4, 2)}});
+    EXPECT_EQ(values(at(down, 1, 3)), (std::vector<double>{4, 5, 6}));
+    EXPECT_EQ(values(at(down, 4, 2)), (std::vector<double>{7, 8}));
+}
+
+TEST(move_spans, a_cycle_through_the_swap)
+{
+    auto block = iota(5); // [0 1] [2 3 4] -> [2 3 4] [0 1]
+    std::vector<double> swap(3);
+    move_spans<cpu>(std::vector{SpanMove<double>{at(block, 0, 2), at(block, 3, 2)},
+                                SpanMove<double>{at(block, 2, 3), at(block, 0, 3)}},
+                    mkn::kul::SpanSet<double>{{Span_t{swap}}});
+    EXPECT_EQ(block, (std::vector<double>{2, 3, 4, 0, 1}));
+
+    auto again = iota(5); // no swap: a block of its own
+    move_spans<cpu>(std::vector{SpanMove<double>{at(again, 0, 2), at(again, 3, 2)},
+                                SpanMove<double>{at(again, 2, 3), at(again, 0, 3)}});
+    EXPECT_EQ(again, (std::vector<double>{2, 3, 4, 0, 1}));
+}
+
+TEST(move_spans, across_blocks_and_in_place)
+{
+    auto from = iota(4);
+    std::vector<double> to(4, -1);
+    move_spans<cpu>(std::vector{SpanMove<double>{at(from, 0, 4), at(to, 0, 4)},
+                                SpanMove<double>{at(from, 1, 2), at(from, 1, 2)}}); // in place
+    EXPECT_EQ(to, iota(4));
+    EXPECT_EQ(from, iota(4));
+}
+
+} // namespace damn::core::mem
+
+int main(int argc, char** argv)
+{
+    ::testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
+}
