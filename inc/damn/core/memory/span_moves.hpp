@@ -32,124 +32,160 @@ struct SpanMove
     mkn::kul::Span<T> from, to;
 };
 
-// spans taken in turn from swap's spans (first fit: memory nothing reads meanwhile, apart from
-//  the values moved), else from blocks of their own: one per take that fits nowhere, or one for all
-//  of a take_all's that do not. Each span starts align bytes aligned (default_align: the memory's),
-//  a staged span the patch slice it stands for. Raw values: trivially copyable, copied as bytes on
-//  the device too
-template<typename T, AllocationSpec spec = {}>
-class SwapSpace
+namespace detail
 {
-    static_assert(std::is_trivially_copyable_v<T>, "SwapSpace: values copied as bytes");
-
-public:
-    explicit SwapSpace(mkn::kul::SpanSet<T> const& swap = {},
-                       std::size_t const align          = default_align(spec))
-        : align_{(std::max)(align, sizeof(T))} // at least the values' own
+    // spans taken in turn from swap's spans (first fit: memory nothing reads meanwhile, apart from
+    //  the values moved), else from blocks of their own: one per take that fits nowhere, or one for
+    //  all of a take_all's that do not. Each span starts align bytes aligned (default_align: the
+    //  memory's), a staged span the patch slice it stands for. Raw values: trivially copyable,
+    //  copied as bytes on the device too
+    template<typename T, AllocationSpec spec = {}>
+    class SwapSpace
     {
-        if (align_ % sizeof(T))
-            throw std::invalid_argument("SwapSpace: align not a whole number of values");
-        for (auto const& span : swap)
-            free_.push_back(span);
-    }
+        static_assert(std::is_trivially_copyable_v<T>, "SwapSpace: values copied as bytes");
 
-    SwapSpace(SwapSpace const&)            = delete; // spans into its own blocks
-    SwapSpace& operator=(SwapSpace const&) = delete;
-    SwapSpace(SwapSpace&&)                 = default; // a list's nodes stay where they are
-    SwapSpace& operator=(SwapSpace&&)      = default;
-
-    MKN_KUL_FN_SIG_RET mkn::kul::Span<T> take(std::size_t const n)
-    {
-        if (auto const span = from_swap_(n))
-            return *span;
-        return {block_(n), n};
-    }
-
-    // spans of sizes, those fitting nowhere in the swap in one block
-    MKN_KUL_FN_SIG_RET std::vector<mkn::kul::Span<T>>
-    take_all(std::vector<std::size_t> const& sizes)
-    {
-        std::vector<mkn::kul::Span<T>> out(sizes.size());
-        std::vector<std::size_t> missed;
-        std::size_t total = 0;
-        for (std::size_t i = 0; i < sizes.size(); ++i)
-            if (auto const span = from_swap_(sizes[i]))
-                out[i] = *span;
-            else
-                missed.push_back(i), total += aligned_(sizes[i]);
-        if (!missed.empty())
+    public:
+        // nothing taken until operator()
+        explicit SwapSpace(mkn::kul::SpanSet<T> swap = {},
+                           std::size_t const align   = default_align(spec))
+            : swap_{std::move(swap)}
+            , align_{(std::max)(align, sizeof(T))} // at least the values' own
         {
-            auto* at = block_(total);
-            for (auto const i : missed)
-                out[i] = {at, sizes[i]}, at += aligned_(sizes[i]);
+            if (align_ % sizeof(T))
+                throw std::invalid_argument("SwapSpace: align not a whole number of values");
         }
-        return out;
-    }
 
-    // whether a take allocated: the swap was too small, or there was none
-    MKN_KUL_FN_SIG_RET bool allocated() const { return !owned_.empty(); }
+        // the swap's spans free for takes, none taken
+        SwapSpace& operator()()
+        {
+            free_.assign(swap_.begin(), swap_.end());
+            return *this;
+        }
 
-private:
-    // n values and what is left to the next align boundary after them
-    std::size_t aligned_(std::size_t const n) const
-    {
-        auto const values = align_ / sizeof(T);
-        return (n + values - 1) / values * values;
-    }
+        // what was queued through it done: a sync on the device, nothing on the host
+        SwapSpace& join()
+        {
+            if constexpr (!VectorOps<spec.type>::host)
+            {
+                DAMN_WITH_MKN_GPU(mkn::gpu::sync());
+            }
+            return *this;
+        }
 
-    // values from p to its next align boundary: none when not a whole number of values
-    std::optional<std::size_t> skip_(T const* const p) const
-    {
-        auto const bytes = (align_ - reinterpret_cast<std::uintptr_t>(p) % align_) % align_;
-        if (bytes % sizeof(T))
+        SwapSpace(SwapSpace const&)            = delete; // spans into its own blocks
+        SwapSpace& operator=(SwapSpace const&) = delete;
+        SwapSpace(SwapSpace&&)                 = default; // a list's nodes stay where they are
+        SwapSpace& operator=(SwapSpace&&)      = default;
+
+        MKN_KUL_FN_SIG_RET mkn::kul::Span<T> take(std::size_t const n)
+        {
+            if (auto const span = from_swap_(n))
+                return *span;
+            return {block_(n), n};
+        }
+
+        // spans of sizes, those fitting nowhere in the swap in one block
+        MKN_KUL_FN_SIG_RET std::vector<mkn::kul::Span<T>>
+        take_all(std::vector<std::size_t> const& sizes)
+        {
+            std::vector<mkn::kul::Span<T>> out(sizes.size());
+            std::vector<std::size_t> missed;
+            std::size_t total = 0;
+            for (std::size_t i = 0; i < sizes.size(); ++i)
+                if (auto const span = from_swap_(sizes[i]))
+                    out[i] = *span;
+                else
+                    missed.push_back(i), total += aligned_(sizes[i]);
+            if (!missed.empty())
+            {
+                auto* at = block_(total);
+                for (auto const i : missed)
+                    out[i] = {at, sizes[i]}, at += aligned_(sizes[i]);
+            }
+            return out;
+        }
+
+        // whether a take allocated: the swap was too small, or there was none
+        MKN_KUL_FN_SIG_RET bool allocated() const { return !owned_.empty(); }
+
+    private:
+        // n values and what is left to the next align boundary after them
+        std::size_t aligned_(std::size_t const n) const
+        {
+            auto const values = align_ / sizeof(T);
+            return (n + values - 1) / values * values;
+        }
+
+        // values from p to its next align boundary: none when not a whole number of values
+        std::optional<std::size_t> skip_(T const* const p) const
+        {
+            auto const bytes = (align_ - reinterpret_cast<std::uintptr_t>(p) % align_) % align_;
+            if (bytes % sizeof(T))
+                return std::nullopt;
+            return bytes / sizeof(T);
+        }
+
+        // first fit from a swap span's first aligned value
+        std::optional<mkn::kul::Span<T>> from_swap_(std::size_t const n)
+        {
+            for (auto& span : free_)
+            {
+                auto const skip = skip_(span.data());
+                if (!skip or span.size() < *skip or span.size() - *skip < n)
+                    continue;
+                mkn::kul::Span<T> const taken{span.data() + *skip, n};
+                auto const used = (std::min)(span.size(), *skip + aligned_(n));
+                span            = mkn::kul::Span<T>{span.data() + used, span.size() - used};
+                return taken;
+            }
             return std::nullopt;
-        return bytes / sizeof(T);
-    }
-
-    // first fit from a swap span's first aligned value
-    std::optional<mkn::kul::Span<T>> from_swap_(std::size_t const n)
-    {
-        for (auto& span : free_)
-        {
-            auto const skip = skip_(span.data());
-            if (!skip or span.size() < *skip or span.size() - *skip < n)
-                continue;
-            mkn::kul::Span<T> const taken{span.data() + *skip, n};
-            auto const used = (std::min)(span.size(), *skip + aligned_(n));
-            span            = mkn::kul::Span<T>{span.data() + used, span.size() - used};
-            return taken;
         }
-        return std::nullopt;
-    }
-    // a block of its own: over by align, its first aligned value returned (whatever the allocator
-    //  aligns to)
-    T* block_(std::size_t const n)
-    {
-        auto& block = owned_.emplace_back();
-        block.resize(n + align_ / sizeof(T), /*copy=*/false);
-        auto const skip = skip_(block.data());
-        if (!skip)
-            throw std::runtime_error("SwapSpace: a block not aligned to its values");
-        return block.data() + *skip;
-    }
+        // a block of its own: over by align, its first aligned value returned (whatever the
+        // allocator
+        //  aligns to)
+        T* block_(std::size_t const n)
+        {
+            auto& block = owned_.emplace_back();
+            block.resize(n + align_ / sizeof(T), /*copy=*/false);
+            auto const skip = skip_(block.data());
+            if (!skip)
+                throw std::runtime_error("SwapSpace: a block not aligned to its values");
+            return block.data() + *skip;
+        }
 
-    std::size_t align_;
+        mkn::kul::SpanSet<T> swap_;
+        std::size_t align_;
 
-    std::vector<mkn::kul::Span<T>> free_;
-    std::list<damn::Vector<T, spec>> owned_; // a list: blocks stay where they are
-};
+        std::vector<mkn::kul::Span<T>> free_;
+        std::list<damn::Vector<T, spec>> owned_; // a list: blocks stay where they are
+    };
+} // namespace detail
 
-// spans of sizes for values in flight, from swap (SwapSpace::take_all: at most one block); moved,
+// spans of sizes for values in flight, from swap (detail::SwapSpace::take_all: at most one block);
+// moved,
 //  not copied (its spans may be into its own block)
 template<typename T, AllocationSpec spec = {}>
 class Staging
 {
 public:
-    Staging(std::vector<std::size_t> const& sizes, mkn::kul::SpanSet<T> const& swap = {},
+    // nothing taken until operator()
+    Staging(std::vector<std::size_t> sizes, mkn::kul::SpanSet<T> swap = {},
             std::size_t const align = default_align(spec))
-        : space_{swap, align}
-        , spans_{space_.take_all(sizes)}
+        : sizes_{std::move(sizes)}
+        , space_{std::move(swap), align}
     {
+    }
+
+    // the spans taken
+    Staging& operator()()
+    {
+        spans_ = space_().take_all(sizes_);
+        return *this;
+    }
+    Staging& join()
+    {
+        space_.join();
+        return *this;
     }
 
     MKN_KUL_FN_SIG_RET mkn::kul::Span<T> operator[](std::size_t const i) const { return spans_[i]; }
@@ -157,7 +193,8 @@ public:
     MKN_KUL_FN_SIG_RET bool allocated() const { return space_.allocated(); }
 
 private:
-    SwapSpace<T, spec> space_;
+    std::vector<std::size_t> sizes_;
+    detail::SwapSpace<T, spec> space_;
     std::vector<mkn::kul::Span<T>> spans_;
 };
 
@@ -248,74 +285,102 @@ namespace detail
 
 // every move's values to its to, within one block or across blocks, no value overwritten before
 //  it moved: a move waits while its to overlaps another waiting move's from; moves waiting on
-//  each other (a cycle): the from of one a move waits on copied into swap (SwapSpace, apart from
-//  every move's spans), which frees that move. Moves in waves, those waiting on nothing at once:
-//  host memory on every thread of the pools (detail::host_wave; not from a pool task: pools do
-//  not nest), device memory queued on the default stream (copy_async: ready for later work there,
-//  the host after a sync); a move overlapping itself a memmove on the host, through swap on the
-//  device
+//  each other (a cycle): the from of one a move waits on copied into swap (detail::SwapSpace, apart
+//  from every move's spans), which frees that move. Moves in waves, those waiting on nothing at
+//  once: host memory on every thread of the pools (detail::host_wave; not from a pool task: pools
+//  do not nest), device memory queued on the default stream (copy_async). Nothing done until
+//  operator(); join() waits for it on the device (nothing to wait for on the host), as its
+//  destruction does when blocks of its own may still be read. A move overlapping itself: a memmove
+//  on the host, through swap on the device
 template<typename T, AllocationSpec spec = {}>
-void move_spans(std::vector<SpanMove<T>> moves, mkn::kul::SpanSet<T> const& swap = {})
+class SpanMoves
 {
     static constexpr bool host = VectorOps<spec.type>::host;
-    SwapSpace<T, spec> space{swap, sizeof(T)}; // temporaries, copied back: packed
-    std::erase_if(moves, [](auto const& m) { return m.from.data() == m.to.data(); });
 
-    auto const device_move = [&](SpanMove<T> const& m) {
+public:
+    SpanMoves(std::vector<SpanMove<T>> moves, mkn::kul::SpanSet<T> swap = {})
+        : moves_{std::move(moves)}
+        , space_{std::move(swap), sizeof(T)} // temporaries, copied back: packed
+    {
+    }
+    SpanMoves(SpanMoves&&)            = default;
+    SpanMoves& operator=(SpanMoves&&) = default;
+    ~SpanMoves()
+    {
+        if constexpr (!host)
+        {
+            if (space_.allocated())
+                join();
+        }
+    }
+
+    SpanMoves& operator()()
+    {
+        space_();
+        auto& moves = moves_;
+        std::erase_if(moves, [](auto const& m) { return m.from.data() == m.to.data(); });
+
+        std::vector<SpanMove<T>> wave;
+        while (!moves.empty())
+        {
+            wave.clear();
+            for (std::size_t i = 0; i < moves.size();)
+            {
+                bool waits = false;
+                for (std::size_t k = 0; k < moves.size() and !waits; ++k)
+                    waits = k != i and detail::overlap(moves[i].to, moves[k].from);
+                if (waits)
+                    ++i;
+                else
+                {
+                    wave.push_back(moves[i]);
+                    moves.erase(moves.begin() + static_cast<std::ptrdiff_t>(i));
+                }
+            }
+            if (!wave.empty())
+            {
+                if constexpr (host)
+                    detail::host_wave(wave);
+                else
+                    for (auto const& m : wave)
+                        device_move_(m);
+                continue;
+            }
+            // every move waits: a from some move waits on out of its way (in swap, no to overlaps
+            //  it again), so each staging frees a move
+            for (auto& m : moves)
+                if (std::ranges::any_of(moves, [&](auto const& k) {
+                        return &k != &m and detail::overlap(k.to, m.from);
+                    }))
+                {
+                    auto const tmp = space_.take(m.from.size());
+                    copy_async<spec>(tmp.data(), m.from.data(), tmp.size());
+                    m.from = tmp;
+                    break;
+                }
+        }
+        return *this;
+    }
+
+    SpanMoves& join()
+    {
+        space_.join();
+        return *this;
+    }
+
+private:
+    void device_move_(SpanMove<T> const& m)
+    {
         if (!detail::overlap(m.from, m.to))
             return copy_async<spec>(m.to.data(), m.from.data(), m.to.size());
-        auto const tmp = space.take(m.to.size());
+        auto const tmp = space_.take(m.to.size());
         copy_async<spec>(tmp.data(), m.from.data(), tmp.size());
         copy_async<spec>(m.to.data(), tmp.data(), tmp.size());
-    };
+    }
 
-    std::vector<SpanMove<T>> wave;
-    while (!moves.empty())
-    {
-        wave.clear();
-        for (std::size_t i = 0; i < moves.size();)
-        {
-            bool waits = false;
-            for (std::size_t k = 0; k < moves.size() and !waits; ++k)
-                waits = k != i and detail::overlap(moves[i].to, moves[k].from);
-            if (waits)
-                ++i;
-            else
-            {
-                wave.push_back(moves[i]);
-                moves.erase(moves.begin() + static_cast<std::ptrdiff_t>(i));
-            }
-        }
-        if (!wave.empty())
-        {
-            if constexpr (host)
-                detail::host_wave(wave);
-            else
-                for (auto const& m : wave)
-                    device_move(m);
-            continue;
-        }
-        // every move waits: a from some move waits on out of its way (in swap, no to overlaps it
-        //  again), so each staging frees a move
-        for (auto& m : moves)
-            if (std::ranges::any_of(moves, [&](auto const& k) {
-                    return &k != &m and detail::overlap(k.to, m.from);
-                }))
-            {
-                auto const tmp = space.take(m.from.size());
-                copy_async<spec>(tmp.data(), m.from.data(), tmp.size());
-                m.from = tmp;
-                break;
-            }
-    }
-    if constexpr (!host) // queued copies may read blocks of space's own: done before freed
-    {
-        if (space.allocated())
-        {
-            DAMN_WITH_MKN_GPU(mkn::gpu::sync());
-        }
-    }
-}
+    std::vector<SpanMove<T>> moves_;
+    detail::SwapSpace<T, spec> space_;
+};
 
 } // namespace damn::core::mem
 
