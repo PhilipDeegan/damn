@@ -18,18 +18,22 @@
 //  - pools x threads a pool (as damn's ThreadPool): a pool a patch at a time, most particles first,
 //    the patch split over the pool's threads as the graph above
 //  - a patch at a time, each split in phases over every thread
+//  Handover: per patch work on one group of threads then the level's shared graph on the same
+//  group or a second, idle threads spinning or descheduled (atomic wait, condition variable)
 //  build: g++ -std=c++20 -O3 -march=native schedule.cpp -o schedule
 //    with phlop scopes, from damn's root (tpp/phlop cloned by mkn), the same line with
 //    -Itpp/phlop/inc and tpp/phlop/src/phlop/timing/scope_timer.cpp added
 //    SCHEDULE_SCOPES=dir ./schedule; python3 -m phlop.timing.scope_timer times dir/<case>.txt
 //  run:   ./schedule [steps, default 100] [particles a cell, default 100] [threads, default 8]
 //                    [a cell's particles against its neighbour's, default .05: +-5 %]
+//                    [handover: that part only]
 #include <algorithm>
 #include <atomic>
 #include <barrier>
 #include <cctype>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -573,12 +577,172 @@ void level(Stencil const& s, Work const w, int const threads, std::string const&
           }));
 }
 
+// how a group's idle threads wait for the next job: spinning (yield), std::atomic::wait, or a
+//  condition variable; the last two are futex waits, the thread descheduled
+enum class Wake { spin, atomic_wait, condvar };
+char const* name_of(Wake const w)
+{
+    return w == Wake::spin ? "spin" : w == Wake::atomic_wait ? "atomic wait" : "condition variable";
+}
+
+// persistent threads running one job at a time for the calling thread, waiting (wake) between
+struct Group
+{
+    Wake const wake;
+    int const n;
+    std::function<void(int)> job;
+    std::atomic<std::uint32_t> gen{0}, done_gen{0};
+    std::atomic<int> finished{0};
+    bool stop = false;
+    std::mutex m;
+    std::condition_variable cv, cv_done;
+    std::vector<std::thread> ts;
+
+    Group(int const n_, Wake const w)
+        : wake{w}
+        , n{n_}
+    {
+        for (int t = 0; t < n; ++t)
+            ts.emplace_back([this, t] {
+                std::uint32_t seen = 0;
+                while (true)
+                {
+                    wait_change(gen, seen, cv);
+                    seen = gen.load(std::memory_order_acquire);
+                    if (stop)
+                        return;
+                    job(t);
+                    if (finished.fetch_add(1, std::memory_order_acq_rel) == n - 1)
+                        finished.store(0), bump(done_gen, cv_done);
+                }
+            });
+    }
+    ~Group()
+    {
+        stop = true;
+        bump(gen, cv);
+        for (auto& t : ts)
+            t.join();
+    }
+
+    void wait_change(std::atomic<std::uint32_t>& a, std::uint32_t const old,
+                     std::condition_variable& c)
+    {
+        if (wake == Wake::spin)
+            while (a.load(std::memory_order_acquire) == old)
+                std::this_thread::yield();
+        else if (wake == Wake::atomic_wait)
+            while (a.load(std::memory_order_acquire) == old)
+                a.wait(old, std::memory_order_acquire);
+        else
+        {
+            std::unique_lock<std::mutex> lock{m};
+            c.wait(lock, [&] { return a.load(std::memory_order_acquire) != old; });
+        }
+    }
+    void bump(std::atomic<std::uint32_t>& a, std::condition_variable& c)
+    {
+        if (wake == Wake::condvar)
+        {
+            {
+                std::lock_guard<std::mutex> lock{m};
+                a.fetch_add(1, std::memory_order_acq_rel);
+            }
+            c.notify_all();
+            return;
+        }
+        a.fetch_add(1, std::memory_order_acq_rel);
+        if (wake == Wake::atomic_wait)
+            a.notify_all();
+    }
+
+    // job(t) on every thread, returns once all have
+    void operator()(std::function<void(int)> j)
+    {
+        job          = std::move(j);
+        auto const d = done_gen.load(std::memory_order_acquire);
+        bump(gen, cv);
+        wait_change(done_gen, d, cv_done);
+    }
+};
+
+// a step: per patch work on one group (a thread a patch, most particles first: the move), then
+//  the level's deposit as one shared graph, on the same group or on a second one of as many
+//  threads, every group waiting between jobs as wake says. Per step time, and per job round trip
+//  with empty jobs (the wake up alone)
+void handover(Stencil const& s, Work const w, int const threads, std::string const& name,
+              std::vector<Load_t> const& sizes)
+{
+    int const steps = 50;
+    std::vector<long> loads;
+    for (auto const& l : sizes)
+        loads.push_back(std::accumulate(l.begin(), l.end(), 0L));
+    long const all = std::accumulate(loads.begin(), loads.end(), 0L);
+    std::vector<int> order(sizes.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return loads[a] > loads[b]; });
+    long const share = (all + threads - 1) / threads;
+    Graph g;
+    for (int p = 0; p < int(sizes.size()); ++p)
+        g.add(p, sizes[p], loads[p] > share ? int(2 * ((loads[p] + share - 1) / share)) : 1,
+              s.reach(), s.reach());
+    std::printf("\n%s, %s, %d threads a group: move a thread a patch, then deposit a shared "
+                "graph, %d steps\n",
+                name_of(s).c_str(), name.c_str(), threads, steps);
+    for (auto const wake : {Wake::spin, Wake::atomic_wait, Wake::condvar})
+        for (int const groups : {1, 2})
+        {
+            auto const make = [&] {
+                std::vector<Row> rows;
+                for (auto const& l : sizes)
+                    rows.push_back(Row{int(l.size()), s, &l});
+                return rows;
+            };
+            auto moved = make(), deposited = make();
+            Group a{threads, wake};
+            std::optional<Group> b;
+            if (groups == 2)
+                b.emplace(threads, wake);
+            Group& level    = b ? *b : a;
+            auto const step = [&] {
+                std::atomic<int> next{0};
+                a([&](int) {
+                    for (int i; (i = next.fetch_add(1)) < int(order.size());)
+                        moved[order[i]].cells(0, moved[order[i]].n, w);
+                });
+                GraphExec exec{g, deposited, w};
+                level([&](int) { exec.worker(); });
+            };
+            step(); // warm up
+            auto const t0 = std::chrono::steady_clock::now();
+            for (int i = 0; i < steps; ++i)
+                step();
+            double const t
+                = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()
+                  / steps;
+            bool exact = true;
+            for (auto const& r : deposited)
+                exact = exact and r.exact(Work{w.steps * (steps + 1)});
+            int const rounds = 2000;
+            auto const e0    = std::chrono::steady_clock::now();
+            for (int i = 0; i < rounds; ++i)
+                a([](int) {}), level([](int) {});
+            double const empty
+                = std::chrono::duration<double>(std::chrono::steady_clock::now() - e0).count()
+                  / rounds;
+            std::printf("  %-20s %d group%s  %9.3f ms a step  %7.1f us a step, empty jobs %s\n",
+                        name_of(wake), groups, groups > 1 ? "s" : " ", t * 1e3, empty * 1e6,
+                        exact ? "" : "RACE");
+        }
+}
+
 int main(int argc, char** argv)
 {
     Work const w{argc > 1 ? std::atoi(argv[1]) : 100};
-    int const ppc       = argc > 2 ? std::atoi(argv[2]) : 100;
-    int const threads   = argc > 3 ? std::atoi(argv[3]) : 8;
-    double const spread = argc > 4 ? std::atof(argv[4]) : .05;
+    int const ppc            = argc > 2 ? std::atoi(argv[2]) : 100;
+    int const threads        = argc > 3 ? std::atoi(argv[3]) : 8;
+    double const spread      = argc > 4 ? std::atof(argv[4]) : .05;
+    bool const only_handover = argc > 5 and std::string{argv[5]} == "handover";
     std::printf("%d steps, about %d particles a cell, a cell's its neighbour's +-%g %%; RACE: the "
                 "nodes not exact\n",
                 w.steps, ppc, spread * 100);
@@ -604,8 +768,9 @@ int main(int argc, char** argv)
     std::vector<Load_t> one; // the same particles for every stencil
     for (int const n : {16, 64, 1024})
         one.push_back(make_load(n));
-    for (auto const& s : stencils)
-        one_patch(s, w, threads, one);
+    if (!only_handover)
+        for (auto const& s : stencils)
+            one_patch(s, w, threads, one);
     std::vector<Load_t> even, mixed;
     for (int i = 0; i < 4 * threads; ++i)
         even.push_back(make_load(about(256, .25)));
@@ -613,9 +778,16 @@ int main(int argc, char** argv)
         mixed.push_back(make_load(about(64, .25)));
     for (int i = 0; i < 2; ++i)
         mixed.push_back(make_load(4096));
-    for (auto const& s : stencils)
+    if (!only_handover)
+        for (auto const& s : stencils)
+        {
+            level(s, w, threads, "sizes about the same", even);
+            level(s, w, threads, "two large among many small", mixed);
+        }
+    for (auto const& [name, level] : {std::pair{"sizes about the same", &even},
+                                      std::pair{"two large among many small", &mixed}})
     {
-        level(s, w, threads, "sizes about the same", even);
-        level(s, w, threads, "two large among many small", mixed);
+        handover(stencils[0], w, threads, name, *level);
+        handover(stencils[0], Work{1}, threads, std::string{name} + ", 1 step deposits", *level);
     }
 }

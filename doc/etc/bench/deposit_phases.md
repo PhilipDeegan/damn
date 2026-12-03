@@ -190,3 +190,35 @@ holding more than a thread's share of the particles hold the level to the larges
 split into items and remainders they share the threads with the rest, no barrier: 7.7-7.8x where a
 thread a patch is 2.6x. Splitting every patch over every thread in phases is the slowest: barriers
 on small work.
+
+## A second group of threads for the level
+
+Per patch work can stay on pools while level work (the deposit's shared graph) runs on a second
+group of as many threads, each group idle while the other works. `./schedule 100 100 8 .05
+handover`: a step is per patch work (a thread a patch, most particles first, standing in for the
+move) then the level's deposit as one shared graph, on the same 8 threads (1 group) or on a second
+8 (2 groups: 16 threads on the 9800X3D's 16 hardware threads). Idle threads spin (`yield`) or are
+descheduled (`std::atomic::wait`, a condition variable: both futex waits). Interp 1, 50 steps,
+ms a step; empty jobs: both jobs empty, the wake ups alone, us a step:
+
+| Level | Deposit | Wait | 1 group | 2 groups | empty, 1 group | empty, 2 groups |
+|---|---|---|---|---|---|---|
+| about the same | 100 steps | spin | 41.9 | 59.9 | 1.0 | 1.0 |
+| | | atomic wait | 38.5 | 39.1 | 4.2 | 6.9 |
+| | | condition variable | 38.8 | 38.9 | 8.8 | 9.1 |
+| | 1 step | spin | 0.47 | 0.62 | 1.1 | 1.5 |
+| | | atomic wait | 0.40 | 0.46 | 3.6 | 6.9 |
+| | | condition variable | 0.46 | 0.50 | 8.2 | 9.0 |
+| two large | 100 steps | spin | 81.6 | 112.8 | 1.0 | 1.2 |
+| | | atomic wait | 80.4 | 79.0 | 3.3 | 7.3 |
+| | | condition variable | 80.5 | 78.7 | 9.0 | 8.7 |
+| | 1 step | spin | 0.81 | 1.12 | 1.1 | 2.3 |
+| | | atomic wait | 0.82 | 0.82 | 3.8 | 7.1 |
+| | | condition variable | 0.84 | 0.84 | 8.5 | 8.9 |
+
+Descheduled, a second group costs nothing measurable: the same step time as one group, at
+millisecond steps and at sub-millisecond ones. Spinning, the idle group's threads share cores
+with the working ones (SMT siblings): 30-45 % slower steps, and even one group is ~8 % slower
+spinning than sleeping. A wake up is a few microseconds (atomic wait 3-7 us a round trip of both
+jobs, a condition variable ~9 us), against steps of 0.4 ms and up. The two large patches' steps
+are long because the stand in move is a thread a patch.
