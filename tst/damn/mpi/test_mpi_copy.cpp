@@ -438,9 +438,11 @@ TEST(MpiDeviceCopy, theDeviceGivesTheHostsBits)
             mpi::copy(fill_ghosts, n, same_names({"Bx"}), std::array{Side<device, 0>{}}, ld);
             mpi::copy(sum_borders, n, same_names({"rho"}), std::array{Side<device, 1>{}}, ld);
             mpi::copy(max_borders, n, same_names({"Bx"}), std::array{Side<device, 0>{}}, ld);
+            // a plan with pieces runs on the device in the device run; one with none (a rank
+            //  holding no patch of the level, at enough ranks) has nothing to copy either way
             for (auto const& [_, plan] : n.plans)
                 EXPECT_EQ(static_cast<amr::detail::DeviceTable<2>*>(plan.device.get())->usable,
-                          device);
+                          device and !(plan.pieces.empty() and plan.outgoing.empty()));
         };
         run.template operator()<true>();
         run.template operator()<false>();
@@ -688,9 +690,11 @@ TEST(MpiDeviceCopy, leavingItemsOnTheDeviceAreTheHosts)
             auto n = make_neighbours(h, 0, mpi_rank(), mpi::topology(), reach);
             mpi::copy(gather_leaving, n, std::vector<ResourcePair>{{"patch_ghost", "domain"}},
                       std::array{Leaving<device>{}}, ld);
+            // a plan with pieces runs on the device in the device run; one with none (a rank
+            //  holding no patch of the level, at enough ranks) has nothing to copy either way
             for (auto const& [_, plan] : n.plans)
                 EXPECT_EQ(static_cast<amr::detail::ItemTable<2>*>(plan.device.get())->usable,
-                          device);
+                          device and !(plan.pieces.empty() and plan.outgoing.empty()));
         };
         run.template operator()<true>();
         run.template operator()<false>();
