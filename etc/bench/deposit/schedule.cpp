@@ -1,26 +1,29 @@
 // scheduling a deposit on threads, no physics: a cell's particles each add 1 to the stencil's
-//  nodes around their cell (interp 1: +-1, interp 2 and 3: +-2), particle by particle, cell by cell,
-//  the whole deposit repeated for steps; a separate load and store each (relaxed atomics: a race
-//  loses adds instead of being undefined), so the nodes end exact (steps x particles a cell x the
-//  cells covering them) only if no two threads wrote one node at once. Patches are rows of cells,
-//  each its own nodes (a patch's slice, its ghosts in it); nodes 8 B, as doubles.
-//  One patch:
+//  nodes around their cell (interp 1: +-1, interp 2 and 3: +-2), particle by particle, cell by
+//  cell, the whole deposit repeated for steps; a separate load and store each (relaxed atomics: a
+//  race loses adds instead of being undefined), so the nodes end exact (steps x particles a cell x
+//  the cells covering them) only if no two threads wrote one node at once. Patches are rows of
+//  cells, each its own nodes (a patch's slice, its ghosts in it); nodes 8 B, as doubles. One patch:
 //  - phases: items in 2 colours, a colour at a time, a barrier between
 //  - graph: items (each at least lo + hi cells) with a remainder of lo + hi cells between
 //    neighbours; a remainder runs when its two items are done, on the thread finishing the second;
 //    a thread with nothing to run takes the next item. No barrier
 //  - graph, line safe remainders (8 + lo + hi - 1 cells: no cache line shared, any alignment)
 //  - graph, remainder too short (lo + hi - 1): the check must find the race
+//  Particles a cell: its neighbour's +-5 %, drifting along a patch (a patch starts at the mean
+//  +-25 %), within half to double the mean; items weighed by their particles.
 //  A level of patches, sizes about the same or a few large among many small:
 //  - a thread a patch, the largest first
 //  - the same, patches larger than a thread's share split as the graph above
 //  - a patch at a time, each split in phases over every thread
 //  build: g++ -std=c++20 -O3 -march=native schedule.cpp -o schedule
 //  run:   ./schedule [steps, default 100] [particles a cell, default 100] [threads, default 8]
+//                    [a cell's particles against its neighbour's, default .05: +-5 %]
 #include <algorithm>
 #include <atomic>
 #include <barrier>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -58,22 +61,28 @@ std::string name_of(Stencil const& s)
 //  another
 struct Work
 {
-    int steps, ppc;
+    int steps;
 };
 
-struct Row // n cells, node j of cell i at i + j (j < width)
+// a patch's particles a cell
+using Load_t = std::vector<int>;
+
+struct Row // n cells, node j of cell i at i + j (j < width), cell i's particles ppc[i]
 {
     int n;
     Stencil s;
+    Load_t const* ppc;
     std::vector<std::int64_t> nodes = std::vector<std::int64_t>(n + s.width(), 0);
 
     // particle by particle, cell by cell, steps times: a cell i particle adds 1 to nodes i - lo ..
     //  i + hi (stored from i)
-    void cells(int const first, int const count, Work const w)
+    // one copy for every caller: inlined, its loop compiles differently per call site and the
+    //  cases compare code generation, not scheduling
+    [[gnu::noinline]] void cells(int const first, int const count, Work const w)
     {
         for (int step = 0; step < w.steps; ++step)
             for (int i = first; i < first + count; ++i)
-                for (int p = 0; p < w.ppc; ++p)
+                for (int p = 0; p < (*ppc)[i]; ++p)
                     for (int j = 0; j < s.width(); ++j)
                     {
                         std::atomic_ref<std::int64_t> node{nodes[i + j]};
@@ -85,28 +94,36 @@ struct Row // n cells, node j of cell i at i + j (j < width)
     {
         for (int v = 0; v < int(nodes.size()); ++v)
         {
-            int const covering
-                = std::max(0, std::min(n - 1, v) - std::max(0, v - s.width() + 1) + 1);
-            if (nodes[v] != std::int64_t{w.steps} * w.ppc * covering)
+            std::int64_t covering = 0; // particles whose stencil covers node v
+            for (int i = std::max(0, v - s.width() + 1); i <= std::min(n - 1, v); ++i)
+                covering += (*ppc)[i];
+            if (nodes[v] != w.steps * covering)
                 return false;
         }
         return true;
     }
 };
 
-// threads started together: the time from their start to the last one's end
+// threads started together: from the barrier releasing them (timed by whichever thread completes
+//  it) to the last one's end (timed by the threads), not by this thread, which may wake late
 double run_threads(int const threads, std::function<void()> const& work)
 {
-    std::barrier start{threads + 1};
+    using Clock_t = std::chrono::steady_clock;
+    Clock_t::time_point start_time;
+    std::barrier start{threads, [&]() noexcept { start_time = Clock_t::now(); }};
+    std::vector<Clock_t::time_point> ends(threads);
     std::vector<std::thread> ts;
     ts.reserve(threads);
     for (int t = 0; t < threads; ++t)
-        ts.emplace_back([&] { start.arrive_and_wait(), work(); });
-    start.arrive_and_wait();
-    auto const t0 = std::chrono::steady_clock::now();
+        ts.emplace_back([&, t] {
+            start.arrive_and_wait();
+            work();
+            ends[t] = Clock_t::now();
+        });
     for (auto& t : ts)
         t.join();
-    return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    return std::chrono::duration<double>(*std::max_element(ends.begin(), ends.end()) - start_time)
+        .count();
 }
 
 struct Range
@@ -114,19 +131,32 @@ struct Range
     int patch, first, count;
 };
 
-// a patch's n cells in k items of near equal length, gap cells between neighbours: false if an
-//  item would be shorter than min_item
-bool split(int const patch, int const n, int const k, int const gap, int const min_item,
+// a patch's cells in k items of near equal particles (each cut where the particles before the
+//  middle of its gap reach the item's share), gap cells between neighbours: false if an item would
+//  be shorter than min_item
+bool split(int const patch, Load_t const& load, int const k, int const gap, int const min_item,
            std::vector<Range>& items, std::vector<Range>& gaps)
 {
-    int const in_items = n - (k - 1) * gap;
-    if (k < 1 or in_items / k < std::max(1, min_item))
+    int const n = int(load.size()), shortest = std::max(1, min_item);
+    if (k < 1 or n - (k - 1) * gap < k * shortest)
         return false;
+    std::vector<long> before(n + 1, 0);
+    std::partial_sum(load.begin(), load.end(), before.begin() + 1);
     int at = 0;
     for (int i = 0; i < k; ++i)
     {
-        int const len = in_items / k + (i < in_items % k ? 1 : 0);
-        items.push_back({patch, at, len}), at += len;
+        int end = n;
+        if (i + 1 < k)
+        {
+            long const share = before[n] * (i + 1) / k;
+            int const cut
+                = int(std::lower_bound(before.begin(), before.end(), share) - before.begin());
+            end = std::min(std::max(cut - gap / 2, at + shortest),
+                           n - (k - 1 - i) * (gap + shortest));
+        }
+        if (end - at < shortest)
+            return false;
+        items.push_back({patch, at, end - at}), at = end;
         if (i + 1 < k)
             gaps.push_back({patch, at, gap}), at += gap;
     }
@@ -139,6 +169,7 @@ struct Graph
 {
     std::vector<Range> items, gaps;
     std::vector<int> left_gap, right_gap; // per item, -1: none
+    std::vector<long> weight;             // per item: its particles
 
     double operator()(std::vector<Row>& rows, int const threads, Work const w)
     {
@@ -147,8 +178,7 @@ struct Graph
             d = 2;
         std::vector<int> ready(items.size()); // the largest items last: taken first
         std::iota(ready.begin(), ready.end(), 0);
-        std::sort(ready.begin(), ready.end(),
-                  [&](int a, int b) { return items[a].count < items[b].count; });
+        std::sort(ready.begin(), ready.end(), [&](int a, int b) { return weight[a] < weight[b]; });
         std::mutex m;
         std::atomic<int> left = int(items.size() + gaps.size());
         int const gap_id      = 1 << 24;
@@ -195,21 +225,25 @@ struct Graph
     }
 
     // patch p's cells in k items, gap cells between them, or whole if it does not split
-    void add(int const p, int const n, int const k, int const gap, int const min_item)
+    void add(int const p, Load_t const& load, int const k, int const gap, int const min_item)
     {
+        int const n   = int(load.size());
         auto const i0 = int(items.size()), g0 = int(gaps.size());
-        if (k < 2 or !split(p, n, k, gap, min_item, items, gaps))
+        if (k < 2 or !split(p, load, k, gap, min_item, items, gaps))
         {
             items.resize(i0), gaps.resize(g0);
             items.push_back({p, 0, n});
             left_gap.push_back(-1), right_gap.push_back(-1);
-            return;
         }
+        else
+            for (int i = i0; i < int(items.size()); ++i)
+            {
+                left_gap.push_back(i > i0 ? g0 + (i - i0) - 1 : -1);
+                right_gap.push_back(i + 1 < int(items.size()) ? g0 + (i - i0) : -1);
+            }
         for (int i = i0; i < int(items.size()); ++i)
-        {
-            left_gap.push_back(i > i0 ? g0 + (i - i0) - 1 : -1);
-            right_gap.push_back(i + 1 < int(items.size()) ? g0 + (i - i0) : -1);
-        }
+            weight.push_back(std::accumulate(load.begin() + items[i].first,
+                                             load.begin() + items[i].first + items[i].count, 0L));
     }
 };
 
@@ -233,9 +267,9 @@ double phases(Row& row, int const threads, int const items_n, Work const w)
 
 inline constexpr int repeats = 5;
 
-// the fastest of repeats runs, each on fresh patches of these sizes; exact only if every run is
+// the fastest of repeats runs, each on fresh patches of these loads; exact only if every run is
 template<typename Run>
-std::pair<double, bool> best(std::vector<int> const& sizes, Stencil const& s, Work const w,
+std::pair<double, bool> best(std::vector<Load_t> const& loads, Stencil const& s, Work const w,
                              Run&& run)
 {
     double t   = 1e30;
@@ -243,9 +277,9 @@ std::pair<double, bool> best(std::vector<int> const& sizes, Stencil const& s, Wo
     for (int r = 0; r < repeats; ++r)
     {
         std::vector<Row> rows;
-        rows.reserve(sizes.size());
-        for (int const n : sizes)
-            rows.push_back(Row{n, s});
+        rows.reserve(loads.size());
+        for (auto const& load : loads)
+            rows.push_back(Row{int(load.size()), s, &load});
         t = std::min(t, run(rows));
         for (auto const& row : rows)
             exact = exact and row.exact(w);
@@ -271,11 +305,13 @@ struct Printer
     }
 };
 
-void one_patch(Stencil const& s, Work const w, int const max_threads)
+void one_patch(Stencil const& s, Work const w, int const max_threads,
+               std::vector<Load_t> const& patches)
 {
-    for (int const n : {16, 64, 1024})
+    for (auto const& load : patches)
     {
-        std::vector<int> const sizes{n};
+        int const n = int(load.size());
+        std::vector<Load_t> const sizes{load};
         double const serial
             = best(sizes, s, w, [&](auto& rows) { return serial_time(rows, w); }).first;
         std::printf("\n%s, one patch of %d cells: serial %.3f ms\n", name_of(s).c_str(), n,
@@ -284,7 +320,7 @@ void one_patch(Stencil const& s, Work const w, int const max_threads)
         auto const graph = [&](int const threads, int const items, int const gap,
                                int const min_item) {
             Graph g;
-            g.add(0, n, items, gap, min_item);
+            g.add(0, sizes[0], items, gap, min_item);
             return std::pair{g.items.size() > 1,
                              best(sizes, s, w, [&](auto& rows) { return g(rows, threads, w); })};
         };
@@ -307,21 +343,26 @@ void one_patch(Stencil const& s, Work const w, int const max_threads)
 }
 
 void level(Stencil const& s, Work const w, int const threads, std::string const& name,
-           std::vector<int> const& sizes)
+           std::vector<Load_t> const& sizes)
 {
-    int const total     = std::accumulate(sizes.begin(), sizes.end(), 0);
+    std::vector<long> loads;
+    int total = 0, largest = 0;
+    for (auto const& l : sizes)
+        loads.push_back(std::accumulate(l.begin(), l.end(), 0L)), total += int(l.size()),
+            largest = std::max(largest, int(l.size()));
+    long const all      = std::accumulate(loads.begin(), loads.end(), 0L);
     double const serial = best(sizes, s, w, [&](auto& rows) { return serial_time(rows, w); }).first;
     std::printf("\n%s, %s: %zu patches, %d cells, largest %d, %d threads: serial %.3f ms\n",
-                name_of(s).c_str(), name.c_str(), sizes.size(), total,
-                *std::max_element(sizes.begin(), sizes.end()), threads, serial * 1e3);
+                name_of(s).c_str(), name.c_str(), sizes.size(), total, largest, threads,
+                serial * 1e3);
     Printer const print{serial};
-    int const share  = (total + threads - 1) / threads;
+    long const share = (all + threads - 1) / threads; // a thread's particles
     auto const graph = [&](bool const split_large, int const gap) {
         Graph g;
         for (int p = 0; p < int(sizes.size()); ++p)
             g.add(p, sizes[p],
-                  split_large and sizes[p] > share ? 2 * ((sizes[p] + share - 1) / share) : 1, gap,
-                  s.reach());
+                  split_large and loads[p] > share ? int(2 * ((loads[p] + share - 1) / share)) : 1,
+                  gap, s.reach());
         return best(sizes, s, w, [&](auto& rows) { return g(rows, threads, w); });
     };
     print("a thread a patch", graph(false, 0));
@@ -339,23 +380,44 @@ void level(Stencil const& s, Work const w, int const threads, std::string const&
 
 int main(int argc, char** argv)
 {
-    Work const w{argc > 1 ? std::atoi(argv[1]) : 100, argc > 2 ? std::atoi(argv[2]) : 100};
-    int const threads = argc > 3 ? std::atoi(argv[3]) : 8;
-    std::printf("%d steps, %d particles a cell; RACE: the nodes not exact\n", w.steps, w.ppc);
-    for (auto const& s : stencils)
-        one_patch(s, w, threads);
+    Work const w{argc > 1 ? std::atoi(argv[1]) : 100};
+    int const ppc       = argc > 2 ? std::atoi(argv[2]) : 100;
+    int const threads   = argc > 3 ? std::atoi(argv[3]) : 8;
+    double const spread = argc > 4 ? std::atof(argv[4]) : .05;
+    std::printf("%d steps, about %d particles a cell, a cell's its neighbour's +-%g %%; RACE: the "
+                "nodes not exact\n",
+                w.steps, ppc, spread * 100);
     std::mt19937 rng{3};
-    auto const about = [&](int const count, int const n, double const spread) {
-        std::uniform_real_distribution<double> u{1 - spread, 1 + spread};
-        std::vector<int> v;
-        for (int i = 0; i < count; ++i)
-            v.push_back(std::max(1, int(n * u(rng))));
-        return v;
+    auto const about = [&](int const n, double const spread) {
+        return std::max(
+            1, int(std::lround(
+                   n * std::uniform_real_distribution<double>{1 - spread, 1 + spread}(rng))));
     };
-    auto even  = about(4 * threads, 256, .25);
-    auto mixed = about(6 * threads, 64, .25);
+    // particles a cell: each its neighbour's +-spread (the same physics nearby), drifting along a
+    //  patch within half to double the mean
+    auto const make_load = [&](int const n) {
+        Load_t l(n);
+        double c = ppc * std::uniform_real_distribution<double>{.75, 1.25}(rng);
+        for (auto& v : l)
+        {
+            c *= std::uniform_real_distribution<double>{1 - spread, 1 + spread}(rng);
+            c = std::clamp(c, ppc / 2., 2. * ppc);
+            v = std::max(1, int(std::lround(c)));
+        }
+        return l;
+    };
+    std::vector<Load_t> one; // the same particles for every stencil
+    for (int const n : {16, 64, 1024})
+        one.push_back(make_load(n));
+    for (auto const& s : stencils)
+        one_patch(s, w, threads, one);
+    std::vector<Load_t> even, mixed;
+    for (int i = 0; i < 4 * threads; ++i)
+        even.push_back(make_load(about(256, .25)));
+    for (int i = 0; i < 6 * threads; ++i)
+        mixed.push_back(make_load(about(64, .25)));
     for (int i = 0; i < 2; ++i)
-        mixed.push_back(4096);
+        mixed.push_back(make_load(4096));
     for (auto const& s : stencils)
     {
         level(s, w, threads, "sizes about the same", even);

@@ -109,50 +109,58 @@ order 3), at the cost of a third barrier:
 
 ## Scheduling: `schedule.cpp`
 
-No physics: each cell's particles (100) add 1 to the nodes around their cell, `+-1` for interp 1,
-`+-2` for interp 2 and 3, particle by particle and cell by cell, the deposit repeated 100 times; a
+No physics: each cell's particles add 1 to the nodes around their cell, `+-1` for interp 1, `+-2`
+for interp 2 and 3, particle by particle and cell by cell, the deposit repeated 100 times; a
 separate load and store each (relaxed atomics), so a race loses adds and the nodes' final counts
 show it (`RACE`). Patches are rows of cells, each its own nodes (a patch's slice and its ghosts),
 nodes 8 B as doubles. Particles sit in their cells (`m = 0`: the deposit runs after the move and
 the patch ghost exchange), so concurrent items need `lo + hi` cells between them (2 for `+-1`, 4
-for `+-2`). Each case the fastest of 5 runs.
+for `+-2`).
 
-- phases: items in 2 colours, a colour at a time, a barrier between.
-- graph: items of at least `lo + hi` cells with a remainder of `lo + hi` cells between neighbours.
-  A remainder waits on its two items and runs on the thread finishing the second; a thread with
-  nothing to run takes the next item (largest first). No barrier. Neighbouring remainders share no
-  node while the item between is at least `lo + hi` long, so remainders run in parallel too.
+Particles a cell vary as the same physics nearby would: about 100, each cell its neighbour's
++-5 %, drifting along a patch (a patch starts within +-25 % of 100, cells stay within 50-200).
+Every case the fastest of 5 runs; one out of line copy of the cells' loop serves every case, so the
+cases differ in scheduling only.
+
+- phases: items of equal cells in 2 colours, a colour at a time, a barrier between.
+- graph: items of equal particles, each at least `lo + hi` cells, a remainder of `lo + hi` cells
+  between neighbours. A remainder waits on its two items and runs on the thread finishing the
+  second; a thread with nothing to run takes the next item (most particles first). No barrier.
+  Neighbouring remainders share no node while the item between is at least `lo + hi` long, so
+  remainders run in parallel too.
 - graph, line safe remainders: `8 + lo + hi - 1` cells, so concurrent items share no cache line.
 
 Every graph and phases run is exact; a graph with remainders one cell short is caught every time.
 
-One patch of 1024 cells (9800X3D), speed up over serial:
+One patch of 1024 cells (9800X3D), speed up over serial, without and with the drift:
 
-| Stencil | Threads | phases | graph | graph, line safe |
-|---|---|---|---|---|
-| `+-1` | 2 | 1.82 | 1.98 | 1.97 |
-| | 4 | 3.54 | 3.91 | 3.88 |
-| | 8 | 7.22 | 7.78 | 7.67 |
-| `+-2` | 2 | 1.60 | 1.95 | 1.95 |
-| | 4 | 3.19 | 3.90 | 3.89 |
-| | 8 | 4.22-6.14 | 5.22-7.67 | 5.27-7.50 |
+| Stencil | Threads | flat: phases | flat: graph | drift: phases | drift: graph | drift: graph, line safe |
+|---|---|---|---|---|---|---|
+| `+-1` | 2 | 1.97 | 1.98 | 1.83 | 1.97 | 1.95 |
+| | 4 | 3.92 | 3.99 | 3.30 | 3.90 | 3.84 |
+| | 8 | 7.70 | 7.77 | 6.40 | 7.72 | 7.65 |
+| `+-2` | 2 | 1.99 | 1.98 | 1.84 | 1.96 | 1.95 |
+| | 4 | 3.98 | 3.91 | 3.35 | 3.86 | 3.82 |
+| | 8 | 7.85 | 7.81 | 6.46 | 7.62 | 7.25 |
 
-(8 threads at `+-2`: two runs.) The graph scales with the threads, the phases lose a little to
-their barrier. Line safe remainders change nothing here: particles sorted by cell touch an item's
-edge lines only while depositing its edge cells, so the lines shared at the edges cost nothing
-measurable. Patches of 16 or 64 cells are not worth splitting: starting threads costs more.
+With the same particles in every cell all three schedule equally well. With the drift, items of
+equal cells hold unequal particles and each phase waits for its heaviest; items cut by particles
+keep the graph near the thread count. Line safe remainders change nothing: particles sorted by cell
+touch an item's edge lines only while depositing its edge cells. Patches of 16 or 64 cells are not
+worth splitting: starting threads costs more.
 
-A level, 8 threads: patches about the same size (32 of 256 cells, +-25 %), or two of 4096 among 48
-of about 64. Speed up over serial:
+A level, 8 threads, drifting particles: patches about the same size (32 of 256 cells, +-25 %), or
+two of 4096 among 48 of about 64. Speed up over serial:
 
 | Stencil | Level | a thread a patch | large patches split | the same, line safe | a patch at a time, phases |
 |---|---|---|---|---|---|
-| `+-1` | about the same | 7.85 | 7.89 | 7.66 | 5.20 |
-| | two large | 2.73 | 7.90 | 7.85 | 3.67 |
-| `+-2` | about the same | 7.75 | 7.24 | 7.73 | 4.66 |
-| | two large | 2.69 | 7.87 | 7.71 | 3.07 |
+| `+-1` | about the same | 7.86 | 7.87 | 7.87 | 5.44 |
+| | two large | 2.56 | 7.70 | 7.70 | 3.11 |
+| `+-2` | about the same | 7.80 | 7.83 | 7.78 | 5.17 |
+| | two large | 2.58 | 7.80 | 7.53 | 2.63 |
 
-A thread a patch, largest first, is near the thread count when patches are alike. Patches larger
-than a thread's share (total / threads) hold the level to the largest one's time; split into items
-and remainders they share the threads with the rest, no barrier: 7.9x where a thread a patch is
-2.7x. Splitting every patch over every thread in phases is the slowest: barriers on small work.
+A thread a patch, most particles first, is near the thread count when patches are alike. Patches
+holding more than a thread's share of the particles hold the level to the largest one's time;
+split into items and remainders they share the threads with the rest, no barrier: 7.7-7.8x where a
+thread a patch is 2.6x. Splitting every patch over every thread in phases is the slowest: barriers
+on small work.
