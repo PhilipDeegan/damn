@@ -23,10 +23,14 @@
 //  build: g++ -std=c++20 -O3 -march=native schedule.cpp -o schedule
 //    with phlop scopes, from damn's root (tpp/phlop cloned by mkn), the same line with
 //    -Itpp/phlop/inc and tpp/phlop/src/phlop/timing/scope_timer.cpp added
-//    SCHEDULE_SCOPES=dir ./schedule; python3 -m phlop.timing.scope_timer times dir/<case>.txt
-//  run:   ./schedule [steps, default 100] [particles a cell, default 100] [threads, default 8]
+//    SCHEDULE_SCOPES=dir ./schedule --case ...; python3 -m phlop.timing.scope_timer times dir/<case>.txt
+//  run:   ./schedule.py [--runs, default 10] [--match text] [schedule's arguments]: each case
+//         alone in its own process (a warm up, then one timed run), runs times, the mean, spread
+//         and speed up over its context's serial case
+//         ./schedule [steps, default 100] [particles a cell, default 100] [threads, default 8]
 //                    [a cell's particles against its neighbour's, default .05: +-5 %]
-//                    [handover: that part only]
+//                    [--list: the cases] [--case "context: case": that one only, else all]
+//         prints a line a case: context, case, value, unit, exact or RACE (tab separated)
 #include <algorithm>
 #include <atomic>
 #include <barrier>
@@ -454,26 +458,46 @@ double phases(Row& row, int const threads, int const items_n, Work const w)
     });
 }
 
-inline constexpr int repeats = 5;
-
-// the fastest of repeats runs, each on fresh patches of these loads; exact only if every run is
-template<typename Run>
-std::pair<double, bool> best(std::vector<Load_t> const& loads, Stencil const& s, Work const w,
-                             Run&& run)
+// a case's measurement: a value (ms, us), and whether every node ended exact
+struct Metric
 {
-    double t   = 1e30;
+    std::string name; // empty: the case itself
+    double value;
+    char const* unit;
     bool exact = true;
-    scopes_restart();
-    for (int r = 0; r < repeats; ++r)
-    {
+};
+
+// a named case, run alone in its own process by the driver (schedule.py): "context: case"
+struct Case
+{
+    std::string context, name;
+    std::function<std::vector<Metric>()> run;
+    std::string full() const { return context + ": " + name; }
+};
+
+// fresh patches of these loads, run once untimed (the warm up), then once timed: its time and
+//  whether every node ended exact
+template<typename Run>
+std::pair<double, bool> measure(std::vector<Load_t> const& loads, Stencil const& s, Work const w,
+                                Run&& run)
+{
+    auto const fresh = [&] {
         std::vector<Row> rows;
         rows.reserve(loads.size());
         for (auto const& load : loads)
             rows.push_back(Row{int(load.size()), s, &load});
-        t = std::min(t, run(rows));
-        for (auto const& row : rows)
-            exact = exact and row.exact(w);
+        return rows;
+    };
+    {
+        auto rows = fresh();
+        run(rows);
     }
+    scopes_restart();
+    auto rows      = fresh();
+    double const t = run(rows);
+    bool exact     = true;
+    for (auto const& row : rows)
+        exact = exact and row.exact(w);
     return {t, exact};
 }
 
@@ -485,96 +509,92 @@ double serial_time(std::vector<Row>& rows, Work const w)
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
-// a case's line, and its scopes' file: the context's prefix and the case's name
-struct Printer
+// a timed case of these loads: its time in ms
+template<typename Run>
+void add(std::vector<Case>& cases, std::string const& context, std::string const& name,
+         std::vector<Load_t> const* loads, Stencil const s, Work const w, Run run)
 {
-    double serial;
-    std::string prefix;
-    void operator()(std::string const& name, std::pair<double, bool> const& r) const
-    {
-        scopes_write(prefix + ", " + name);
-        std::printf("  %-40s %9.3f ms %6.2fx %s\n", name.c_str(), r.first * 1e3, serial / r.first,
-                    r.second ? "" : "RACE");
-    }
-};
+    cases.push_back({context, name, [=] {
+                         auto const [t, exact] = measure(*loads, s, w, run);
+                         return std::vector<Metric>{{"", t * 1e3, "ms", exact}};
+                     }});
+}
 
-void one_patch(Stencil const& s, Work const w, int const max_threads,
-               std::vector<Load_t> const& patches)
+// one patch of each of these loads, split over 2 .. max_threads threads
+void one_patch(std::vector<Case>& cases, Stencil const& s, Work const w, int const max_threads,
+               std::vector<std::vector<Load_t>> const& patches)
 {
-    for (auto const& load : patches)
+    for (auto const& sizes : patches)
     {
-        int const n = int(load.size());
-        std::vector<Load_t> const sizes{load};
-        double const serial
-            = best(sizes, s, w, [&](auto& rows) { return serial_time(rows, w); }).first;
-        std::printf("\n%s, one patch of %d cells: serial %.3f ms\n", name_of(s).c_str(), n,
-                    serial * 1e3);
-        Printer const print{serial, name_of(s) + ", one patch of " + std::to_string(n)};
-        auto const graph = [&](int const threads, int const items, int const gap,
-                               int const min_item) {
+        int const n        = int(sizes[0].size());
+        auto const context = name_of(s) + ", one patch of " + std::to_string(n) + " cells";
+        add(cases, context, "serial", &sizes, s, w,
+            [w](std::vector<Row>& rows) { return serial_time(rows, w); });
+        auto const graph = [&](std::string const& name, int const threads, int const items,
+                               int const gap, int const min_item) {
             Graph g;
             g.add(0, sizes[0], items, gap, min_item);
-            return std::pair{g.items.size() > 1,
-                             best(sizes, s, w, [&](auto& rows) { return g(rows, threads, w); })};
+            if (g.items.size() > 1)
+                add(cases, context, name, &sizes, s, w,
+                    [g, threads, w](std::vector<Row>& rows) { return g(rows, threads, w); });
         };
         for (int threads = 2; threads <= max_threads; threads *= 2)
         {
             auto const tag = std::to_string(threads) + " threads";
             if (n / (2 * threads) >= s.reach())
-                print("phases, " + std::to_string(2 * threads) + " items, " + tag,
-                      best(sizes, s, w,
-                           [&](auto& rows) { return phases(rows[0], threads, 2 * threads, w); }));
-            if (auto const [split, r] = graph(threads, threads, s.reach(), s.reach()); split)
-                print("graph, " + tag, r);
-            if (auto const [split, r] = graph(threads, threads, line_safe(s), s.reach()); split)
-                print("graph, line safe remainders, " + tag, r);
+                add(cases, context, "phases, " + std::to_string(2 * threads) + " items, " + tag,
+                    &sizes, s, w, [threads, w](std::vector<Row>& rows) {
+                        return phases(rows[0], threads, 2 * threads, w);
+                    });
+            graph("graph, " + tag, threads, threads, s.reach(), s.reach());
+            graph("graph, line safe remainders, " + tag, threads, threads, line_safe(s), s.reach());
         }
         if (s.reach() > 0 and n >= 64)
-            print("graph, remainder too short (check: RACE)",
-                  graph(max_threads, max_threads, s.reach() - 1, 1).second);
+            graph("graph, remainder too short (check: RACE)", max_threads, max_threads,
+                  s.reach() - 1, 1);
     }
 }
 
-void level(Stencil const& s, Work const w, int const threads, std::string const& name,
-           std::vector<Load_t> const& sizes)
+// a level of patches of these loads on threads
+void level(std::vector<Case>& cases, Stencil const& s, Work const w, int const threads,
+           std::string const& name, std::vector<Load_t> const* sizes)
 {
     std::vector<long> loads;
-    int total = 0, largest = 0;
-    for (auto const& l : sizes)
-        loads.push_back(std::accumulate(l.begin(), l.end(), 0L)), total += int(l.size()),
-            largest = std::max(largest, int(l.size()));
-    long const all      = std::accumulate(loads.begin(), loads.end(), 0L);
-    double const serial = best(sizes, s, w, [&](auto& rows) { return serial_time(rows, w); }).first;
-    std::printf("\n%s, %s: %zu patches, %d cells, largest %d, %d threads: serial %.3f ms\n",
-                name_of(s).c_str(), name.c_str(), sizes.size(), total, largest, threads,
-                serial * 1e3);
-    Printer const print{serial, name_of(s) + ", " + name};
-    long const share = (all + threads - 1) / threads; // a thread's particles
-    auto const graph = [&](bool const split_large, int const gap) {
+    for (auto const& l : *sizes)
+        loads.push_back(std::accumulate(l.begin(), l.end(), 0L));
+    long const all     = std::accumulate(loads.begin(), loads.end(), 0L);
+    long const share   = (all + threads - 1) / threads; // a thread's particles
+    auto const context = name_of(s) + ", " + name;
+    add(cases, context, "serial", sizes, s, w,
+        [w](std::vector<Row>& rows) { return serial_time(rows, w); });
+    auto const graph = [&](std::string const& case_name, bool const split_large, int const gap) {
         Graph g;
-        for (int p = 0; p < int(sizes.size()); ++p)
-            g.add(p, sizes[p],
+        for (int p = 0; p < int(sizes->size()); ++p)
+            g.add(p, (*sizes)[p],
                   split_large and loads[p] > share ? int(2 * ((loads[p] + share - 1) / share)) : 1,
                   gap, s.reach());
-        return best(sizes, s, w, [&](auto& rows) { return g(rows, threads, w); });
+        add(cases, context, case_name, sizes, s, w,
+            [g, threads, w](std::vector<Row>& rows) { return g(rows, threads, w); });
     };
-    print("a thread a patch", graph(false, 0));
-    print("a thread a patch, large ones split", graph(true, s.reach()));
-    print("the same, line safe remainders", graph(true, line_safe(s)));
+    graph("a thread a patch", false, 0);
+    graph("a thread a patch, large ones split", true, s.reach());
+    graph("the same, line safe remainders", true, line_safe(s));
     for (int per_pool = 1; per_pool <= threads; per_pool *= 2)
-        print("pools, " + std::to_string(threads / per_pool) + " x " + std::to_string(per_pool)
-                  + " threads",
-              best(sizes, s, w, [&](auto& rows) {
-                  return pools(rows, sizes, s, w, threads / per_pool, per_pool);
-              }));
-    print("a patch at a time, phases", best(sizes, s, w, [&](auto& rows) {
-              double t = 0;
-              for (auto& r : rows)
-                  t += r.n / (2 * threads) >= std::max(1, s.reach())
-                           ? phases(r, threads, 2 * threads, w)
-                           : run_threads(1, [&] { r.cells(0, r.n, w); });
-              return t;
-          }));
+        add(cases, context,
+            "pools, " + std::to_string(threads / per_pool) + " x " + std::to_string(per_pool)
+                + " threads",
+            sizes, s, w, [=](std::vector<Row>& rows) {
+                return pools(rows, *sizes, s, w, threads / per_pool, per_pool);
+            });
+    add(cases, context, "a patch at a time, phases", sizes, s, w,
+        [threads, w, s](std::vector<Row>& rows) {
+            double t = 0;
+            for (auto& r : rows)
+                t += r.n / (2 * threads) >= std::max(1, s.reach())
+                         ? phases(r, threads, 2 * threads, w)
+                         : run_threads(1, [&] { r.cells(0, r.n, w); });
+            return t;
+        });
 }
 
 // how a group's idle threads wait for the next job: spinning (yield), std::atomic::wait, or a
@@ -670,88 +690,113 @@ struct Group
 //  the level's deposit as one shared graph, on the same group or on a second one of as many
 //  threads, every group waiting between jobs as wake says. Per step time, and per job round trip
 //  with empty jobs (the wake up alone)
-void handover(Stencil const& s, Work const w, int const threads, std::string const& name,
-              std::vector<Load_t> const& sizes)
+void handover(std::vector<Case>& cases, Stencil const& s, Work const w, int const threads,
+              std::string const& name, std::vector<Load_t> const* sizes)
 {
-    int const steps = 50;
-    std::vector<long> loads;
-    for (auto const& l : sizes)
-        loads.push_back(std::accumulate(l.begin(), l.end(), 0L));
-    long const all = std::accumulate(loads.begin(), loads.end(), 0L);
-    std::vector<int> order(sizes.size());
-    std::iota(order.begin(), order.end(), 0);
-    std::sort(order.begin(), order.end(), [&](int a, int b) { return loads[a] > loads[b]; });
-    long const share = (all + threads - 1) / threads;
-    Graph g;
-    for (int p = 0; p < int(sizes.size()); ++p)
-        g.add(p, sizes[p], loads[p] > share ? int(2 * ((loads[p] + share - 1) / share)) : 1,
-              s.reach(), s.reach());
-    std::printf("\n%s, %s, %d threads a group: move a thread a patch, then deposit a shared "
-                "graph, %d steps\n",
-                name_of(s).c_str(), name.c_str(), threads, steps);
+    auto const context = name_of(s) + ", " + name + ", handover";
     for (auto const wake : {Wake::spin, Wake::atomic_wait, Wake::condvar})
         for (int const groups : {1, 2})
-        {
-            auto const make = [&] {
-                std::vector<Row> rows;
-                for (auto const& l : sizes)
-                    rows.push_back(Row{int(l.size()), s, &l});
-                return rows;
-            };
-            auto moved = make(), deposited = make();
-            Group a{threads, wake};
-            std::optional<Group> b;
-            if (groups == 2)
-                b.emplace(threads, wake);
-            Group& level    = b ? *b : a;
-            auto const step = [&] {
-                std::atomic<int> next{0};
-                a([&](int) {
-                    for (int i; (i = next.fetch_add(1)) < int(order.size());)
-                        moved[order[i]].cells(0, moved[order[i]].n, w);
-                });
-                GraphExec exec{g, deposited, w};
-                level([&](int) { exec.worker(); });
-            };
-            step(); // warm up
-            auto const t0 = std::chrono::steady_clock::now();
-            for (int i = 0; i < steps; ++i)
-                step();
-            double const t
-                = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()
-                  / steps;
-            bool exact = true;
-            for (auto const& r : deposited)
-                exact = exact and r.exact(Work{w.steps * (steps + 1)});
-            int const rounds = 2000;
-            auto const e0    = std::chrono::steady_clock::now();
-            for (int i = 0; i < rounds; ++i)
-                a([](int) {}), level([](int) {});
-            double const empty
-                = std::chrono::duration<double>(std::chrono::steady_clock::now() - e0).count()
-                  / rounds;
-            std::printf("  %-20s %d group%s  %9.3f ms a step  %7.1f us a step, empty jobs %s\n",
-                        name_of(wake), groups, groups > 1 ? "s" : " ", t * 1e3, empty * 1e6,
-                        exact ? "" : "RACE");
-        }
+            cases.push_back(
+                {context,
+                 std::string{name_of(wake)} + ", " + std::to_string(groups) + " group"
+                     + (groups > 1 ? "s" : ""),
+                 [=] {
+                     int const steps = 50;
+                     std::vector<long> loads;
+                     for (auto const& l : *sizes)
+                         loads.push_back(std::accumulate(l.begin(), l.end(), 0L));
+                     long const all = std::accumulate(loads.begin(), loads.end(), 0L);
+                     std::vector<int> order(sizes->size());
+                     std::iota(order.begin(), order.end(), 0);
+                     std::sort(order.begin(), order.end(),
+                               [&](int a, int b) { return loads[a] > loads[b]; });
+                     long const share = (all + threads - 1) / threads;
+                     Graph g;
+                     for (int p = 0; p < int(sizes->size()); ++p)
+                         g.add(p, (*sizes)[p],
+                               loads[p] > share ? int(2 * ((loads[p] + share - 1) / share)) : 1,
+                               s.reach(), s.reach());
+                     auto const make = [&] {
+                         std::vector<Row> rows;
+                         for (auto const& l : *sizes)
+                             rows.push_back(Row{int(l.size()), s, &l});
+                         return rows;
+                     };
+                     auto moved = make(), deposited = make();
+                     Group a{threads, wake};
+                     std::optional<Group> b;
+                     if (groups == 2)
+                         b.emplace(threads, wake);
+                     Group& level    = b ? *b : a;
+                     auto const step = [&] {
+                         std::atomic<int> next{0};
+                         a([&](int) {
+                             for (int i; (i = next.fetch_add(1)) < int(order.size());)
+                                 moved[order[i]].cells(0, moved[order[i]].n, w);
+                         });
+                         GraphExec exec{g, deposited, w};
+                         level([&](int) { exec.worker(); });
+                     };
+                     step(); // warm up
+                     scopes_restart();
+                     auto const t0 = std::chrono::steady_clock::now();
+                     for (int i = 0; i < steps; ++i)
+                         step();
+                     double const t
+                         = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+                               .count()
+                           / steps;
+                     bool exact = true;
+                     for (auto const& r : deposited)
+                         exact = exact and r.exact(Work{w.steps * (steps + 1)});
+                     int const rounds = 2000;
+                     auto const e0    = std::chrono::steady_clock::now();
+                     for (int i = 0; i < rounds; ++i)
+                         a([](int) {}), level([](int) {});
+                     double const empty
+                         = std::chrono::duration<double>(std::chrono::steady_clock::now() - e0)
+                               .count()
+                           / rounds;
+                     return std::vector<Metric>{{"a step", t * 1e3, "ms", exact},
+                                                {"empty jobs, a step", empty * 1e6, "us", true}};
+                 }});
+}
+
+// a case's lines: context, case (and metric), value, unit, exact or RACE, tab separated
+void report(Case const& c, std::vector<Metric> const& metrics)
+{
+    for (auto const& m : metrics)
+        std::printf("%s\t%s%s%s\t%.6g\t%s\t%s\n", c.context.c_str(), c.name.c_str(),
+                    m.name.empty() ? "" : ", ", m.name.c_str(), m.value, m.unit,
+                    m.exact ? "exact" : "RACE");
+    std::fflush(stdout);
 }
 
 int main(int argc, char** argv)
 {
-    Work const w{argc > 1 ? std::atoi(argv[1]) : 100};
-    int const ppc            = argc > 2 ? std::atoi(argv[2]) : 100;
-    int const threads        = argc > 3 ? std::atoi(argv[3]) : 8;
-    double const spread      = argc > 4 ? std::atof(argv[4]) : .05;
-    bool const only_handover = argc > 5 and std::string{argv[5]} == "handover";
+    std::vector<std::string> args;
+    bool list = false;
+    std::string only; // --case "context: case"
+    for (int i = 1; i < argc; ++i)
+        if (std::string{argv[i]} == "--list")
+            list = true;
+        else if (std::string{argv[i]} == "--case" and i + 1 < argc)
+            only = argv[++i];
+        else
+            args.emplace_back(argv[i]);
+    auto const arg = [&](std::size_t const i, auto const fallback) {
+        return i < args.size() ? decltype(fallback)(std::atof(args[i].c_str())) : fallback;
+    };
+    Work const w{arg(0, 100)};
+    int const ppc       = arg(1, 100);
+    int const threads   = arg(2, 8);
+    double const spread = arg(3, .05);
     if (w.steps < 1 or ppc < 1 or threads < 1 or spread < 0 or spread >= 1)
     {
         std::fprintf(stderr, "steps, particles a cell and threads must be positive, the spread in "
                              "[0, 1)\n");
         return 1;
     }
-    std::printf("%d steps, about %d particles a cell, a cell's its neighbour's +-%g %%; RACE: the "
-                "nodes not exact\n",
-                w.steps, ppc, spread * 100);
     std::mt19937 rng{3};
     auto const about = [&](int const n, double const spread) {
         return std::max(
@@ -771,12 +816,10 @@ int main(int argc, char** argv)
         }
         return l;
     };
-    std::vector<Load_t> one; // the same particles for every stencil
+    // the loads, made in the same order every run: the same particles in every process
+    std::vector<std::vector<Load_t>> one; // the same particles for every stencil
     for (int const n : {16, 64, 1024})
-        one.push_back(make_load(n));
-    if (!only_handover)
-        for (auto const& s : stencils)
-            one_patch(s, w, threads, one);
+        one.push_back({make_load(n)});
     std::vector<Load_t> even, mixed;
     for (int i = 0; i < 4 * threads; ++i)
         even.push_back(make_load(about(256, .25)));
@@ -784,16 +827,40 @@ int main(int argc, char** argv)
         mixed.push_back(make_load(about(64, .25)));
     for (int i = 0; i < 2; ++i)
         mixed.push_back(make_load(4096));
-    if (!only_handover)
-        for (auto const& s : stencils)
-        {
-            level(s, w, threads, "sizes about the same", even);
-            level(s, w, threads, "two large among many small", mixed);
-        }
-    for (auto const& [name, level] : {std::pair{"sizes about the same", &even},
+
+    std::vector<Case> cases;
+    for (auto const& s : stencils)
+        one_patch(cases, s, w, threads, one);
+    for (auto const& s : stencils)
+    {
+        level(cases, s, w, threads, "sizes about the same", &even);
+        level(cases, s, w, threads, "two large among many small", &mixed);
+    }
+    for (auto const& [name, sizes] : {std::pair{"sizes about the same", &even},
                                       std::pair{"two large among many small", &mixed}})
     {
-        handover(stencils[0], w, threads, name, *level);
-        handover(stencils[0], Work{1}, threads, std::string{name} + ", 1 step deposits", *level);
+        handover(cases, stencils[0], w, threads, name, sizes);
+        handover(cases, stencils[0], Work{1}, threads, std::string{name} + ", 1 step deposits",
+                 sizes);
+    }
+
+    if (list)
+    {
+        for (auto const& c : cases)
+            std::printf("%s\n", c.full().c_str());
+        return 0;
+    }
+    bool found = false;
+    for (auto const& c : cases)
+        if (only.empty() or c.full() == only)
+        {
+            found = true;
+            report(c, c.run());
+            scopes_write(c.full());
+        }
+    if (!found)
+    {
+        std::fprintf(stderr, "no case \"%s\", see --list\n", only.c_str());
+        return 1;
     }
 }
