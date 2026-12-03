@@ -1,7 +1,8 @@
 # Deposit
 
-`etc/bench/deposit/`: how a particle deposit should share out its work, for particle layouts whose
-particles are grouped by tile while the fields stay untiled. Each tile's particles add into the
+`etc/bench/deposit/`: how a particle deposit should share out its work (a tile here: a work item, a
+box of cells; its window, the values it writes), for particle layouts whose particles are grouped by
+tile while the fields stay untiled. Each tile's particles add into the
 field through a window: the tile's nodes, the weights' reach and the cell a particle may have moved
 out of the tile since it was sorted. Preliminary: the devices of `alignment.md` so far (each
 source's header has its build and run lines).
@@ -21,8 +22,11 @@ second (M/s), the best of 5 runs.
 
 - CPU: colour the tiles. 5-8x the serial deposit on 8 cores, no atomics, where atomic adds run at
   half the serial speed.
-- CPU tile shape: the z side (contiguous) at least 8 cells; a shorter one shares cache lines between
-  threads, 18-33 % slower. x / y can stay short.
+- CPU tile shape: same colour windows share cache lines along z (contiguous) unless the cells
+  between them are at least `c + lo + hi + 2m - 1` (10 at order 1, 12 at order 3, for 64 B lines:
+  `deposit_phases.md`). Tiles of 4 or 6 in z ran 18-33 % slower than the same volume long in z; 8
+  measured within noise (the shared lines hold only the windows' edges) but is not guaranteed.
+  x / y can stay short.
 - CPU tile count: at least a few tiles a colour a thread, or threads wait at the colours' barriers.
 - GPU: decided by the device's fp64 atomics. Native ones in global memory (RTX 5080): a thread a
   particle with global atomics, 2.3x the shared windows. Compare and swap ones through system
@@ -80,8 +84,10 @@ tile volume with z long, then with z short:
 | 3 | 128^3 | `6x6x16` | 511 | `16x6x6` | 363 | 29 % slower |
 | 3 | 128^3 | `8x8x16` | 503 | `16x8x8` | 475 | 6 % slower |
 
-A z side of 4 or 6 cells costs; from 8 (a 64 B line of doubles) the difference is noise. The other
-sides can be as short as the colouring allows: tiles long in z, short across (asymmetric).
+A z side of 4 or 6 cells costs. At 8 the difference is noise here: same colour windows still
+share their edge lines (the rule, `deposit_phases.md`, asks 10 at order 1, 12 at order 3), but
+only particles near a tile's z faces write there. The other sides can be as short as the colouring
+allows: tiles long in z, short across (asymmetric).
 
 ## CPU: enough tiles a colour
 
