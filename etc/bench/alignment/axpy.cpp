@@ -9,6 +9,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <immintrin.h>
+#include <limits>
+#include <memory>
 
 // MemAvailable: what can be allocated without swapping; a case that does not fit is skipped, as
 //  Linux overcommits (an allocation succeeds and the process is killed when it touches the pages)
@@ -51,15 +53,32 @@ __attribute__((noinline)) void axpy(double* __restrict y, double const* __restri
     }
 }
 
+// a 64 B aligned block of values, freed with it: empty when the allocation failed
+struct Free
+{
+    void operator()(double* const p) const { std::free(p); }
+};
+using Buffer_t = std::unique_ptr<double[], Free>;
+
+Buffer_t allocate(std::size_t const values)
+{
+    std::size_t const bytes = (values * sizeof(double) + 63) / 64 * 64;
+    return Buffer_t{static_cast<double*>(std::aligned_alloc(64, bytes))};
+}
+
 template<std::size_t N, bool aligned_instr>
 double run(std::size_t n, std::size_t offset, std::size_t bytes_total)
 {
-    auto* xb = static_cast<double*>(std::aligned_alloc(64, (n + 16) * sizeof(double)));
-    auto* yb = static_cast<double*>(std::aligned_alloc(64, (n + 16) * sizeof(double)));
+    auto const xb = allocate(n + 16), yb = allocate(n + 16);
+    if (!xb or !yb)
+    {
+        std::fprintf(stderr, "axpy: %zu values: allocation failed, skipped\n", n);
+        return std::numeric_limits<double>::quiet_NaN();
+    }
     for (std::size_t i = 0; i < n + 16; ++i)
         xb[i] = 1e-9 * i, yb[i] = 0;
-    double* x              = xb + offset;
-    double* y              = yb + offset;
+    double* x              = xb.get() + offset;
+    double* y              = yb.get() + offset;
     std::size_t const reps = std::max<std::size_t>(1, bytes_total / (n * 24));
     double best            = 1e30;
     for (int trial = 0; trial < 7; ++trial)
@@ -72,7 +91,6 @@ double run(std::size_t n, std::size_t offset, std::size_t bytes_total)
     }
     double volatile sink = y[n / 2];
     (void)sink;
-    std::free(xb), std::free(yb);
     return best * 1e9; // ns per value
 }
 
