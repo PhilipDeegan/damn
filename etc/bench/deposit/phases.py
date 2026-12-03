@@ -15,7 +15,16 @@ import sys
 
 LINE = 8  # values a cache line: 64 B of doubles
 REACH = {1: (0, 1), 2: (1, 1), 3: (1, 2)}  # nodes before / after a particle's cell, per order
-NAMES = "abcdefghijklmnopqrstuvwxyz"
+
+
+def label(i):
+    """a, b, .. z, aa, ab ..: any number of items or phases"""
+    out = ""
+    i += 1
+    while i:
+        i, r = divmod(i - 1, 26)
+        out = chr(ord("a") + r) + out
+    return out
 
 
 def separator(order, m=1, c=LINE):
@@ -43,18 +52,24 @@ def show(order, phases, lengths, m=1, ghosts=4, c=LINE):
     n = sum(lengths)
     starts = [sum(lengths[:i]) for i in range(len(lengths))]
     vals = n + 1 + 2 * ghosts  # nodes 0..n and the ghosts
+    # a column a node, as wide as the widest item or thread label
+    w = max(max(len(label(k)) for k in range(len(lengths))), len(str(len(lengths) - 1)))
     out = [
         f"{n} cells, items {' + '.join(map(str, lengths))}, {phases} phases, order {order}"
         f" (reach {lo} before, {hi} after), moved {m}: same phase windows share no line when the"
         f" cells between them are at least {separator(order, m, c)}",
         "",
         "node    "
-        + "".join(str((i - ghosts) % 10) if 0 <= i - ghosts <= n else "g" for i in range(vals)),
+        + "".join(
+            (str((i - ghosts) % 10) if 0 <= i - ghosts <= n else "g").rjust(w) for i in range(vals)
+        ),
         "item    "
         + "".join(
-            next(NAMES[k] for k in range(len(lengths)) if starts[k] <= i - ghosts < starts[k] + lengths[k])
-            if 0 <= i - ghosts < n
-            else " "
+            (
+                next(label(k) for k in range(len(lengths)) if starts[k] <= i - ghosts < starts[k] + lengths[k])
+                if 0 <= i - ghosts < n
+                else ""
+            ).rjust(w)
             for i in range(vals)
         ),
     ]
@@ -69,14 +84,14 @@ def show(order, phases, lengths, m=1, ghosts=4, c=LINE):
             writes.append(set(range(first, last + 1)))
             for i in range(first, last + 1):
                 who[i].add(thread)
-        row = "".join("X" if len(w) > 1 else (str(min(w)) if w else ".") for w in who)
-        names = ",".join(NAMES[k] for k in items)
-        out.append(f"phase {'ABCD'[phase]} {row}   items {names}: threads 0..{len(items) - 1}")
+        row = "".join(("X" if len(t) > 1 else (str(min(t)) if t else ".")).rjust(w) for t in who)
+        names = ",".join(label(k) for k in items)
+        out.append(f"phase {label(phase).upper():<2}{row}   items {names}: threads 0..{len(items) - 1}")
         worst = shared_lines(writes, c) if len(writes) > 1 else None
         if worst:
             clean = False
             off, lines = worst
-            mark = "".join("!" if (i + off) // c in lines else " " for i in range(vals))
+            mark = "".join(("!" if (i + off) // c in lines else "").rjust(w) for i in range(vals))
             out.append("        " + mark + "   a line two threads write (worst alignment)")
     out.append("no line shared at any alignment" if clean else "")
     return "\n".join(out).rstrip()

@@ -39,12 +39,14 @@
 #include <atomic>
 #include <barrier>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <memory>
@@ -180,14 +182,18 @@ struct Row // n cells, node j of cell i at i + j (j < width), cell i's particles
     }
 };
 
-// a logical CPU a physical core (the first of its SMT siblings), in core order: heavy compute
-//  uses physical cores only
+// a logical CPU a physical core (the first of its SMT siblings this process may run on), in
+//  core order: heavy compute uses physical cores only
 std::vector<int> const& physical_cpus()
 {
     static std::vector<int> const cpus = [] {
         std::vector<int> v;
+#if defined(__linux__)
+        cpu_set_t allowed;
+        CPU_ZERO(&allowed);
+        bool const masked = sched_getaffinity(0, sizeof allowed, &allowed) == 0;
         std::set<std::string> cores;
-        for (int c = 0;; ++c)
+        for (int c = 0; c < CPU_SETSIZE; ++c)
         {
             std::ifstream f{"/sys/devices/system/cpu/cpu" + std::to_string(c)
                             + "/topology/thread_siblings_list"};
@@ -195,9 +201,10 @@ std::vector<int> const& physical_cpus()
                 break;
             std::string siblings;
             std::getline(f, siblings);
-            if (cores.insert(siblings).second)
+            if ((!masked or CPU_ISSET(c, &allowed)) and cores.insert(siblings).second)
                 v.push_back(c);
         }
+#endif
         if (v.empty()) // no topology: every CPU
             for (unsigned c = 0; c < std::max(1u, std::thread::hardware_concurrency()); ++c)
                 v.push_back(int(c));
@@ -210,10 +217,12 @@ std::vector<int> const& physical_cpus()
 void pin([[maybe_unused]] int const t)
 {
 #if defined(__linux__)
+    int const cpu = physical_cpus()[t % physical_cpus().size()];
     cpu_set_t set;
     CPU_ZERO(&set);
-    CPU_SET(physical_cpus()[t % physical_cpus().size()], &set);
-    pthread_setaffinity_np(pthread_self(), sizeof set, &set);
+    CPU_SET(cpu, &set);
+    if (int const e = pthread_setaffinity_np(pthread_self(), sizeof set, &set); e != 0)
+        std::fprintf(stderr, "worker %d not pinned to CPU %d: %s\n", t, cpu, std::strerror(e));
 #endif
 }
 
@@ -268,7 +277,8 @@ bool split(int const patch, Load_t const& load, int const k, int const gap, int 
     if (k < 1 or n - (k - 1) * gap < k * shortest)
         return false;
     std::vector<long> before(n + 1, 0);
-    std::partial_sum(load.begin(), load.end(), before.begin() + 1);
+    for (int i = 0; i < n; ++i) // in long: a patch's particles may pass int
+        before[i + 1] = before[i] + load[i];
     int at = 0;
     for (int i = 0; i < k; ++i)
     {
@@ -601,7 +611,9 @@ void one_patch(std::vector<Case>& cases, Stencil const& s, Work const w, int con
                         return phases(rows[0], threads, 2 * threads, w);
                     });
             graph("graph, " + tag, threads, threads, s.reach(), s.reach());
-            graph("graph, line safe remainders, " + tag, threads, threads, line_safe(s), s.reach());
+            // items as long as the remainders: remainders running at once share no line either
+            graph("graph, line safe remainders, " + tag, threads, threads, line_safe(s),
+                  line_safe(s));
         }
         if (s.reach() > 0 and n >= 64)
             graph("graph, remainder too short (check: RACE)", max_threads, max_threads,
@@ -621,18 +633,19 @@ void level(std::vector<Case>& cases, Stencil const& s, Work const w, int const t
     auto const context = name_of(s) + ", " + name;
     add(cases, context, "serial", sizes, s, w,
         [w](std::vector<Row>& rows) { return serial_time(rows, w); });
-    auto const graph = [&](std::string const& case_name, bool const split_large, int const gap) {
+    auto const graph = [&](std::string const& case_name, bool const split_large, int const gap,
+                           int const min_item) {
         Graph g;
         for (int p = 0; p < int(sizes->size()); ++p)
             g.add(p, (*sizes)[p],
                   split_large and loads[p] > share ? int(2 * ((loads[p] + share - 1) / share)) : 1,
-                  gap, s.reach());
+                  gap, min_item);
         add(cases, context, case_name, sizes, s, w,
             [g, threads, w](std::vector<Row>& rows) { return g(rows, threads, w); });
     };
-    graph("a thread a patch", false, 0);
-    graph("a thread a patch, large ones split", true, s.reach());
-    graph("the same, line safe remainders", true, line_safe(s));
+    graph("a thread a patch", false, 0, s.reach());
+    graph("a thread a patch, large ones split", true, s.reach(), s.reach());
+    graph("the same, line safe remainders", true, line_safe(s), line_safe(s));
     for (int per_pool = 1; per_pool <= threads; per_pool *= 2)
         add(cases, context,
             "pools, " + std::to_string(threads / per_pool) + " x " + std::to_string(per_pool)
@@ -844,17 +857,33 @@ int main(int argc, char** argv)
             only = argv[++i];
         else
             args.emplace_back(argv[i]);
-    auto const arg = [&](std::size_t const i, auto const fallback) {
-        return i < args.size() ? decltype(fallback)(std::atof(args[i].c_str())) : fallback;
+    // whole numbers in [1, 1e6], the spread a finite number in [0, 1): else nothing runs
+    bool bad         = args.size() > 4;
+    auto const count = [&](std::size_t const i, int const fallback) {
+        if (i >= args.size())
+            return fallback;
+        char* end    = nullptr;
+        errno        = 0;
+        long const v = std::strtol(args[i].c_str(), &end, 10);
+        bad = bad or errno != 0 or end == args[i].c_str() or *end != '\0' or v < 1 or v > 1000000;
+        return int(std::clamp(v, 1L, 1000000L));
     };
-    Work const w{arg(0, 100)};
-    int const ppc       = arg(1, 100);
-    int const threads   = arg(2, int(physical_cpus().size()));
-    double const spread = arg(3, .05);
-    if (w.steps < 1 or ppc < 1 or threads < 1 or spread < 0 or spread >= 1)
+    Work const w{count(0, 100)};
+    int const ppc     = count(1, 100);
+    int const threads = count(2, int(physical_cpus().size()));
+    double spread     = .05;
+    if (args.size() > 3)
     {
-        std::fprintf(stderr, "steps, particles a cell and threads must be positive, the spread in "
-                             "[0, 1)\n");
+        char* end = nullptr;
+        spread    = std::strtod(args[3].c_str(), &end);
+        bad = bad or end == args[3].c_str() or *end != '\0' or !std::isfinite(spread) or spread < 0
+              or spread >= 1;
+    }
+    if (bad)
+    {
+        std::fprintf(stderr, "usage: schedule [steps] [particles a cell] [threads] [spread] "
+                             "[--list] [--case \"context: case\"]: steps, particles and threads "
+                             "whole numbers from 1 to 1e6, the spread in [0, 1)\n");
         return 1;
     }
     if (threads > int(physical_cpus().size()))
