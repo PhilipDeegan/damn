@@ -34,8 +34,10 @@ and the items in between run in another phase.
 | no common node: cells between | 3 | 4 | 5 |
 | no common line: cells between | 10 | 11 | 12 |
 
-(`m = 1`, 64 B lines.) Only z needs the line rule: windows in different rows (x / y) are a row apart
-in memory and share no line.
+(`m = 1`, 64 B lines.) Windows in different rows (x / y) share a line only where one row's end and
+the next row's start meet in memory: never when rows are padded to whole lines (a row of nodes a
+multiple of 8 values), else an item ending one row and an item starting the next need the line rule
+between them too.
 
 Aligning items to lines does not help: the reach spills into the neighbouring line on each side,
 so items starting on line boundaries need 16 cells between them (two lines), more than the rule.
@@ -101,124 +103,134 @@ order 3), at the cost of a third barrier:
 - Along z, `n` cells give two threads a phase from `4 x` the rule in every phase (40 / 48 cells),
   or from the rule plus two items (24 cells: `7 + 10 + 7`, `6 + 12 + 6`) with one thread in the
   middle item's phase: about 1.4x serial, not 2x.
-- Across x / y no line rule applies (only `lo + hi + 2m` cells between same phase items, for the
-  nodes), so a small patch splits its threads across x / y, each item whole rows along z: rows of
-  any length, the full thread count.
+- Across x / y, with rows padded to whole lines, no line rule applies (only `lo + hi + 2m` cells
+  between same phase items, for the nodes), so a small patch splits its threads across x / y, each
+  item whole rows along z: rows of any length, the full thread count. Unpadded, rows meeting in
+  one line need the line rule at their ends.
 - Items of different lengths are fine: the rule is on the cells between same phase items, the
   items' own lengths only balance the threads' work.
 
 ## Scheduling: `schedule.cpp`
 
-No physics: each cell's particles add 1 to the nodes around their cell, `+-1` for interp 1, `+-2`
-for interp 2 and 3, particle by particle and cell by cell, the deposit repeated 100 times; a
-separate load and store each (relaxed atomics), so a race loses adds and the nodes' final counts
-show it (`RACE`). Patches are rows of cells, each its own nodes (a patch's slice and its ghosts),
-nodes 8 B as doubles. Particles sit in their cells (`m = 0`: the deposit runs after the move and
-the patch ghost exchange), so concurrent items need `lo + hi` cells between them (2 for `+-1`, 4
-for `+-2`).
+How to share a deposit's work between threads, simulated without physics. Each cell's particles
+add 1 to the nodes around their cell (`+-1` for interp 1, `+-2` for interp 2 and 3), particle by
+particle and cell by cell, the deposit repeated 100 times: a separate load and store each (relaxed
+atomics), so a race loses adds and the nodes' final counts show it (`RACE`). Patches are rows of
+cells, each its own nodes (a patch's slice and its ghosts), nodes 8 B as doubles. Particles sit in
+their cells (`m = 0`: the deposit runs after the move and the patch ghost exchange), so items
+running at once need `lo + hi` cells between them (2 for `+-1`, 4 for `+-2`).
 
 Particles a cell vary as the same physics nearby would: about 100, each cell its neighbour's
 +-5 %, drifting along a patch (a patch starts within +-25 % of 100, cells stay within 50-200).
-Every case the fastest of 5 runs; one out of line copy of the cells' loop serves every case, so the
-cases differ in scheduling only.
 
-- phases: items of equal cells in 2 colours, a colour at a time, a barrier between.
+| | |
+|---|---|
+| CPU | AMD Ryzen 7 9800X3D, 8 cores (SMT siblings unused), 96 MiB L3 |
+| Memory | 64 GiB |
+| Compiler | g++ 14.2, `-O3 -march=native` |
+| OS | Debian 13, Linux 6.12 |
+
+Method: `schedule.py` runs each case alone in a fresh process, 10 times (rounds over all the
+cases); each process runs the case once untimed (a warm up) then once timed. Reported: the mean of
+the 10, its spread (standard deviation, % of the mean), and the speed up over the mean of its
+context's serial case. Workers are pinned a physical core each; the calling thread is worker 0. A
+run is timed from the workers' release to the last one's end: starting threads is not timed, as
+with persistent threads (one exception below). One out of line copy of the cells' loop serves
+every case, so the cases differ in scheduling only.
+
+The strategies:
+
+- phases: items of equal cells (the first one the remainder too) in 2 colours, a colour at a time,
+  a barrier between.
 - graph: items of equal particles, each at least `lo + hi` cells, a remainder of `lo + hi` cells
   between neighbours. A remainder waits on its two items and runs on the thread finishing the
   second; a thread with nothing to run takes the next item (most particles first). No barrier.
   Neighbouring remainders share no node while the item between is at least `lo + hi` long, so
   remainders run in parallel too.
-- graph, line safe remainders: `8 + lo + hi - 1` cells, so concurrent items share no cache line.
+- graph, line safe remainders: remainders and items at least `8 + lo + hi - 1` cells, so neither
+  two items nor two remainders running at once share a cache line.
+- graph, remainder too short: remainders a cell short, the check of the check. A race is likely,
+  not forced (two threads must hit a shared node in the same instant): it raced in 10 runs of 10.
 
-Every graph and phases run is exact; a graph with remainders one cell short is caught every time.
+Every other case ended exact in every run.
 
-Pools, as damn's `ThreadPool`: pools x threads a pool, 8 threads in all. A pool's root thread takes
-the next patch (most particles first) and splits it over its threads as the graph does (an item a
-thread, remainders between), a barrier a patch: a pool works one patch at a time. Same levels,
-speed up over serial:
-
-| Stencil | Level | 8 x 1 | 4 x 2 | 2 x 4 | 1 x 8 | no pools: graph, large patches split |
-|---|---|---|---|---|---|---|
-| `+-1` | about the same | 7.59 | 7.52 | 7.41 | 5.73 | 7.64 |
-| | two large | 2.57 | 5.09 | 6.73 | 4.38 | 7.81 |
-| `+-2` | about the same | 7.69 | 7.43 | 6.93 | 6.25 | 7.70 |
-| | two large | 2.59 | 5.03 | 5.52 | 3.34 | 7.68 |
-
-Alike patches want many small pools: 8 x 1 is a thread a patch. One pool of 8 splits every small
-patch 8 ways and waits at a barrier each. With two large patches, each is held to its pool's
-threads: 8 x 1 leaves it to one thread, 1 x 8 pays the barriers on the small ones; 2 x 4 is the
-best of the matrix, still behind items from every patch on one shared graph, where a large patch's
-items spread over every thread and the small patches fill around them.
-
-Built with phlop (damn's dependency, `tpp/phlop`, build line in the source's header) and run with
-`SCHEDULE_SCOPES=<dir>`, each case writes a phlop scope file: per worker thread its items,
-remainders (`remainder_last_finisher`, `remainder_taken`), time `idle` (graph) or at a `barrier`
-(phases), and the calling thread's `run`. Scopes nest within a thread only, so each worker is its
-own root. `python3 -m phlop.timing.scope_timer times <file>` prints them. At 8 threads on one patch
-the graph's workers are about 1 % idle; the phases' wait 3-34 % at the barriers. On the level with
-two large patches, a thread a patch leaves six of eight threads 86 % idle.
-
-One patch of 1024 cells (9800X3D), speed up over serial, without and with the drift:
+One patch of 1024 cells, speed up over serial (with the same particles in every cell, flat, and
+with the drift; the flat runs shared the machine with other load, spreads up to 15 %):
 
 | Stencil | Threads | flat: phases | flat: graph | drift: phases | drift: graph | drift: graph, line safe |
 |---|---|---|---|---|---|---|
-| `+-1` | 2 | 1.97 | 1.98 | 1.83 | 1.97 | 1.95 |
-| | 4 | 3.92 | 3.99 | 3.30 | 3.90 | 3.84 |
-| | 8 | 7.70 | 7.77 | 6.40 | 7.72 | 7.65 |
-| `+-2` | 2 | 1.99 | 1.98 | 1.84 | 1.96 | 1.95 |
-| | 4 | 3.98 | 3.91 | 3.35 | 3.86 | 3.82 |
-| | 8 | 7.85 | 7.81 | 6.46 | 7.62 | 7.25 |
+| `+-1` | 2 | 1.92 | 1.98 | 1.84 | 1.99 | 1.97 |
+| | 4 | 3.93 | 3.85 | 3.37 | 3.88 | 3.86 |
+| | 8 | 7.30 | 7.32 | 6.47 | 7.54 | 7.49 |
+| `+-2` | 2 | 1.98 | 1.96 | 1.83 | 1.95 | 1.94 |
+| | 4 | 3.78 | 3.83 | 3.32 | 3.84 | 3.78 |
+| | 8 | 7.28 | 7.33 | 6.36 | 7.37 | 7.43 |
 
-With the same particles in every cell all three schedule equally well. With the drift, items of
-equal cells hold unequal particles and each phase waits for its heaviest; items cut by particles
-keep the graph near the thread count. Line safe remainders change nothing: particles sorted by cell
-touch an item's edge lines only while depositing its edge cells. Patches of 16 or 64 cells are not
-worth splitting: starting threads costs more.
+With flat particles all schedule alike. With the drift, items of equal cells hold unequal
+particles and each phase waits for its heaviest; items cut by particles keep the graph near the
+thread count. Line safe remainders change nothing measurable: particles sorted by cell touch an
+item's edge lines only while depositing its edge cells. Patches of 16 or 64 cells are not worth
+splitting: starting threads costs more.
 
-A level, 8 threads, drifting particles: patches about the same size (32 of 256 cells, +-25 %), or
-two of 4096 among 48 of about 64. Speed up over serial:
+A level on 8 threads, drifting particles: patches about the same size (32 of 256 cells, +-25 %), or
+two of 4096 among 48 of about 64. Pools as damn's `ThreadPool`, pools x threads a pool: a pool's
+root thread takes the next patch (most particles first) and splits it over its threads as the graph
+does, a barrier a patch (a pool works one patch at a time); 8 x 1 is a thread a patch. Phases, a
+patch at a time: each patch split in phases over all 8 threads, threads started a patch (those 32
+or 50 starts are not timed, which flatters it). Speed up over serial:
 
-| Stencil | Level | a thread a patch | large patches split | the same, line safe | a patch at a time, phases |
-|---|---|---|---|---|---|
-| `+-1` | about the same | 7.86 | 7.87 | 7.87 | 5.44 |
-| | two large | 2.56 | 7.70 | 7.70 | 3.11 |
-| `+-2` | about the same | 7.80 | 7.83 | 7.78 | 5.17 |
-| | two large | 2.58 | 7.80 | 7.53 | 2.63 |
+| Stencil | Level | a thread a patch | graph, large split | line safe | pools 4 x 2 | 2 x 4 | 1 x 8 | phases a patch at a time |
+|---|---|---|---|---|---|---|---|---|
+| `+-1` | about the same | 7.76 | 7.81 | 7.87 | 7.67 | 7.34 | 6.40 | 5.99 |
+| | two large | 2.58 | 7.75 | 7.83 | 5.10 | 6.65 | 4.34 | 2.95 |
+| `+-2` | about the same | 7.73 | 7.72 | 7.71 | 7.46 | 7.22 | 6.11 | 5.96 |
+| | two large | 2.60 | 7.87 | 7.91 | 5.07 | 6.61 | 3.45 | 2.72 |
+
+(Spreads 0.2-4 %, but for `+-2` 1 x 8 on alike patches and 2 x 4 on two large: 15 and 9 %.)
 
 A thread a patch, most particles first, is near the thread count when patches are alike. Patches
-holding more than a thread's share of the particles hold the level to the largest one's time;
-split into items and remainders they share the threads with the rest, no barrier: 7.7-7.8x where a
-thread a patch is 2.6x. Splitting every patch over every thread in phases is the slowest: barriers
-on small work.
+holding more than a thread's share of the particles hold the level to the largest one's time
+(2.6x). In one graph over the whole level, a large patch's items spread over every thread and the
+small patches fill around them, no barrier: 7.8-7.9x. Pools hold each patch to its pool's threads:
+alike patches want many small pools, two large patches 2 x 4 at best (6.6x), and one pool of 8
+pays a barrier on each small patch. Splitting every patch in phases is the slowest.
+
+Built with phlop (damn's dependency, `tpp/phlop`, build line in the source's header) and run with
+`SCHEDULE_SCOPES=<dir>`, a case writes a phlop scope file: per worker its items, remainders
+(`remainder_last_finisher`, `remainder_taken`), time `idle` (graph) or at a `barrier` (phases),
+pools' `patch` and `waiting_for_patch`, and the calling thread's `run`. Scopes nest within a thread
+only, so each worker is its own root. `python3 -m phlop.timing.scope_timer times <file>` prints
+them.
 
 ## A second group of threads for the level
 
 Per patch work can stay on pools while level work (the deposit's shared graph) runs on a second
-group of as many threads, each group idle while the other works. `./schedule 100 100 8 .05
-handover`: a step is per patch work (a thread a patch, most particles first, standing in for the
-move) then the level's deposit as one shared graph, on the same 8 threads (1 group) or on a second
-8 (2 groups: 16 threads on the 9800X3D's 16 hardware threads). Idle threads spin (`yield`) or are
-descheduled (`std::atomic::wait`, a condition variable: both futex waits). Interp 1, 50 steps,
-ms a step; empty jobs: both jobs empty, the wake ups alone, us a step:
+group of as many threads, each group idle while the other works. A step is per patch work (a
+thread a patch, most particles first, standing in for the move) then the level's deposit as one
+shared graph, on the same 8 workers (1 group) or on a second 8 (2 groups): the calling thread is
+worker 0 of both, the other workers pinned so each core holds one worker of each group. Idle
+workers spin (`yield`) or are descheduled (`std::atomic::wait`, a condition variable: both futex
+waits). Interp 1, `schedule.py --match handover`: ms a step, and with both jobs empty (the wake ups
+alone) us a step:
 
 | Level | Deposit | Wait | 1 group | 2 groups | empty, 1 group | empty, 2 groups |
 |---|---|---|---|---|---|---|
-| about the same | 100 steps | spin | 41.9 | 59.9 | 1.0 | 1.0 |
-| | | atomic wait | 38.5 | 39.1 | 4.2 | 6.9 |
-| | | condition variable | 38.8 | 38.9 | 8.8 | 9.1 |
-| | 1 step | spin | 0.47 | 0.62 | 1.1 | 1.5 |
-| | | atomic wait | 0.40 | 0.46 | 3.6 | 6.9 |
-| | | condition variable | 0.46 | 0.50 | 8.2 | 9.0 |
-| two large | 100 steps | spin | 81.6 | 112.8 | 1.0 | 1.2 |
-| | | atomic wait | 80.4 | 79.0 | 3.3 | 7.3 |
-| | | condition variable | 80.5 | 78.7 | 9.0 | 8.7 |
-| | 1 step | spin | 0.81 | 1.12 | 1.1 | 2.3 |
-| | | atomic wait | 0.82 | 0.82 | 3.8 | 7.1 |
-| | | condition variable | 0.84 | 0.84 | 8.5 | 8.9 |
+| about the same | 100 steps | spin | 37.6 | 37.7 | 1.0 | 1.4 |
+| | | atomic wait | 37.8 | 37.9 | 1.6 | 8.0 |
+| | | condition variable | 37.6 | 37.7 | 7.7 | 9.1 |
+| | 1 step | spin | 0.386 | 0.385 | 1.0 | 1.4 |
+| | | atomic wait | 0.389 | 0.389 | 1.7 | 6.6 |
+| | | condition variable | 0.389 | 0.389 | 7.7 | 7.7 |
+| two large | 100 steps | spin | 77.7 | 77.4 | 1.0 | 1.4 |
+| | | atomic wait | 77.9 | 77.7 | 1.9 | 7.9 |
+| | | condition variable | 77.4 | 77.7 | 7.6 | 7.8 |
+| | 1 step | spin | 0.810 | 0.784 | 1.0 | 1.4 |
+| | | atomic wait | 0.802 | 0.794 | 1.9 | 8.3 |
+| | | condition variable | 0.795 | 0.786 | 7.7 | 7.9 |
 
-Descheduled, a second group costs nothing measurable: the same step time as one group, at
-millisecond steps and at sub-millisecond ones. Spinning, the idle group's threads share cores
-with the working ones (SMT siblings): 30-45 % slower steps, and even one group is ~8 % slower
-spinning than sleeping. A wake up is a few microseconds (atomic wait 3-7 us a round trip of both
-jobs, a condition variable ~9 us), against steps of 0.4 ms and up. The two large patches' steps
-are long because the stand in move is a thread a patch.
+A second group costs nothing measurable, whichever way its workers wait: steps are the same with
+one group or two, at milliseconds and below. Pinned, an idle worker shares its core with the
+working one and, spinning, yields it back to it. Spinning still keeps every core busy (about 800 %
+CPU throughout), taking them from anything else on the node, for wake ups of 1 us; descheduled,
+they cost nothing while idle, for wake ups of a few us (2-8 us a round trip of both jobs) against
+steps of 0.4 ms and up. A condition variable is the usual choice.
