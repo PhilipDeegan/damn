@@ -17,6 +17,11 @@ threads without two threads writing one cache line at once. Drawn by `etc/bench/
 
 ## The rule
 
+A particle writes `lo + hi + 1` contiguous values a row (2, 3, 4 for orders 1, 2, 3), never more
+than a line holds: one line a row, or two where the row crosses a line's end, and a line a row for
+its `(o + 1)^2` rows across x / y. Touching several lines is a particle's own memory traffic, cheap
+when particles sorted by cell reuse them; the only rule is between threads running at once.
+
 Two windows of one phase write no common node when the cells between their items are at least
 `lo + hi + 2m`. They write no common cache line, wherever the lines fall, when those cells are at
 least `c + lo + hi + 2m - 1` (`c` values a line: 8 doubles in 64 B): the nearest values the two
