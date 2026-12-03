@@ -15,6 +15,8 @@
 //  A level of patches, sizes about the same or a few large among many small:
 //  - a thread a patch, the largest first
 //  - the same, patches larger than a thread's share split as the graph above
+//  - pools x threads a pool (as damn's ThreadPool): a pool a patch at a time, most particles first,
+//    the patch split over the pool's threads as the graph above
 //  - a patch at a time, each split in phases over every thread
 //  build: g++ -std=c++20 -O3 -march=native schedule.cpp -o schedule
 //    with phlop scopes, from damn's root (tpp/phlop cloned by mkn), the same line with
@@ -32,8 +34,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <numeric>
+#include <optional>
 #include <random>
 #include <string>
 #include <thread>
@@ -159,7 +163,7 @@ struct Row // n cells, node j of cell i at i + j (j < width), cell i's particles
 
 // threads started together: from the barrier releasing them (timed by whichever thread completes
 //  it) to the last one's end (timed by the threads), not by this thread, which may wake late
-double run_threads(int const threads, std::function<void()> const& work)
+double run_threads(int const threads, std::function<void(int)> const& work)
 {
     using Clock_t = std::chrono::steady_clock;
     Clock_t::time_point start_time;
@@ -170,7 +174,7 @@ double run_threads(int const threads, std::function<void()> const& work)
     for (int t = 0; t < threads; ++t)
         ts.emplace_back([&, t] {
             start.arrive_and_wait();
-            work();
+            work(t);
             ends[t] = Clock_t::now();
         });
     {
@@ -182,6 +186,10 @@ double run_threads(int const threads, std::function<void()> const& work)
     }
     return std::chrono::duration<double>(*std::max_element(ends.begin(), ends.end()) - start_time)
         .count();
+}
+double run_threads(int const threads, std::function<void()> const& work)
+{
+    return run_threads(threads, [&](int) { work(); });
 }
 
 struct Range
@@ -229,72 +237,7 @@ struct Graph
     std::vector<int> left_gap, right_gap; // per item, -1: none
     std::vector<long> weight;             // per item: its particles
 
-    double operator()(std::vector<Row>& rows, int const threads, Work const w)
-    {
-        std::vector<std::atomic<int>> waiting(gaps.size());
-        for (auto& d : waiting)
-            d = 2;
-        std::vector<int> ready(items.size()); // the largest items last: taken first
-        std::iota(ready.begin(), ready.end(), 0);
-        std::sort(ready.begin(), ready.end(), [&](int a, int b) { return weight[a] < weight[b]; });
-        std::mutex m;
-        std::atomic<int> left = int(items.size() + gaps.size());
-        int const gap_id      = 1 << 24;
-        auto const run        = [&](Range const& r) {
-            rows[r.patch].cells(r.first, r.count, w);
-            left.fetch_sub(1, std::memory_order_acq_rel);
-        };
-        auto const take = [&] {
-            std::lock_guard<std::mutex> lock{m};
-            if (ready.empty())
-                return -1;
-            int const task = ready.back();
-            ready.pop_back();
-            return task;
-        };
-        return run_threads(threads, [&] {
-            SCHEDULE_SCOPE("thread");
-            while (true)
-            {
-                int task = take();
-                if (task < 0)
-                {
-                    SCHEDULE_SCOPE("idle");
-                    while (left.load(std::memory_order_acquire) > 0 and (task = take()) < 0)
-                        std::this_thread::yield();
-                }
-                if (task < 0)
-                    return;
-                if (task >= gap_id)
-                {
-                    SCHEDULE_SCOPE("remainder_taken");
-                    run(gaps[task - gap_id]);
-                    continue;
-                }
-                {
-                    SCHEDULE_SCOPE("item");
-                    run(items[task]);
-                }
-                int here = -1;
-                for (int const g : {left_gap[task], right_gap[task]})
-                    if (g >= 0 and waiting[g].fetch_sub(1, std::memory_order_acq_rel) == 1)
-                    {
-                        if (here < 0)
-                            here = g;
-                        else
-                        {
-                            std::lock_guard<std::mutex> lock{m};
-                            ready.push_back(gap_id + g);
-                        }
-                    }
-                if (here >= 0)
-                {
-                    SCHEDULE_SCOPE("remainder_last_finisher");
-                    run(gaps[here]);
-                }
-            }
-        });
-    }
+    double operator()(std::vector<Row>& rows, int const threads, Work const w) const;
 
     // patch p's cells in k items, gap cells between them, or whole if it does not split
     void add(int const p, Load_t const& load, int const k, int const gap, int const min_item)
@@ -318,6 +261,171 @@ struct Graph
                                              load.begin() + items[i].first + items[i].count, 0L));
     }
 };
+
+// a graph's run: its threads each call worker() until every item and remainder is done. A thread
+//  finishing an item runs a remainder it released, else takes the next ready task
+struct GraphExec
+{
+    static constexpr int gap_id = 1 << 24;
+
+    Graph const& g;
+    std::vector<Row>& rows;
+    Work const w;
+    std::vector<std::atomic<int>> waiting = std::vector<std::atomic<int>>(g.gaps.size());
+    std::vector<int> ready; // the largest items last: taken first
+    std::mutex m;
+    std::atomic<int> left = int(g.items.size() + g.gaps.size());
+
+    GraphExec(Graph const& g_, std::vector<Row>& rows_, Work const w_)
+        : g{g_}
+        , rows{rows_}
+        , w{w_}
+        , ready(g.items.size())
+    {
+        for (auto& d : waiting)
+            d = 2;
+        std::iota(ready.begin(), ready.end(), 0);
+        std::sort(ready.begin(), ready.end(),
+                  [&](int a, int b) { return g.weight[a] < g.weight[b]; });
+    }
+
+    void run(Range const& r)
+    {
+        rows[r.patch].cells(r.first, r.count, w);
+        left.fetch_sub(1, std::memory_order_acq_rel);
+    }
+    int take()
+    {
+        std::lock_guard<std::mutex> lock{m};
+        if (ready.empty())
+            return -1;
+        int const task = ready.back();
+        ready.pop_back();
+        return task;
+    }
+
+    void worker()
+    {
+        while (true)
+        {
+            int task = take();
+            if (task < 0)
+            {
+                SCHEDULE_SCOPE("idle");
+                while (left.load(std::memory_order_acquire) > 0 and (task = take()) < 0)
+                    std::this_thread::yield();
+            }
+            if (task < 0)
+                return;
+            if (task >= gap_id)
+            {
+                SCHEDULE_SCOPE("remainder_taken");
+                run(g.gaps[task - gap_id]);
+                continue;
+            }
+            {
+                SCHEDULE_SCOPE("item");
+                run(g.items[task]);
+            }
+            int here = -1;
+            for (int const gap : {g.left_gap[task], g.right_gap[task]})
+                if (gap >= 0 and waiting[gap].fetch_sub(1, std::memory_order_acq_rel) == 1)
+                {
+                    if (here < 0)
+                        here = gap;
+                    else
+                    {
+                        std::lock_guard<std::mutex> lock{m};
+                        ready.push_back(gap_id + gap);
+                    }
+                }
+            if (here >= 0)
+            {
+                SCHEDULE_SCOPE("remainder_last_finisher");
+                run(g.gaps[here]);
+            }
+        }
+    }
+};
+
+double Graph::operator()(std::vector<Row>& rows, int const threads, Work const w) const
+{
+    GraphExec exec{*this, rows, w};
+    return run_threads(threads, [&] {
+        SCHEDULE_SCOPE("thread");
+        exec.worker();
+    });
+}
+
+// n_pools pools of per_pool threads, as damn's ThreadPool: a pool's root thread takes the next
+//  patch (most particles first), splits it in items of near equal particles, one a thread, with
+//  remainders between, and works it with its threads, a barrier a patch (a pool works one patch
+//  at a time)
+double pools(std::vector<Row>& rows, std::vector<Load_t> const& loads, Stencil const& s,
+             Work const w, int const n_pools, int const per_pool)
+{
+    std::vector<long> weight;
+    for (auto const& l : loads)
+        weight.push_back(std::accumulate(l.begin(), l.end(), 0L));
+    std::vector<int> order(loads.size());
+    std::iota(order.begin(), order.end(), 0);
+    std::sort(order.begin(), order.end(), [&](int a, int b) { return weight[a] > weight[b]; });
+    std::atomic<int> next{0};
+    struct Pool
+    {
+        std::barrier<> start, end;
+        std::optional<Graph> g;
+        std::optional<GraphExec> exec;
+        bool done = false;
+        explicit Pool(int const t)
+            : start{t}
+            , end{t}
+        {
+        }
+    };
+    std::vector<std::unique_ptr<Pool>> ps;
+    for (int p = 0; p < n_pools; ++p)
+        ps.push_back(std::make_unique<Pool>(per_pool));
+    return run_threads(n_pools * per_pool, [&](int const t) {
+        auto& pool = *ps[t / per_pool];
+        if (t % per_pool == 0) // the pool's root
+        {
+            SCHEDULE_SCOPE("pool");
+            while (true)
+            {
+                int const i = next.fetch_add(1);
+                if (i >= int(order.size()))
+                {
+                    pool.done = true;
+                    pool.start.arrive_and_wait();
+                    return;
+                }
+                int const p = order[i];
+                pool.exec.reset(), pool.g.emplace();
+                pool.g->add(p, loads[p], per_pool, s.reach(), s.reach());
+                pool.exec.emplace(*pool.g, rows, w);
+                pool.start.arrive_and_wait();
+                {
+                    SCHEDULE_SCOPE("patch");
+                    pool.exec->worker();
+                }
+                pool.end.arrive_and_wait();
+            }
+        }
+        SCHEDULE_SCOPE("pool_thread");
+        while (true)
+        {
+            {
+                SCHEDULE_SCOPE("waiting_for_patch");
+                pool.start.arrive_and_wait();
+            }
+            if (pool.done)
+                return;
+            pool.exec->worker();
+            pool.end.arrive_and_wait();
+        }
+    });
+}
 
 double phases(Row& row, int const threads, int const items_n, Work const w)
 {
@@ -449,6 +557,12 @@ void level(Stencil const& s, Work const w, int const threads, std::string const&
     print("a thread a patch", graph(false, 0));
     print("a thread a patch, large ones split", graph(true, s.reach()));
     print("the same, line safe remainders", graph(true, line_safe(s)));
+    for (int per_pool = 1; per_pool <= threads; per_pool *= 2)
+        print("pools, " + std::to_string(threads / per_pool) + " x " + std::to_string(per_pool)
+                  + " threads",
+              best(sizes, s, w, [&](auto& rows) {
+                  return pools(rows, sizes, s, w, threads / per_pool, per_pool);
+              }));
     print("a patch at a time, phases", best(sizes, s, w, [&](auto& rows) {
               double t = 0;
               for (auto& r : rows)

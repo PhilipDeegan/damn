@@ -132,6 +132,24 @@ cases differ in scheduling only.
 
 Every graph and phases run is exact; a graph with remainders one cell short is caught every time.
 
+Pools, as damn's `ThreadPool`: pools x threads a pool, 8 threads in all. A pool's root thread takes
+the next patch (most particles first) and splits it over its threads as the graph does (an item a
+thread, remainders between), a barrier a patch: a pool works one patch at a time. Same levels,
+speed up over serial:
+
+| Stencil | Level | 8 x 1 | 4 x 2 | 2 x 4 | 1 x 8 | no pools: graph, large patches split |
+|---|---|---|---|---|---|---|
+| `+-1` | about the same | 7.59 | 7.52 | 7.41 | 5.73 | 7.64 |
+| | two large | 2.57 | 5.09 | 6.73 | 4.38 | 7.81 |
+| `+-2` | about the same | 7.69 | 7.43 | 6.93 | 6.25 | 7.70 |
+| | two large | 2.59 | 5.03 | 5.52 | 3.34 | 7.68 |
+
+Alike patches want many small pools: 8 x 1 is a thread a patch. One pool of 8 splits every small
+patch 8 ways and waits at a barrier each. With two large patches, each is held to its pool's
+threads: 8 x 1 leaves it to one thread, 1 x 8 pays the barriers on the small ones; 2 x 4 is the
+best of the matrix, still behind items from every patch on one shared graph, where a large patch's
+items spread over every thread and the small patches fill around them.
+
 Built with phlop (damn's dependency, `tpp/phlop`, build line in the source's header) and run with
 `SCHEDULE_SCOPES=<dir>`, each case writes a phlop scope file: per worker thread its items,
 remainders (`remainder_last_finisher`, `remainder_taken`), time `idle` (graph) or at a `barrier`
