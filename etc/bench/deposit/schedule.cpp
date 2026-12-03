@@ -9,7 +9,6 @@
 //    neighbours; a remainder runs when its two items are done, on the thread finishing the second;
 //    a thread with nothing to run takes the next item. No barrier
 //  - graph, line safe remainders (8 + lo + hi - 1 cells: no cache line shared, any alignment)
-//  - graph, remainder too short (lo + hi - 1): the check must find the race
 //  Particles a cell: its neighbour's +-5 %, drifting along a patch (a patch starts at the mean
 //  +-25 %), within half to double the mean; items weighed by their particles.
 //  A level of patches, sizes about the same or a few large among many small:
@@ -34,6 +33,7 @@
 //         physical cores]
 //                    [a cell's particles against its neighbour's, default .05: +-5 %]
 //                    [--list: the cases] [--case "context: case": that one only, else all]
+//                    [--test: the graph exact, a race caught: the check works]
 //         prints a line a case: context, case, value, unit, exact or RACE (tab separated)
 #include <algorithm>
 #include <atomic>
@@ -226,33 +226,93 @@ void pin([[maybe_unused]] int const t)
 #endif
 }
 
-// threads started together: from the barrier releasing them (timed by whichever thread completes
-//  it) to the last one's end (timed by the threads), not by this thread, which may wake late
+// the workers: the calling thread (worker 0) and a thread a further physical core, started once at
+//  static initialization, pinned, waiting at a condition variable between runs: no case starts
+//  threads
+struct Workers
+{
+    std::mutex m;
+    std::condition_variable cv, cv_done;
+    std::uint64_t gen = 0;
+    int active = 0, remaining = 0;
+    bool stop                           = false;
+    std::function<void(int)> const* job = nullptr;
+    std::vector<std::thread> ts;
+
+    explicit Workers(int const n)
+    {
+        pin(0);
+        for (int t = 1; t < n; ++t)
+            ts.emplace_back([this, t] {
+                pin(t);
+                std::uint64_t seen = 0;
+                while (true)
+                {
+                    std::function<void(int)> const* j = nullptr;
+                    {
+                        std::unique_lock<std::mutex> lock{m};
+                        cv.wait(lock, [&] { return stop or gen != seen; });
+                        if (stop)
+                            return;
+                        seen = gen;
+                        if (t >= active)
+                            continue;
+                        j = job;
+                    }
+                    (*j)(t);
+                    std::lock_guard<std::mutex> lock{m};
+                    if (--remaining == 0)
+                        cv_done.notify_one();
+                }
+            });
+    }
+    ~Workers()
+    {
+        {
+            std::lock_guard<std::mutex> lock{m};
+            stop = true;
+        }
+        cv.notify_all();
+        for (auto& t : ts)
+            t.join();
+    }
+    int size() const { return int(ts.size()) + 1; }
+
+    // work(t) on workers 0 .. threads - 1, the calling thread work(0), returns once all have
+    void operator()(int const threads, std::function<void(int)> const& work)
+    {
+        {
+            std::lock_guard<std::mutex> lock{m};
+            job       = &work;
+            active    = threads;
+            remaining = threads - 1;
+            ++gen;
+        }
+        cv.notify_all();
+        work(0);
+        std::unique_lock<std::mutex> lock{m};
+        cv_done.wait(lock, [&] { return remaining == 0; });
+    }
+};
+inline Workers workers{int(physical_cpus().size())};
+
+// threads workers released together: the time from their release (taken by whichever completes
+//  the barrier) to the last one's end
 double run_threads(int const threads, std::function<void(int)> const& work)
 {
     using Clock_t = std::chrono::steady_clock;
     Clock_t::time_point start_time;
     std::barrier start{threads, [&]() noexcept { start_time = Clock_t::now(); }};
     std::vector<Clock_t::time_point> ends(threads);
-    std::vector<std::thread> ts;
-    ts.reserve(threads - 1);
-    for (int t = 1; t < threads; ++t) // the calling thread is worker 0
-        ts.emplace_back([&, t] {
-            pin(t);
-            start.arrive_and_wait();
-            work(t);
-            ends[t] = Clock_t::now();
-        });
     {
         // the calling thread's root: phlop's para timer keeps a stack a thread, so the other
         //  workers' scopes are their own roots
         SCHEDULE_SCOPE("run");
-        pin(0);
-        start.arrive_and_wait();
-        work(0);
-        ends[0] = Clock_t::now();
-        for (auto& t : ts)
-            t.join();
+        workers(threads, [&](int const t) {
+            start.arrive_and_wait();
+            work(t);
+            ends[t] = Clock_t::now();
+        });
     }
     return std::chrono::duration<double>(*std::max_element(ends.begin(), ends.end()) - start_time)
         .count();
@@ -615,9 +675,6 @@ void one_patch(std::vector<Case>& cases, Stencil const& s, Work const w, int con
             graph("graph, line safe remainders, " + tag, threads, threads, line_safe(s),
                   line_safe(s));
         }
-        if (s.reach() > 0 and n >= 64)
-            graph("graph, remainder too short (check: RACE)", max_threads, max_threads,
-                  s.reach() - 1, 1);
     }
 }
 
@@ -835,6 +892,35 @@ void handover(std::vector<Case>& cases, Stencil const& s, Work const w, int cons
                  }});
 }
 
+// the check of the check, a test rather than a benchmark: on one patch of 1024 cells, the graph
+//  ends exact, and with remainders a cell short (lo + hi - 1) the counts catch the race. A lost
+//  update is likely, not forced (two workers must hit a shared node at once): at least 100 steps
+//  (at 1 an item ends before its neighbour reaches their node), up to 20 tries
+int test(Work const w, int const threads, Load_t const& load)
+{
+    std::vector<Load_t> const sizes{load};
+    bool ok = true;
+    for (auto const& s : stencils)
+    {
+        auto const run = [&](int const gap, int const min_item) {
+            Graph g;
+            g.add(0, load, threads, gap, min_item);
+            return measure(sizes, s, w, [&](std::vector<Row>& rows) { return g(rows, threads, w); })
+                .second;
+        };
+        bool const exact = run(s.reach(), s.reach());
+        int tries        = 0;
+        while (tries < 20 and run(s.reach() - 1, 1))
+            ++tries;
+        bool const caught = tries < 20;
+        std::printf("%s: graph exact %s, remainders a cell short caught %s (after %d exact runs)\n",
+                    name_of(s).c_str(), exact ? "yes" : "NO", caught ? "yes" : "NO", tries);
+        ok = ok and exact and caught;
+    }
+    std::printf("%s\n", ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
+}
+
 // a case's lines: context, case (and metric), value, unit, exact or RACE, tab separated
 void report(Case const& c, std::vector<Metric> const& metrics)
 {
@@ -848,11 +934,13 @@ void report(Case const& c, std::vector<Metric> const& metrics)
 int main(int argc, char** argv)
 {
     std::vector<std::string> args;
-    bool list = false;
+    bool list = false, testing = false;
     std::string only; // --case "context: case"
     for (int i = 1; i < argc; ++i)
         if (std::string{argv[i]} == "--list")
             list = true;
+        else if (std::string{argv[i]} == "--test")
+            testing = true;
         else if (std::string{argv[i]} == "--case" and i + 1 < argc)
             only = argv[++i];
         else
@@ -881,14 +969,18 @@ int main(int argc, char** argv)
     }
     if (bad)
     {
-        std::fprintf(stderr, "usage: schedule [steps] [particles a cell] [threads] [spread] "
-                             "[--list] [--case \"context: case\"]: steps, particles and threads "
-                             "whole numbers from 1 to 1e6, the spread in [0, 1)\n");
+        std::fprintf(stderr,
+                     "usage: schedule [steps] [particles a cell] [threads] [spread] "
+                     "[--list] [--case \"context: case\"] [--test]: steps, particles and threads "
+                     "whole numbers from 1 to 1e6, the spread in [0, 1)\n");
         return 1;
     }
-    if (threads > int(physical_cpus().size()))
-        std::fprintf(stderr, "%d threads on %zu physical cores: some share a core\n", threads,
-                     physical_cpus().size());
+    if (threads > workers.size())
+    {
+        std::fprintf(stderr, "%d threads, %d physical cores: at most a thread a core\n", threads,
+                     workers.size());
+        return 1;
+    }
     std::mt19937 rng{3};
     auto const about = [&](int const n, double const spread) {
         return std::max(
@@ -919,6 +1011,9 @@ int main(int argc, char** argv)
         mixed.push_back(make_load(about(64, .25)));
     for (int i = 0; i < 2; ++i)
         mixed.push_back(make_load(4096));
+
+    if (testing)
+        return test(Work{std::max(w.steps, 100)}, threads, one.back()[0]);
 
     std::vector<Case> cases;
     for (auto const& s : stencils)
