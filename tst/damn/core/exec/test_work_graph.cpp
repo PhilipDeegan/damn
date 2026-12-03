@@ -1,4 +1,4 @@
-#include "damn/core/exec/level_graph.hpp"
+#include "damn/core/exec/work_graph.hpp"
 #include "damn/core/geometry/box.hpp"
 
 #include "gtest/gtest.h"
@@ -11,14 +11,14 @@
 #include <utility>
 #include <vector>
 
-namespace damn::core::level_graph_test
+namespace damn::core::work_graph_test
 {
 template<std::size_t dim>
-struct TestLevel
+struct TestBoxes
 {
     using Box_t = Box<int, dim>;
 
-    explicit TestLevel(std::vector<Box_t> boxes_)
+    explicit TestBoxes(std::vector<Box_t> boxes_)
         : boxes{std::move(boxes_)}
     {
         std::size_t c = 0; // unequal, repeatable weights
@@ -34,7 +34,7 @@ struct TestLevel
     std::vector<std::span<double const>> spans;
 };
 
-// nodes of a patch: its cells grown by the extent, C order
+// nodes of a box: its cells grown by the extent, C order
 template<std::size_t dim>
 struct Nodes
 {
@@ -102,10 +102,10 @@ struct Nodes
     std::vector<std::vector<long>> values;
 };
 
-// every two pieces of a patch whose windows meet are ordered: one reaches the other in the
+// every two pieces of a box whose windows meet are ordered: one reaches the other in the
 // graph
 template<std::size_t dim>
-void expect_ordered(LevelGraph<dim> const& g, LevelGraphSetup const& setup)
+void expect_ordered(WorkGraph<dim> const& g, WorkGraphSetup const& setup)
 {
     auto const n = g.pieces.size();
     std::vector<std::vector<bool>> reaches(n, std::vector<bool>(n, false));
@@ -135,8 +135,7 @@ void expect_ordered(LevelGraph<dim> const& g, LevelGraphSetup const& setup)
     for (std::size_t i = 0; i < n; ++i)
         for (std::size_t j = i + 1; j < n; ++j)
         {
-            if (g.pieces[i].patch == g.pieces[j].patch
-                and meet(g.pieces[i].cells, g.pieces[j].cells))
+            if (g.pieces[i].box == g.pieces[j].box and meet(g.pieces[i].cells, g.pieces[j].cells))
             {
                 EXPECT_TRUE(reaches[i][j] or reaches[j][i]) << "pieces " << i << " " << j;
             }
@@ -144,24 +143,24 @@ void expect_ordered(LevelGraph<dim> const& g, LevelGraphSetup const& setup)
 }
 
 template<std::size_t dim>
-void expect_exact(TestLevel<dim> const& level, LevelGraphSetup const& setup, int const steps)
+void expect_exact(TestBoxes<dim> const& work, WorkGraphSetup const& setup, int const steps)
 {
-    LevelGraph<dim> g;
-    g.build(level.boxes, level.spans, setup);
+    WorkGraph<dim> g;
+    g.build(work.boxes, work.spans, setup);
 
     std::size_t covered = 0, cells = 0;
     for (auto const& piece : g.pieces)
         covered += piece.cells.size();
-    for (auto const& box : level.boxes)
+    for (auto const& box : work.boxes)
         cells += box.size();
     EXPECT_EQ(covered, cells);
     expect_ordered(g, setup);
 
-    Nodes<dim> want{level.boxes, setup.extent}, got{level.boxes, setup.extent};
+    Nodes<dim> want{work.boxes, setup.extent}, got{work.boxes, setup.extent};
     for (int s = 0; s < steps; ++s)
     {
-        for (std::size_t p = 0; p < level.boxes.size(); ++p)
-            want.deposit(p, level.boxes[p]);
+        for (std::size_t p = 0; p < work.boxes.size(); ++p)
+            want.deposit(p, work.boxes[p]);
         g.run([&](std::size_t const p, auto const& c) { got.deposit(p, c); });
     }
     EXPECT_EQ(got.values, want.values);
@@ -171,28 +170,28 @@ std::array constexpr extents{Extent::point(), Extent::stencil(1, 1), Extent::ste
                              Extent::stencil(1, 2)};
 std::array constexpr separations{Separation::node, Separation::line};
 
-struct LevelGraphTest : ::testing::Test
+struct WorkGraphTest : ::testing::Test
 {
     static void SetUpTestSuite() { init_graph(3); }
     static void TearDownTestSuite() { init_graph(0); }
 };
 
 
-TEST_F(LevelGraphTest, oneDimensionIsExact)
+TEST_F(WorkGraphTest, oneDimensionIsExact)
 {
     std::vector<Box<int, 1>> boxes{{{0}, {1023}}};
     for (int i = 0; i < 20; ++i)
         boxes.push_back({{2000 + i * 100}, {2000 + i * 100 + 60}});
-    TestLevel<1> const level{boxes};
+    TestBoxes<1> const work{boxes};
     for (auto const e : extents)
         for (auto const sep : separations)
-            expect_exact(level, {.extent = e, .separation = sep}, 20);
+            expect_exact(work, {.extent = e, .separation = sep}, 20);
 }
 
-TEST_F(LevelGraphTest, slabsAndBlocksAreExact)
+TEST_F(WorkGraphTest, slabsAndBlocksAreExact)
 {
-    TestLevel<2> const flat{{{{0, 0}, {127, 63}}, {{200, 0}, {215, 15}}, {{300, 0}, {363, 63}}}};
-    TestLevel<3> const deep{{{{0, 0, 0}, {63, 31, 31}}, {{100, 0, 0}, {107, 7, 7}}}};
+    TestBoxes<2> const flat{{{{0, 0}, {127, 63}}, {{200, 0}, {215, 15}}, {{300, 0}, {363, 63}}}};
+    TestBoxes<3> const deep{{{{0, 0, 0}, {63, 31, 31}}, {{100, 0, 0}, {107, 7, 7}}}};
     for (auto const e : extents)
         for (auto const sep : separations)
         {
@@ -204,11 +203,11 @@ TEST_F(LevelGraphTest, slabsAndBlocksAreExact)
         }
 }
 
-TEST_F(LevelGraphTest, aHeavyPatchIsCutAndItemsWaitForNothing)
+TEST_F(WorkGraphTest, aHeavyBoxIsCutAndItemsWaitForNothing)
 {
-    TestLevel<1> const level{{{{0}, {1023}}, {{2000}, {2015}}}};
-    LevelGraph<1> g;
-    g.build(level.boxes, level.spans, {.extent = Extent::stencil(1, 1)});
+    TestBoxes<1> const work{{{{0}, {1023}}, {{2000}, {2015}}}};
+    WorkGraph<1> g;
+    g.build(work.boxes, work.spans, {.extent = Extent::stencil(1, 1)});
     std::size_t items = 0;
     for (std::size_t i = 0; i < g.pieces.size(); ++i)
     {
@@ -219,11 +218,11 @@ TEST_F(LevelGraphTest, aHeavyPatchIsCutAndItemsWaitForNothing)
     EXPECT_GT(items, 4u);
 }
 
-TEST_F(LevelGraphTest, rethrowsAfterEveryPieceIsTaken)
+TEST_F(WorkGraphTest, rethrowsAfterEveryPieceIsTaken)
 {
-    TestLevel<1> const level{{{{0}, {1023}}}};
-    LevelGraph<1> g;
-    g.build(level.boxes, level.spans, {.extent = Extent::stencil(1, 1)});
+    TestBoxes<1> const work{{{{0}, {1023}}}};
+    WorkGraph<1> g;
+    g.build(work.boxes, work.spans, {.extent = Extent::stencil(1, 1)});
     std::atomic<std::size_t> ran{0};
     EXPECT_THROW(g.run([&](std::size_t, auto const& c) {
         ++ran;
@@ -234,14 +233,14 @@ TEST_F(LevelGraphTest, rethrowsAfterEveryPieceIsTaken)
     EXPECT_EQ(ran.load(), g.pieces.size());
 }
 
-TEST(LevelGraph, runsOnTheCallingThreadWithoutWorkers)
+TEST(WorkGraph, runsOnTheCallingThreadWithoutWorkers)
 {
     init_graph(0);
-    TestLevel<1> const level{{{{0}, {255}}}};
-    expect_exact(level, {.extent = Extent::stencil(2, 2)}, 3);
+    TestBoxes<1> const work{{{{0}, {255}}}};
+    expect_exact(work, {.extent = Extent::stencil(2, 2)}, 3);
 }
 
-} // namespace damn::core::level_graph_test
+} // namespace damn::core::work_graph_test
 
 
 int main(int argc, char** argv)

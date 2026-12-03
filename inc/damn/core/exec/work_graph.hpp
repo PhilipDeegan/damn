@@ -1,12 +1,13 @@
-#ifndef DAMN_CORE_EXEC_LEVEL_GRAPH_HPP
-#define DAMN_CORE_EXEC_LEVEL_GRAPH_HPP
+#ifndef DAMN_CORE_EXEC_WORK_GRAPH_HPP
+#define DAMN_CORE_EXEC_WORK_GRAPH_HPP
 
-// LevelGraph: work over a level's patches (a weight a cell, each patch its own storage) as one
-// task graph on the graph workers. Patches heavier than a worker's share are cut into items with
+// WorkGraph: uneven work over boxes of cells (a weight a cell, each box its own storage) as one
+// task graph on the graph workers. Boxes heavier than a worker's share are cut into items with
 // remainders between them; a piece runs once every earlier piece it could write over with is done,
-// on the thread finishing the last of them, so no barrier. doc/core/exec/level_graph.md
+// on the thread finishing the last of them, so no barrier. doc/core/exec/work_graph.md
 
 #include "damn/core/geometry/box.hpp"
+
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
 
 #include <algorithm>
@@ -54,17 +55,17 @@ struct CacheLine
     }
 };
 
-// how a heavy patch is cut: slabs across one axis, or blocks across every axis
+// how a heavy box is cut: slabs across one axis, or blocks across every axis
 enum class Cut : std::uint8_t { slabs, blocks };
 
-struct LevelGraphSetup
+struct WorkGraphSetup
 {
     Extent extent{};
     Separation separation = Separation::node;
     CacheLine line{};
     Cut cut              = Cut::slabs;
     std::size_t axis     = 0; // slabs: the axis cut
-    double items_a_share = 2; // a patch over a worker's share of the weight: items a share
+    double items_a_share = 2; // a box over a worker's share of the weight: items a share
 };
 
 // the workers graphs run on: the calling thread (worker 0) and threads started once, waiting at a
@@ -110,24 +111,24 @@ inline void init_graph(std::size_t const threads)
 }
 
 template<std::size_t dim>
-struct LevelGraph
+struct WorkGraph
 {
     using Box_t = Box<int, dim>;
 
     struct Piece
     {
-        std::size_t patch = 0;
+        std::size_t box = 0;
         Box_t cells{};
         double weight     = 0;
         std::uint8_t gaps = 0; // axes on which it is a remainder: 0 an item
     };
 
-    // pieces of every patch, and what each waits for: weights[p] is a weight a cell of boxes[p],
+    // pieces of every box, and what each waits for: weights[p] is a weight a cell of boxes[p],
     //  C order (the last axis contiguous)
     void build(std::span<Box_t const> boxes, std::span<std::span<double const> const> weights,
-               LevelGraphSetup const& setup, std::size_t workers = GraphWorkers::INSTANCE().size());
+               WorkGraphSetup const& setup, std::size_t workers = GraphWorkers::INSTANCE().size());
 
-    // fn(patch, cells) for every piece, on the graph workers; rethrows the first exception after
+    // fn(box, cells) for every piece, on the graph workers; rethrows the first exception after
     //  every piece has been taken
     void run(auto&& fn);
 
@@ -144,9 +145,9 @@ private:
         bool gap = false;
     };
 
-    void cut_patch(std::size_t patch, Box_t const& box, std::span<double const> weights,
-                   std::size_t items, LevelGraphSetup const& setup);
-    void order(std::size_t from, LevelGraphSetup const& setup);
+    void cut_box(std::size_t b, Box_t const& box, std::span<double const> weights,
+                 std::size_t items, WorkGraphSetup const& setup);
+    void order(std::size_t from, WorkGraphSetup const& setup);
 
     // reused from build to build
     std::array<std::vector<Segment>, dim> segments_{};
@@ -159,7 +160,7 @@ private:
 
 // cells between two pieces running at once, along an axis: their windows (cells and reach) apart,
 //  and along the contiguous axis for line separation a line apart at any alignment
-inline int gap_cells(LevelGraphSetup const& setup, bool const contiguous)
+inline int gap_cells(WorkGraphSetup const& setup, bool const contiguous)
 {
     int const reach = setup.extent.reach();
     if (setup.separation == Separation::line and contiguous)
@@ -264,9 +265,9 @@ inline void GraphWorkers::operator()(Job_t const job, void* const context)
 
 
 template<std::size_t dim>
-void LevelGraph<dim>::build(std::span<Box_t const> const boxes,
-                            std::span<std::span<double const> const> const weights,
-                            LevelGraphSetup const& setup, std::size_t const workers)
+void WorkGraph<dim>::build(std::span<Box_t const> const boxes,
+                           std::span<std::span<double const> const> const weights,
+                           WorkGraphSetup const& setup, std::size_t const workers)
 {
     assert(boxes.size() == weights.size());
     pieces.clear(), first.clear();
@@ -286,7 +287,7 @@ void LevelGraph<dim>::build(std::span<Box_t const> const boxes,
                   ? static_cast<std::size_t>(std::ceil(setup.items_a_share * w / share))
                   : 1;
         std::size_t const from = pieces.size();
-        cut_patch(p, boxes[p], weights[p], items, setup);
+        cut_box(p, boxes[p], weights[p], items, setup);
         order(from, setup);
     }
 
@@ -312,9 +313,9 @@ void LevelGraph<dim>::build(std::span<Box_t const> const boxes,
 }
 
 template<std::size_t dim>
-void LevelGraph<dim>::cut_patch(std::size_t const patch, Box_t const& box,
-                                std::span<double const> const weights, std::size_t const items,
-                                LevelGraphSetup const& setup)
+void WorkGraph<dim>::cut_box(std::size_t const b, Box_t const& box,
+                             std::span<double const> const weights, std::size_t const items,
+                             WorkGraphSetup const& setup)
 {
     auto const shape = box.shape();
     std::array<std::size_t, dim> stride{};
@@ -379,7 +380,7 @@ void LevelGraph<dim>::cut_patch(std::size_t const patch, Box_t const& box,
     std::size_t const from = pieces.size();
     while (true)
     {
-        Piece piece{patch, box, 0, 0};
+        Piece piece{b, box, 0, 0};
         for (std::size_t a = 0; a < dim; ++a)
         {
             auto const& s        = segments_[a][index[a]];
@@ -414,11 +415,11 @@ void LevelGraph<dim>::cut_patch(std::size_t const patch, Box_t const& box,
     }
 }
 
-// within a patch, every two pieces whose windows meet (sharing a node, or a line for line
+// within a box, every two pieces whose windows meet (sharing a node, or a line for line
 //  separation) are ordered: fewer remainder axes first, then the earlier piece. Items never meet
 //  when cut right, so they wait for nothing; any geometry stays safe, a wrong one only serialises
 template<std::size_t dim>
-void LevelGraph<dim>::order(std::size_t const from, LevelGraphSetup const& setup)
+void WorkGraph<dim>::order(std::size_t const from, WorkGraphSetup const& setup)
 {
     later_.resize(pieces.size());
     for (std::size_t i = from; i < pieces.size(); ++i)
@@ -445,7 +446,7 @@ void LevelGraph<dim>::order(std::size_t const from, LevelGraphSetup const& setup
 }
 
 template<std::size_t dim>
-void LevelGraph<dim>::run(auto&& fn)
+void WorkGraph<dim>::run(auto&& fn)
 {
     using Fn_t                   = std::remove_reference_t<decltype(fn)>;
     std::uint32_t constexpr none = std::numeric_limits<std::uint32_t>::max();
@@ -455,7 +456,7 @@ void LevelGraph<dim>::run(auto&& fn)
 
     struct Run
     {
-        LevelGraph& graph;
+        WorkGraph& graph;
         Fn_t& fn;
         std::mutex mutex{};
         std::atomic<std::size_t> remaining{0};
@@ -484,7 +485,7 @@ void LevelGraph<dim>::run(auto&& fn)
                     auto const& piece = graph.pieces[task];
                     try
                     {
-                        fn(piece.patch, piece.cells);
+                        fn(piece.box, piece.cells);
                     }
                     catch (...)
                     {
@@ -520,4 +521,4 @@ void LevelGraph<dim>::run(auto&& fn)
 
 } // namespace damn::core
 
-#endif /* DAMN_CORE_EXEC_LEVEL_GRAPH_HPP */
+#endif /* DAMN_CORE_EXEC_WORK_GRAPH_HPP */
