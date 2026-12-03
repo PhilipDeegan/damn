@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
+#include <memory>
 #include <vector>
 
 // MemAvailable: what can be allocated without swapping; a case that does not fit is skipped, as
@@ -53,6 +55,19 @@ __attribute__((noinline)) void curl_x(double* __restrict J, double const* __rest
         }
 }
 
+// a 64 B aligned block of values, freed with it: empty when the allocation failed
+struct Free
+{
+    void operator()(double* const p) const { std::free(p); }
+};
+using Buffer_t = std::unique_ptr<double[], Free>;
+
+Buffer_t allocate(std::size_t const values)
+{
+    std::size_t const bytes = (values * sizeof(double) + 63) / 64 * 64;
+    return Buffer_t{static_cast<double*>(std::aligned_alloc(64, bytes))};
+}
+
 double run(std::size_t total_bytes, std::uint32_t cells, std::size_t tile_align,
            std::uint32_t row_align)
 {
@@ -76,9 +91,16 @@ double run(std::size_t total_bytes, std::uint32_t cells, std::size_t tile_align,
     };
     std::vector<std::size_t> oj, oy, oz;
     auto const nj = lay(sj, oj), ny = lay(sy, oy), nz = lay(sz, oz);
-    auto* J  = static_cast<double*>(std::aligned_alloc(64, (nj + 8) * 8 / 64 * 64 + 64));
-    auto* By = static_cast<double*>(std::aligned_alloc(64, (ny + 8) * 8 / 64 * 64 + 64));
-    auto* Bz = static_cast<double*>(std::aligned_alloc(64, (nz + 8) * 8 / 64 * 64 + 64));
+    auto const J_ = allocate(nj + 8), By_ = allocate(ny + 8), Bz_ = allocate(nz + 8);
+    if (!J_ or !By_ or !Bz_)
+    {
+        std::fprintf(stderr, "curl: %zu tiles of %u cells: allocation failed, skipped\n", n_tiles,
+                     cells);
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    auto* const J  = J_.get();
+    auto* const By = By_.get();
+    auto* const Bz = Bz_.get();
     std::fill(J, J + nj, 0.), std::fill(By, By + ny, 1e-3), std::fill(Bz, Bz + nz, 2e-3);
     std::size_t const outputs = n_tiles * std::size_t{sj.n0} * (sz.n1 - 1) * (sy.n2 - 1);
     std::size_t const reps    = std::max<std::size_t>(3, (std::size_t{1} << 30) / (outputs * 24));
@@ -95,7 +117,6 @@ double run(std::size_t total_bytes, std::uint32_t cells, std::size_t tile_align,
     }
     double volatile sink = J[nj / 2];
     (void)sink;
-    std::free(J), std::free(By), std::free(Bz);
     return outputs / best / 1e9; // G Jx values/s
 }
 
