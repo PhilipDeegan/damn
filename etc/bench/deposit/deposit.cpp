@@ -5,7 +5,7 @@
 //  Same colour tiles' windows (a tile, the weights' reach and a cell a particle may have moved out
 //  of it) never overlap when a tile is at least lo + hi + 2 cells long a direction; along z
 //  (contiguous) they share no cache line when it is at least c + lo + hi + 1 (c values a line), so
-//  the shapes sweep z apart from x / y (asymmetric tiles). Particles a second (G/s)
+//  the shapes sweep z apart from x / y (asymmetric tiles). Particles a second (M/s)
 //  build: g++ -std=c++20 -O3 -march=native deposit.cpp -o deposit
 //  run:   ./deposit [threads, default 8] [cells a side, default 64] [particles a cell, default 16]
 #include <algorithm>
@@ -233,7 +233,7 @@ double run_case(std::string const& name, Team& team, int const n, Tiles const& t
     }
     if (out)
         *out = rho;
-    return ps.x.size() / best / 1e9;
+    return ps.x.size() / best / 1e6;
 }
 
 template<int o>
@@ -245,10 +245,10 @@ void sweep(Order const order, int const threads, int const n, int const ppc)
         "\norder %d: same colour windows apart from %d cells a side, no line shared along z "
         "from %zu (%zu B lines)\n",
         order.o, order.lo + order.hi + 2, c + order.lo + order.hi + 1, line_bytes);
-    std::printf("%-22s %10s\n", "case", "G/s");
+    std::printf("%-22s %10s\n", "case", "M/s");
     std::vector<double> reference;
     auto const print
-        = [](std::string const& s, double const v) { std::printf("%-22s %10.3f\n", s.c_str(), v); };
+        = [](std::string const& s, double const v) { std::printf("%-22s %10.1f\n", s.c_str(), v); };
     print("serial", run_case<o>("serial", serial, n, Tiles{n, 8, 8, 8}, ppc, false, false, nullptr,
                                 &reference));
     print("atomic, tiles 8^3",
@@ -278,5 +278,5 @@ int main(int argc, char** argv)
                 double(n) * n * n * ppc / 1e6);
     sweep<1>(order_1, threads, n, ppc);
     sweep<3>(order_3, threads, n, ppc);
-    std::printf("(G particles/s, best of 5; checked against the serial deposit)\n");
+    std::printf("(M particles/s, best of 5; checked against the serial deposit)\n");
 }

@@ -4,7 +4,7 @@
 //  the weights' reach and a cell a particle may have moved out of it) in dynamic shared memory,
 //  then the window into the field (global atomics: neighbouring windows overlap); each with or
 //  without a warp reduction first (mkn::gpu::warp::add_by_key: one atomic a node a warp). Checked
-//  against a serial deposit on the host. Particles a second (G/s)
+//  against a serial deposit on the host. Particles a second (M/s)
 //  build (CUDA): clang++ -std=c++20 -O3 -x cuda --cuda-gpu-arch=sm_<arch> -DMKN_GPU_CUDA=1
 //                -I<mkn.gpu>/inc -I<mkn.kul>/inc deposit_gpu.cpp -o deposit_gpu -lcudart
 //  build (ROCm): <rocm>/llvm/bin/clang++ -std=c++20 -O3 -x hip --offload-arch=gfx<arch>
@@ -205,7 +205,7 @@ double global_atomics(Device const& d, std::size_t const n, Grid const grid, Dev
             });
         },
         rho);
-    return n / (ms * 1e-3) / 1e9;
+    return n / (ms * 1e-3) / 1e6;
 }
 
 template<int o, bool reduce>
@@ -276,14 +276,14 @@ double shared_windows(Device const& d, std::size_t const n, Tiles const& tiles, 
             });
         },
         rho);
-    return n / (ms * 1e-3) / 1e9;
+    return n / (ms * 1e-3) / 1e6;
 }
 
 template<int o>
 void sweep(int const n, int const ppc)
 {
     Grid const grid{n, 4};
-    std::printf("\norder %d\n%-32s %8s %10s\n", o, "case", "G/s", "window KiB");
+    std::printf("\norder %d\n%-32s %8s %10s\n", o, "case", "M/s", "window KiB");
     int const shapes[][3]
         = {{4, 4, 4}, {4, 4, 16}, {16, 4, 4}, {8, 8, 8}, {8, 8, 16}, {16, 16, 16}};
     DeviceMem<double> rho(grid.size());
@@ -298,7 +298,7 @@ void sweep(int const n, int const ppc)
             auto const g    = reduce ? global_atomics<o, true>(d, h.x.size(), grid, rho)
                                      : global_atomics<o, false>(d, h.x.size(), grid, rho);
             check(rho, reference, name);
-            std::printf("%-32s %8.3f\n", name, g);
+            std::printf("%-32s %8.1f\n", name, g);
         }
     }
     for (auto const& s : shapes)
@@ -323,7 +323,7 @@ void sweep(int const n, int const ppc)
                     continue;
                 }
                 check(rho, reference, name);
-                std::printf("%-32s %8.3f %10.1f\n", name.c_str(), g, kib);
+                std::printf("%-32s %8.1f %10.1f\n", name.c_str(), g, kib);
             }
     }
 }
@@ -338,6 +338,6 @@ int main(int argc, char** argv)
                 getMaxSharedMemoryPerBlockOptin(getDevice()) / 1024);
     sweep<1>(n, ppc);
     sweep<3>(n, ppc);
-    std::printf("(G particles/s, best of 5 after a warm up; checked against a serial deposit, "
+    std::printf("(M particles/s, best of 5 after a warm up; checked against a serial deposit, "
                 "- : the window does not fit)\n");
 }
