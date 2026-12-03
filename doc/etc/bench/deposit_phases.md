@@ -132,6 +132,14 @@ cases differ in scheduling only.
 
 Every graph and phases run is exact; a graph with remainders one cell short is caught every time.
 
+Built with phlop (damn's dependency, `tpp/phlop`, build line in the source's header) and run with
+`SCHEDULE_SCOPES=<dir>`, each case writes a phlop scope file: per worker thread its items,
+remainders (`remainder_last_finisher`, `remainder_taken`), time `idle` (graph) or at a `barrier`
+(phases), and the calling thread's `run`. Scopes nest within a thread only, so each worker is its
+own root. `python3 -m phlop.timing.scope_timer times <file>` prints them. At 8 threads on one patch
+the graph's workers are about 1 % idle; the phases' wait 3-34 % at the barriers. On the level with
+two large patches, a thread a patch leaves six of eight threads 86 % idle.
+
 One patch of 1024 cells (9800X3D), speed up over serial, without and with the drift:
 
 | Stencil | Threads | flat: phases | flat: graph | drift: phases | drift: graph | drift: graph, line safe |

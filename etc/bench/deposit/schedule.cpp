@@ -17,11 +17,15 @@
 //  - the same, patches larger than a thread's share split as the graph above
 //  - a patch at a time, each split in phases over every thread
 //  build: g++ -std=c++20 -O3 -march=native schedule.cpp -o schedule
+//    with phlop scopes, from damn's root (tpp/phlop cloned by mkn), the same line with
+//    -Itpp/phlop/inc and tpp/phlop/src/phlop/timing/scope_timer.cpp added
+//    SCHEDULE_SCOPES=dir ./schedule; python3 -m phlop.timing.scope_timer times dir/<case>.txt
 //  run:   ./schedule [steps, default 100] [particles a cell, default 100] [threads, default 8]
 //                    [a cell's particles against its neighbour's, default .05: +-5 %]
 #include <algorithm>
 #include <atomic>
 #include <barrier>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -35,6 +39,55 @@
 #include <thread>
 #include <utility>
 #include <vector>
+
+// phlop scopes (damn's dependency, cloned to tpp/phlop): build with the timer to record, per case,
+//  each thread's items, remainders, and time idle or at barriers
+#if __has_include("phlop/timing/para_scope_timer.hpp")
+#include "phlop/timing/para_scope_timer.hpp"
+#define SCHEDULE_SCOPE(key) PHLOP_SCOPE_TIMER(key)
+inline constexpr bool have_phlop = true;
+#else
+#define SCHEDULE_SCOPE(key)
+inline constexpr bool have_phlop = false;
+#endif
+
+// SCHEDULE_SCOPES=<directory>: a scope timer file a case there, see Printer
+inline char const* const scopes_dir = std::getenv("SCHEDULE_SCOPES");
+inline bool const scoped            = have_phlop and scopes_dir;
+
+// drop what the timer holds and start again: a case's file holds its own runs only
+void scopes_restart()
+{
+#if __has_include("phlop/timing/para_scope_timer.hpp")
+    if (!scoped)
+        return;
+    auto& timer = phlop::para::scope_timer();
+    if (timer.active)
+        timer.shutdown(false);
+    timer.init();
+#endif
+}
+
+// write the case's scopes to dir/name (no spaces) .txt
+void scopes_write([[maybe_unused]] std::string name)
+{
+#if __has_include("phlop/timing/para_scope_timer.hpp")
+    if (!scoped)
+        return;
+    std::string file; // runs of anything else one _, "+-" pm
+    for (std::size_t i = 0; i < name.size(); ++i)
+        if (name.compare(i, 2, "+-") == 0)
+            file += "pm", ++i;
+        else if (std::isalnum(static_cast<unsigned char>(name[i])))
+            file += name[i];
+        else if (!file.empty() and file.back() != '_')
+            file += '_';
+    while (!file.empty() and file.back() == '_')
+        file.pop_back();
+    name = file;
+    phlop::para::scope_timer().file_name(std::string{scopes_dir} + "/" + name + ".txt").shutdown();
+#endif
+}
 
 struct Stencil
 {
@@ -120,8 +173,13 @@ double run_threads(int const threads, std::function<void()> const& work)
             work();
             ends[t] = Clock_t::now();
         });
-    for (auto& t : ts)
-        t.join();
+    {
+        // the calling thread's root, each worker's "thread" its own: phlop's para timer keeps a
+        //  stack a thread, so scopes nest within a thread only
+        SCHEDULE_SCOPE("run");
+        for (auto& t : ts)
+            t.join();
+    }
     return std::chrono::duration<double>(*std::max_element(ends.begin(), ends.end()) - start_time)
         .count();
 }
@@ -186,26 +244,37 @@ struct Graph
             rows[r.patch].cells(r.first, r.count, w);
             left.fetch_sub(1, std::memory_order_acq_rel);
         };
+        auto const take = [&] {
+            std::lock_guard<std::mutex> lock{m};
+            if (ready.empty())
+                return -1;
+            int const task = ready.back();
+            ready.pop_back();
+            return task;
+        };
         return run_threads(threads, [&] {
-            while (left.load(std::memory_order_acquire) > 0)
+            SCHEDULE_SCOPE("thread");
+            while (true)
             {
-                int task = -1;
-                {
-                    std::lock_guard<std::mutex> lock{m};
-                    if (!ready.empty())
-                        task = ready.back(), ready.pop_back();
-                }
+                int task = take();
                 if (task < 0)
                 {
-                    std::this_thread::yield();
-                    continue;
+                    SCHEDULE_SCOPE("idle");
+                    while (left.load(std::memory_order_acquire) > 0 and (task = take()) < 0)
+                        std::this_thread::yield();
                 }
+                if (task < 0)
+                    return;
                 if (task >= gap_id)
                 {
+                    SCHEDULE_SCOPE("remainder_taken");
                     run(gaps[task - gap_id]);
                     continue;
                 }
-                run(items[task]);
+                {
+                    SCHEDULE_SCOPE("item");
+                    run(items[task]);
+                }
                 int here = -1;
                 for (int const g : {left_gap[task], right_gap[task]})
                     if (g >= 0 and waiting[g].fetch_sub(1, std::memory_order_acq_rel) == 1)
@@ -219,7 +288,10 @@ struct Graph
                         }
                     }
                 if (here >= 0)
+                {
+                    SCHEDULE_SCOPE("remainder_last_finisher");
                     run(gaps[here]);
+                }
             }
         });
     }
@@ -256,10 +328,15 @@ double phases(Row& row, int const threads, int const items_n, Work const w)
     std::barrier between{threads};
     std::atomic<int> next[2]{0, 0};
     return run_threads(threads, [&] {
+        SCHEDULE_SCOPE("thread");
         for (int c = 0; c < 2; ++c)
         {
             for (int i; (i = next[c].fetch_add(1)) < int(colour[c].size());)
+            {
+                SCHEDULE_SCOPE("item");
                 row.cells(colour[c][i].first, colour[c][i].count, w);
+            }
+            SCHEDULE_SCOPE("barrier");
             between.arrive_and_wait();
         }
     });
@@ -274,6 +351,7 @@ std::pair<double, bool> best(std::vector<Load_t> const& loads, Stencil const& s,
 {
     double t   = 1e30;
     bool exact = true;
+    scopes_restart();
     for (int r = 0; r < repeats; ++r)
     {
         std::vector<Row> rows;
@@ -295,11 +373,14 @@ double serial_time(std::vector<Row>& rows, Work const w)
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
 }
 
+// a case's line, and its scopes' file: the context's prefix and the case's name
 struct Printer
 {
     double serial;
+    std::string prefix;
     void operator()(std::string const& name, std::pair<double, bool> const& r) const
     {
+        scopes_write(prefix + ", " + name);
         std::printf("  %-40s %9.3f ms %6.2fx %s\n", name.c_str(), r.first * 1e3, serial / r.first,
                     r.second ? "" : "RACE");
     }
@@ -316,7 +397,7 @@ void one_patch(Stencil const& s, Work const w, int const max_threads,
             = best(sizes, s, w, [&](auto& rows) { return serial_time(rows, w); }).first;
         std::printf("\n%s, one patch of %d cells: serial %.3f ms\n", name_of(s).c_str(), n,
                     serial * 1e3);
-        Printer const print{serial};
+        Printer const print{serial, name_of(s) + ", one patch of " + std::to_string(n)};
         auto const graph = [&](int const threads, int const items, int const gap,
                                int const min_item) {
             Graph g;
@@ -355,7 +436,7 @@ void level(Stencil const& s, Work const w, int const threads, std::string const&
     std::printf("\n%s, %s: %zu patches, %d cells, largest %d, %d threads: serial %.3f ms\n",
                 name_of(s).c_str(), name.c_str(), sizes.size(), total, largest, threads,
                 serial * 1e3);
-    Printer const print{serial};
+    Printer const print{serial, name_of(s) + ", " + name};
     long const share = (all + threads - 1) / threads; // a thread's particles
     auto const graph = [&](bool const split_large, int const gap) {
         Graph g;
