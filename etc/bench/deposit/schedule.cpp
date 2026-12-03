@@ -743,6 +743,12 @@ int main(int argc, char** argv)
     int const threads        = argc > 3 ? std::atoi(argv[3]) : 8;
     double const spread      = argc > 4 ? std::atof(argv[4]) : .05;
     bool const only_handover = argc > 5 and std::string{argv[5]} == "handover";
+    if (w.steps < 1 or ppc < 1 or threads < 1 or spread < 0 or spread >= 1)
+    {
+        std::fprintf(stderr, "steps, particles a cell and threads must be positive, the spread in "
+                             "[0, 1)\n");
+        return 1;
+    }
     std::printf("%d steps, about %d particles a cell, a cell's its neighbour's +-%g %%; RACE: the "
                 "nodes not exact\n",
                 w.steps, ppc, spread * 100);

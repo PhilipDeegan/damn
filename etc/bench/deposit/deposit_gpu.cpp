@@ -332,6 +332,11 @@ int main(int argc, char** argv)
 {
     int const n   = argc > 1 ? std::atoi(argv[1]) : 128;
     int const ppc = argc > 2 ? std::atoi(argv[2]) : 16;
+    if (n < 1 or ppc < 1)
+    {
+        std::fprintf(stderr, "cells a side and particles a cell must be positive\n");
+        return 1;
+    }
     std::printf("device: %s, %d^3 cells, %d particles a cell (%.1f M), shared memory a block up to "
                 "%zu KiB\n",
                 getDeviceProperties().name.c_str(), n, ppc, double(n) * n * n * ppc / 1e6,

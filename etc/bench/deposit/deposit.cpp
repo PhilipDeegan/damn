@@ -274,6 +274,11 @@ int main(int argc, char** argv)
     int const threads = argc > 1 ? std::atoi(argv[1]) : 8;
     int const n       = argc > 2 ? std::atoi(argv[2]) : 64;
     int const ppc     = argc > 3 ? std::atoi(argv[3]) : 16;
+    if (threads < 1 or n < 1 or ppc < 1)
+    {
+        std::fprintf(stderr, "threads, cells a side and particles a cell must be positive\n");
+        return 1;
+    }
     std::printf("threads %d, %d^3 cells, %d particles a cell (%.1f M)\n", threads, n, ppc,
                 double(n) * n * n * ppc / 1e6);
     sweep<1>(order_1, threads, n, ppc);
