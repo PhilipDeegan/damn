@@ -2,7 +2,9 @@
 //  fastest) on a GPU (mkn.gpu: CUDA or ROCm), the particles grouped by tile: a thread a particle
 //  adding into the field (global atomics), or a block per tile adding into its window (the tile,
 //  the weights' reach and a cell a particle may have moved out of it) in dynamic shared memory,
-//  then the window into the field (global atomics: neighbouring windows overlap). Checked against a
+//  then the window into the field (global atomics: neighbouring windows overlap); each with or
+//  without a warp reduction first (mkn::gpu::warp::add_by_key: one atomic a node a warp). Checked
+//  against a
 //  serial deposit on the host. Particles a second (G/s)
 //  build (CUDA): clang++ -std=c++20 -O3 -x cuda --cuda-gpu-arch=sm_<arch> -DMKN_GPU_CUDA=1
 //                -I<mkn.gpu>/inc -I<mkn.kul>/inc deposit_gpu.cpp -o deposit_gpu -lcudart
@@ -11,6 +13,7 @@
 //                -I<rocm>/include -L<rocm>/lib -lamdhip64
 //  run:          ./deposit_gpu [cells a side, default 128] [particles a cell, default 16]
 #include "mkn/gpu.hpp"
+#include "mkn/gpu/warp.hpp"
 
 #include <algorithm>
 #include <array>
@@ -175,7 +178,8 @@ double check(DeviceMem<double>& rho, std::vector<double> const& reference, std::
     return worst;
 }
 
-template<int o>
+// reduce: lanes adding to the same node sum first, one atomic a node a warp (mkn::gpu::warp)
+template<int o, bool reduce>
 double global_atomics(Device const& d, std::size_t const n, Grid const grid, DeviceMem<double>& rho)
 {
     auto const *const x = d.x.p, *const y = d.y.p, *const z = d.z.p, *const w = d.w.p;
@@ -186,21 +190,26 @@ double global_atomics(Device const& d, std::size_t const n, Grid const grid, Dev
                 std::size_t const p = std::size_t{blockIdx.x} * blockDim.x + threadIdx.x;
                 if (p >= n)
                     return;
+                auto const mask = warp::active();
                 int fi, fj, fk;
                 double wi[o + 1], wj[o + 1], wk[o + 1];
                 weights<o>(x[p], fi, wi), weights<o>(y[p], fj, wj), weights<o>(z[p], fk, wk);
                 for (int a = 0; a <= o; ++a)
                     for (int b = 0; b <= o; ++b)
                         for (int c = 0; c <= o; ++c)
-                            atomicAdd(r + grid.at(fi + a, fj + b, fk + c),
-                                      w[p] * wi[a] * wj[b] * wk[c]);
+                        {
+                            auto const at = grid.at(fi + a, fj + b, fk + c);
+                            double v      = w[p] * wi[a] * wj[b] * wk[c];
+                            if (!reduce or warp::add_by_key(mask, at, v))
+                                atomicAdd(r + at, v);
+                        }
             });
         },
         rho);
     return n / (ms * 1e-3) / 1e9;
 }
 
-template<int o>
+template<int o, bool reduce>
 double shared_windows(Device const& d, std::size_t const n, Tiles const& tiles, Grid const grid,
                       DeviceMem<double>& rho, std::size_t const threads)
 {
@@ -229,19 +238,37 @@ double shared_windows(Device const& d, std::size_t const n, Tiles const& tiles, 
                 for (int v = threadIdx.x; v < size; v += blockDim.x)
                     win[v] = 0;
                 __syncthreads();
-                for (std::size_t p = begin[tile] + threadIdx.x; p < begin[tile + 1];
-                     p += blockDim.x)
-                {
+                std::size_t const first = begin[tile], last = begin[tile + 1];
+                // a particle's (q's) weights into the window, the value v: 0 for none
+                auto const add = [&](std::size_t const q, bool const in) {
                     int fi, fj, fk;
                     double wi[o + 1], wj[o + 1], wk[o + 1];
-                    weights<o>(x[p], fi, wi), weights<o>(y[p], fj, wj), weights<o>(z[p], fk, wk);
+                    weights<o>(x[q], fi, wi), weights<o>(y[q], fj, wj), weights<o>(z[q], fk, wk);
                     for (int a = 0; a <= o; ++a)
                         for (int b = 0; b <= o; ++b)
                             for (int c = 0; c <= o; ++c)
-                                atomicAdd(win + ((fi + a - o0) * m1 + (fj + b - o1)) * m2
-                                              + (fk + c - o2),
-                                          w[p] * wi[a] * wj[b] * wk[c]);
+                            {
+                                int const at
+                                    = ((fi + a - o0) * m1 + (fj + b - o1)) * m2 + (fk + c - o2);
+                                double v = in ? w[q] * wi[a] * wj[b] * wk[c] : 0.;
+                                if (!reduce or warp::add_by_key(warp::active(), at, v))
+                                    atomicAdd(win + at, v);
+                            }
+                };
+                if constexpr (reduce)
+                {
+                    // every lane of a warp takes the last step, those past the tile's particles
+                    //  adding nothing: the warp's lanes all reduce together
+                    std::size_t const steps = (last - first + blockDim.x - 1) / blockDim.x;
+                    for (std::size_t s = 0; s < steps; ++s)
+                    {
+                        std::size_t const p = first + s * blockDim.x + threadIdx.x;
+                        add(p < last ? p : first, p < last);
+                    }
                 }
+                else
+                    for (std::size_t p = first + threadIdx.x; p < last; p += blockDim.x)
+                        add(p, true);
                 __syncthreads();
                 for (int v = threadIdx.x; v < size; v += blockDim.x)
                     if (win[v] != 0)
@@ -257,18 +284,23 @@ template<int o>
 void sweep(int const n, int const ppc)
 {
     Grid const grid{n, 4};
-    std::printf("\norder %d\n%-24s %8s %10s\n", o, "case", "G/s", "window KiB");
-    int const shapes[][3] = {{4, 4, 4}, {4, 4, 8},  {4, 4, 16}, {16, 4, 4}, {4, 4, 32},
-                             {8, 8, 8}, {8, 8, 16}, {16, 8, 8}, {8, 8, 32}, {16, 16, 16}};
+    std::printf("\norder %d\n%-32s %8s %10s\n", o, "case", "G/s", "window KiB");
+    int const shapes[][3]
+        = {{4, 4, 4}, {4, 4, 16}, {16, 4, 4}, {8, 8, 8}, {8, 8, 16}, {16, 16, 16}};
     DeviceMem<double> rho(grid.size());
     std::vector<double> reference;
     {
         auto const h = make_particles(tiles_of(n, 8, 8, 8), ppc);
         reference    = serial<o>(h, grid);
         Device const d{h};
-        auto const g = global_atomics<o>(d, h.x.size(), grid, rho);
-        check(rho, reference, "global atomics");
-        std::printf("%-24s %8.3f\n", "global atomics", g);
+        for (bool const reduce : {false, true})
+        {
+            auto const name = reduce ? "global, warp reduced" : "global atomics";
+            auto const g    = reduce ? global_atomics<o, true>(d, h.x.size(), grid, rho)
+                                     : global_atomics<o, false>(d, h.x.size(), grid, rho);
+            check(rho, reference, name);
+            std::printf("%-32s %8.3f\n", name, g);
+        }
     }
     for (auto const& s : shapes)
     {
@@ -278,18 +310,22 @@ void sweep(int const n, int const ppc)
         auto const kib = (s[0] + lo<o> + hi<o> + 2) * (s[1] + lo<o> + hi<o> + 2)
                          * (s[2] + lo<o> + hi<o> + 2) * 8. / 1024;
         for (std::size_t const threads : {128, 256})
-        {
-            auto const name = "windows " + std::to_string(s[0]) + "x" + std::to_string(s[1]) + "x"
-                              + std::to_string(s[2]) + " /" + std::to_string(threads);
-            auto const g    = shared_windows<o>(d, h.x.size(), tiles, grid, rho, threads);
-            if (std::isnan(g))
+            for (bool const reduce : {false, true})
             {
-                std::printf("%-24s %8s %10.1f\n", name.c_str(), "-", kib);
-                continue;
+                auto const name = "windows " + std::to_string(s[0]) + "x" + std::to_string(s[1])
+                                  + "x" + std::to_string(s[2]) + " /" + std::to_string(threads)
+                                  + (reduce ? " reduced" : "");
+                auto const g
+                    = reduce ? shared_windows<o, true>(d, h.x.size(), tiles, grid, rho, threads)
+                             : shared_windows<o, false>(d, h.x.size(), tiles, grid, rho, threads);
+                if (std::isnan(g))
+                {
+                    std::printf("%-32s %8s %10.1f\n", name.c_str(), "-", kib);
+                    continue;
+                }
+                check(rho, reference, name);
+                std::printf("%-32s %8.3f %10.1f\n", name.c_str(), g, kib);
             }
-            check(rho, reference, name);
-            std::printf("%-24s %8.3f %10.1f\n", name.c_str(), g, kib);
-        }
     }
 }
 

@@ -8,7 +8,7 @@ cell (as after a push). Every case is checked against a serial deposit. Prelimin
 | Source | What |
 |---|---|
 | `deposit.cpp` | CPU threads: tiles one colour at a time (2 colours a direction, a barrier between colours), against serial and atomic adds over every tile at once; tile shapes swept, z apart from x / y |
-| `deposit_gpu.cpp` | GPU (mkn.gpu: CUDA or ROCm): a thread a particle adding into the field (global atomics), or a block per tile adding into its window in dynamic shared memory, then the window into the field |
+| `deposit_gpu.cpp` | GPU (mkn.gpu: CUDA or ROCm): a thread a particle adding into the field (global atomics), or a block per tile adding into its window in dynamic shared memory, then the window into the field; each with or without a warp reduction first (`mkn::gpu::warp::add_by_key`: lanes adding to the same node sum, one atomic a node a warp) |
 
 ## So far
 
@@ -28,6 +28,11 @@ cell (as after a push). Every case is checked against a serial deposit. Prelimin
   swap loop, `ATOMS.CAST.SPIN.64`): global atomics run 2x the shared windows. The gfx1036 has
   neither (`global_atomic_cmpswap_x2`, `ds_cmpst_rtn_b64`), its global loops through system memory:
   windows run 5x global atomics.
+- A warp reduction before the atomics (lanes adding to one node sum first) halves their contention
+  but costs a match of the lanes' nodes a node (`__match_any_sync`; a loop of lane reads on
+  ROCm). It helps where the atomics are slow and the match is cheap: the RTX 5080's shared windows
+  (+50 %, still under its native global atomics, which it slows by 25 %), the gfx1036's global
+  atomics (2.3x, still under its windows, which it slows by 45 %).
 - With the fields untiled, a window is a unit of work only, its size a trade off: smaller tiles are
   more blocks, but a larger share of each window is halo (order 1: a `4x4x16` tile's window is 3.6
   times its nodes, `8^3`'s 2.6, `16^3`'s 1.7), shared memory and flush atomics a particle. Measured
@@ -70,13 +75,11 @@ cell (as after a push). Every case is checked against a serial deposit. Prelimin
 
 ## `deposit_gpu.cpp`: GPU, G particles/s
 
-16 particles a cell; windows a block per tile, the better of 128 and 256 threads.
+16 particles a cell; windows a block per tile of 256 threads; reduced: the warp reduction first.
 
-| Device | Cells | Order | global atomics | windows `4x4x16` | windows `8x8x8` | windows `16x16x16` |
-|---|---|---|---|---|---|---|
-| RTX 5080 | 128^3 | 1 | 7.983 | 3.616 | 3.612 | 3.002 |
-| | 128^3 | 3 | 0.959 | 0.411 | 0.391 | 0.351 |
-| | 64^3 | 1 | 7.048 | 3.357 | 3.091 | 2.641 |
-| | 64^3 | 3 | 0.809 | 0.388 | 0.365 | 0.314 |
-| gfx1036 | 64^3 | 1 | 0.019 | 0.107 | 0.101 | 0.067 |
-| | 64^3 | 3 | 0.003 | 0.014 | 0.013 | does not fit |
+| Device | Cells | Order | global | global reduced | windows `4x4x16` | reduced | windows `8x8x8` | reduced | windows `16x16x16` | reduced |
+|---|---|---|---|---|---|---|---|---|---|---|
+| RTX 5080 | 128^3 | 1 | 7.966 | 6.038 | 3.398 | 5.016 | 3.506 | 5.257 | 2.998 | 3.776 |
+| | 128^3 | 3 | 0.944 | 0.648 | 0.399 | 0.585 | 0.392 | 0.577 | 0.333 | 0.440 |
+| gfx1036 | 64^3 | 1 | 0.019 | 0.043 | 0.105 | 0.056 | 0.101 | 0.058 | 0.069 | 0.034 |
+| | 64^3 | 3 | 0.003 | 0.008 | 0.014 | 0.008 | 0.013 | 0.009 | does not fit | |
