@@ -4,8 +4,7 @@
 //  the weights' reach and a cell a particle may have moved out of it) in dynamic shared memory,
 //  then the window into the field (global atomics: neighbouring windows overlap); each with or
 //  without a warp reduction first (mkn::gpu::warp::add_by_key: one atomic a node a warp). Checked
-//  against a
-//  serial deposit on the host. Particles a second (G/s)
+//  against a serial deposit on the host. Particles a second (G/s)
 //  build (CUDA): clang++ -std=c++20 -O3 -x cuda --cuda-gpu-arch=sm_<arch> -DMKN_GPU_CUDA=1
 //                -I<mkn.gpu>/inc -I<mkn.kul>/inc deposit_gpu.cpp -o deposit_gpu -lcudart
 //  build (ROCm): <rocm>/llvm/bin/clang++ -std=c++20 -O3 -x hip --offload-arch=gfx<arch>
