@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """
-Runs schedule's cases, each alone in its own process (its own warm up, then one timed run), every
-case runs times, rounds of all the cases in turn. Prints per case the mean, the spread (standard
-deviation, % of the mean), and for times the speed up over its context's serial case' mean.
+Runs schedule's cases, each alone in its own process (its own warm up, checked exact, then one
+timed run), every case runs times, rounds of all the cases in turn. Prints per case the mean, the
+spread (standard deviation, % of the mean), and for times the speed up over its context's serial
+case's mean.
 doc/etc/bench/deposit_phases.md
 
   ./schedule.py [--runs N, default 10] [--match text] [--binary path, default ./schedule]

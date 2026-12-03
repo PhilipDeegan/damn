@@ -599,8 +599,8 @@ struct Case
     std::string full() const { return context + ": " + name; }
 };
 
-// fresh patches of these loads, run once untimed (the warm up), then once timed: its time and
-//  whether every node ended exact
+// fresh patches of these loads, run once untimed (the warm up, which must end exact), then once
+//  timed: its time and whether every node ended exact
 template<typename Run>
 std::pair<double, bool> measure(std::vector<Load_t> const& loads, Stencil const& s, Work const w,
                                 Run&& run)
@@ -612,9 +612,15 @@ std::pair<double, bool> measure(std::vector<Load_t> const& loads, Stencil const&
             rows.push_back(Row{int(load.size()), s, &load});
         return rows;
     };
-    {
+    { // the warm up is the case's test: off the timed path, it must end exact or nothing is timed
         auto rows = fresh();
         run(rows);
+        for (auto const& row : rows)
+            if (!row.exact(w))
+            {
+                std::fprintf(stderr, "the warm up did not end exact: nothing timed\n");
+                std::exit(1);
+            }
     }
     scopes_restart();
     auto rows      = fresh();
