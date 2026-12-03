@@ -18,16 +18,19 @@
 //  - pools x threads a pool (as damn's ThreadPool): a pool a patch at a time, most particles first,
 //    the patch split over the pool's threads as the graph above
 //  - a patch at a time, each split in phases over every thread
+//  Threads are pinned, thread t to physical core t (no SMT siblings: heavy compute).
 //  Handover: per patch work on one group of threads then the level's shared graph on the same
 //  group or a second, idle threads spinning or descheduled (atomic wait, condition variable)
 //  build: g++ -std=c++20 -O3 -march=native schedule.cpp -o schedule
 //    with phlop scopes, from damn's root (tpp/phlop cloned by mkn), the same line with
 //    -Itpp/phlop/inc and tpp/phlop/src/phlop/timing/scope_timer.cpp added
-//    SCHEDULE_SCOPES=dir ./schedule --case ...; python3 -m phlop.timing.scope_timer times dir/<case>.txt
+//    SCHEDULE_SCOPES=dir ./schedule --case ...; python3 -m phlop.timing.scope_timer times
+//    dir/<case>.txt
 //  run:   ./schedule.py [--runs, default 10] [--match text] [schedule's arguments]: each case
 //         alone in its own process (a warm up, then one timed run), runs times, the mean, spread
 //         and speed up over its context's serial case
-//         ./schedule [steps, default 100] [particles a cell, default 100] [threads, default 8]
+//         ./schedule [steps, default 100] [particles a cell, default 100] [threads, default the
+//         physical cores]
 //                    [a cell's particles against its neighbour's, default .05: +-5 %]
 //                    [--list: the cases] [--case "context: case": that one only, else all]
 //         prints a line a case: context, case, value, unit, exact or RACE (tab separated)
@@ -41,16 +44,23 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <numeric>
 #include <optional>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
+
+#if defined(__linux__)
+#include <pthread.h>
+#include <sched.h>
+#endif
 
 // phlop scopes (damn's dependency, cloned to tpp/phlop): build with the timer to record, per case,
 //  each thread's items, remainders, and time idle or at barriers
@@ -169,6 +179,43 @@ struct Row // n cells, node j of cell i at i + j (j < width), cell i's particles
     }
 };
 
+// a logical CPU a physical core (the first of its SMT siblings), in core order: heavy compute
+//  uses physical cores only
+std::vector<int> const& physical_cpus()
+{
+    static std::vector<int> const cpus = [] {
+        std::vector<int> v;
+        std::set<std::string> cores;
+        for (int c = 0;; ++c)
+        {
+            std::ifstream f{"/sys/devices/system/cpu/cpu" + std::to_string(c)
+                            + "/topology/thread_siblings_list"};
+            if (!f)
+                break;
+            std::string siblings;
+            std::getline(f, siblings);
+            if (cores.insert(siblings).second)
+                v.push_back(c);
+        }
+        if (v.empty()) // no topology: every CPU
+            for (unsigned c = 0; c < std::max(1u, std::thread::hardware_concurrency()); ++c)
+                v.push_back(int(c));
+        return v;
+    }();
+    return cpus;
+}
+
+// the calling thread onto physical core t (modulo the cores)
+void pin([[maybe_unused]] int const t)
+{
+#if defined(__linux__)
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    CPU_SET(physical_cpus()[t % physical_cpus().size()], &set);
+    pthread_setaffinity_np(pthread_self(), sizeof set, &set);
+#endif
+}
+
 // threads started together: from the barrier releasing them (timed by whichever thread completes
 //  it) to the last one's end (timed by the threads), not by this thread, which may wake late
 double run_threads(int const threads, std::function<void(int)> const& work)
@@ -181,6 +228,7 @@ double run_threads(int const threads, std::function<void(int)> const& work)
     ts.reserve(threads);
     for (int t = 0; t < threads; ++t)
         ts.emplace_back([&, t] {
+            pin(t);
             start.arrive_and_wait();
             work(t);
             ends[t] = Clock_t::now();
@@ -624,6 +672,7 @@ struct Group
     {
         for (int t = 0; t < n; ++t)
             ts.emplace_back([this, t] {
+                pin(t); // a second group's thread t on the same core as the first's
                 std::uint32_t seen = 0;
                 while (true)
                 {
@@ -789,7 +838,7 @@ int main(int argc, char** argv)
     };
     Work const w{arg(0, 100)};
     int const ppc       = arg(1, 100);
-    int const threads   = arg(2, 8);
+    int const threads   = arg(2, int(physical_cpus().size()));
     double const spread = arg(3, .05);
     if (w.steps < 1 or ppc < 1 or threads < 1 or spread < 0 or spread >= 1)
     {
@@ -797,6 +846,9 @@ int main(int argc, char** argv)
                              "[0, 1)\n");
         return 1;
     }
+    if (threads > int(physical_cpus().size()))
+        std::fprintf(stderr, "%d threads on %zu physical cores: some share a core\n", threads,
+                     physical_cpus().size());
     std::mt19937 rng{3};
     auto const about = [&](int const n, double const spread) {
         return std::max(
