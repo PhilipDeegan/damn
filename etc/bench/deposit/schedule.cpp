@@ -18,7 +18,8 @@
 //  - pools x threads a pool (as damn's ThreadPool): a pool a patch at a time, most particles first,
 //    the patch split over the pool's threads as the graph above
 //  - a patch at a time, each split in phases over every thread
-//  Threads are pinned, thread t to physical core t (no SMT siblings: heavy compute).
+//  Threads are pinned, worker t to physical core t (no SMT siblings: heavy compute); the calling
+//  thread is worker 0, n - 1 threads spawned.
 //  Handover: per patch work on one group of threads then the level's shared graph on the same
 //  group or a second, idle threads spinning or descheduled (atomic wait, condition variable)
 //  build: g++ -std=c++20 -O3 -march=native schedule.cpp -o schedule
@@ -225,8 +226,8 @@ double run_threads(int const threads, std::function<void(int)> const& work)
     std::barrier start{threads, [&]() noexcept { start_time = Clock_t::now(); }};
     std::vector<Clock_t::time_point> ends(threads);
     std::vector<std::thread> ts;
-    ts.reserve(threads);
-    for (int t = 0; t < threads; ++t)
+    ts.reserve(threads - 1);
+    for (int t = 1; t < threads; ++t) // the calling thread is worker 0
         ts.emplace_back([&, t] {
             pin(t);
             start.arrive_and_wait();
@@ -234,9 +235,13 @@ double run_threads(int const threads, std::function<void(int)> const& work)
             ends[t] = Clock_t::now();
         });
     {
-        // the calling thread's root, each worker's "thread" its own: phlop's para timer keeps a
-        //  stack a thread, so scopes nest within a thread only
+        // the calling thread's root: phlop's para timer keeps a stack a thread, so the other
+        //  workers' scopes are their own roots
         SCHEDULE_SCOPE("run");
+        pin(0);
+        start.arrive_and_wait();
+        work(0);
+        ends[0] = Clock_t::now();
         for (auto& t : ts)
             t.join();
     }
@@ -485,10 +490,11 @@ double pools(std::vector<Row>& rows, std::vector<Load_t> const& loads, Stencil c
 
 double phases(Row& row, int const threads, int const items_n, Work const w)
 {
-    int const len = row.n / items_n;
+    // equal items, the first one the remainder too, the others after it
+    int const len = row.n / items_n, rem = row.n % items_n;
     std::vector<std::vector<Range>> colour(2);
     for (int i = 0; i < items_n; ++i)
-        colour[i % 2].push_back({0, i * len, i + 1 == items_n ? row.n - i * len : len});
+        colour[i % 2].push_back({0, i == 0 ? 0 : i * len + rem, i == 0 ? len + rem : len});
     std::barrier between{threads};
     std::atomic<int> next[2]{0, 0};
     return run_threads(threads, [&] {
@@ -653,7 +659,8 @@ char const* name_of(Wake const w)
     return w == Wake::spin ? "spin" : w == Wake::atomic_wait ? "atomic wait" : "condition variable";
 }
 
-// persistent threads running one job at a time for the calling thread, waiting (wake) between
+// a group of n workers, the calling thread worker 0 and n - 1 persistent threads, running one job
+//  at a time, the threads waiting (wake) between jobs
 struct Group
 {
     Wake const wake;
@@ -670,7 +677,8 @@ struct Group
         : wake{w}
         , n{n_}
     {
-        for (int t = 0; t < n; ++t)
+        pin(0);                     // the calling thread is worker 0
+        for (int t = 1; t < n; ++t) // n - 1 threads of its own
             ts.emplace_back([this, t] {
                 pin(t); // a second group's thread t on the same core as the first's
                 std::uint32_t seen = 0;
@@ -681,7 +689,7 @@ struct Group
                     if (stop)
                         return;
                     job(t);
-                    if (finished.fetch_add(1, std::memory_order_acq_rel) == n - 1)
+                    if (finished.fetch_add(1, std::memory_order_acq_rel) == n - 2)
                         finished.store(0), bump(done_gen, cv_done);
                 }
             });
@@ -725,13 +733,16 @@ struct Group
             a.notify_all();
     }
 
-    // job(t) on every thread, returns once all have
+    // job(t) on every worker, the calling thread job(0), returns once all have
     void operator()(std::function<void(int)> j)
     {
         job          = std::move(j);
         auto const d = done_gen.load(std::memory_order_acquire);
-        bump(gen, cv);
-        wait_change(done_gen, d, cv_done);
+        if (n > 1)
+            bump(gen, cv);
+        job(0);
+        if (n > 1)
+            wait_change(done_gen, d, cv_done);
     }
 };
 
