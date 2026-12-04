@@ -15,8 +15,9 @@
 #include <utility>
 #include <vector>
 
-// this binary's heap allocations, counted: a graph rebuilt over boxes no larger, and every run,
-//  allocates nothing (per step code)
+// this binary's heap allocations counted, by replacing the global operator new / delete: a graph
+//  rebuilt over boxes no larger, and every run, allocate nothing (per step code). malloc / free
+//  only back the replacements, the code under test never calls them
 namespace
 {
 std::atomic<std::size_t> allocations{0};
