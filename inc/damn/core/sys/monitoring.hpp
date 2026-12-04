@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <initializer_list>
+#include <memory>
 #include <ostream>
 #include <string>
 #include <unordered_map>
@@ -74,6 +75,46 @@ struct MemoryMonitor
 };
 
 
+
+// Super_t (an allocator of T) that logs every allocation as "MonitoredAllocator::allocate": tests
+//  count a container's allocations (MemoryMonitoring::COUNT) whatever allocator it uses, without
+//  replacing the global operator new
+template<typename T, typename Super_t = std::allocator<T>>
+struct MonitoredAllocator : Super_t
+{
+    using value_type = T;
+
+    template<typename U>
+    struct rebind
+    {
+        using other
+            = MonitoredAllocator<U,
+                                 typename std::allocator_traits<Super_t>::template rebind_alloc<U>>;
+    };
+
+    MonitoredAllocator() = default;
+    explicit MonitoredAllocator(Super_t const& super) noexcept
+        : Super_t{super}
+    {
+    }
+    template<typename U, typename USuper_t>
+    MonitoredAllocator(MonitoredAllocator<U, USuper_t> const& that) noexcept
+        : Super_t{static_cast<USuper_t const&>(that)}
+    {
+    }
+
+    T* allocate(std::size_t const n)
+    {
+        MemoryMonitoring::LOG("MonitoredAllocator::allocate");
+        return std::allocator_traits<Super_t>::allocate(*this, n);
+    }
+
+    template<typename U, typename USuper_t>
+    bool operator==(MonitoredAllocator<U, USuper_t> const& that) const noexcept
+    {
+        return static_cast<Super_t const&>(*this) == static_cast<USuper_t const&>(that);
+    }
+};
 
 } // namespace damn::core
 

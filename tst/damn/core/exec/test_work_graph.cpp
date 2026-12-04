@@ -1,8 +1,10 @@
 #include "damn/core/exec/work_graph.hpp"
 #include "damn/core/geometry/box.hpp"
+#include "damn/core/sys/monitoring.hpp"
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -258,6 +260,55 @@ TEST(WorkGraph, restartedWorkersRunOnlyNewRuns)
         }
     }
     init_graph(0);
+}
+
+// its allocations counted (MonitoredAllocator): a graph rebuilt over boxes no larger, and every
+//  run, allocate nothing (per step code)
+TEST_F(WorkGraphTest, rebuildsAndRunsWithoutAllocating)
+{
+    auto constexpr allocations
+        = [] { return MemoryMonitoring::COUNT("MonitoredAllocator::allocate"); };
+    TestBoxes<2> const work{{{{0, 0}, {127, 63}}, {{200, 0}, {215, 15}}, {{300, 0}, {363, 63}}}};
+    for (auto const cut : {Cut::slabs, Cut::blocks})
+    {
+        WorkGraphSetup const setup{.extent = Extent::stencil(1, 2), .cut = cut};
+        WorkGraph<2, MonitoredAllocator<std::byte>> g;
+        g.build(work.boxes, work.spans, setup);
+        g.run([](std::size_t, auto const&) {});
+        auto const before = allocations();
+        ASSERT_GT(before, 0u); // the first build allocated through it
+        for (int step = 0; step < 3; ++step)
+        {
+            g.build(work.boxes, work.spans, setup);
+            g.run([](std::size_t, auto const&) {});
+        }
+        EXPECT_EQ(allocations(), before);
+    }
+}
+
+// weight moved from one box to the other: as many pieces, cut the other way round, and the meetings
+//  move between pieces: a rebuild still allocates nothing
+TEST_F(WorkGraphTest, rebuildsWithWeightMovedWithoutAllocating)
+{
+    auto constexpr allocations
+        = [] { return MemoryMonitoring::COUNT("MonitoredAllocator::allocate"); };
+    TestBoxes<1> work{{{{0}, {63}}, {{64}, {127}}}};
+    auto const weigh = [&](double const a, double const b) {
+        std::ranges::fill(work.weights[0], a);
+        std::ranges::fill(work.weights[1], b);
+    };
+    WorkGraphSetup const setup{.extent = Extent::stencil(1, 1)};
+    WorkGraph<1, MonitoredAllocator<std::byte>> g;
+    weigh(3, 1);
+    g.build(work.boxes, work.spans, setup, 2);
+    g.run([](std::size_t, auto const&) {});
+    auto const pieces = g.pieces.size();
+    auto const before = allocations();
+    weigh(1, 3);
+    g.build(work.boxes, work.spans, setup, 2);
+    g.run([](std::size_t, auto const&) {});
+    EXPECT_EQ(g.pieces.size(), pieces);
+    EXPECT_EQ(allocations(), before);
 }
 
 // the workers hold one job: a run from inside a piece, or from another thread during one, throws

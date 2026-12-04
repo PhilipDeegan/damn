@@ -115,9 +115,14 @@ inline void init_graph(std::size_t const threads)
     GraphWorkers::INSTANCE().start(threads);
 }
 
-template<std::size_t dim>
+// Allocator_t: where its buffers come from (rebound to each buffer's values)
+template<std::size_t dim, typename Allocator_t = std::allocator<std::byte>>
 struct WorkGraph
 {
+    template<typename T>
+    using Vector_t
+        = std::vector<T, typename std::allocator_traits<Allocator_t>::template rebind_alloc<T>>;
+
     using Box_t = Box<int, dim>;
 
     struct Piece
@@ -137,11 +142,11 @@ struct WorkGraph
     //  every piece has been taken
     void run(auto&& fn);
 
-    std::vector<Piece> pieces;
-    std::vector<std::uint32_t> waits;      // a piece's earlier pieces
-    std::vector<std::uint32_t> after_from; // a piece's later pieces: after[after_from[i] ..
-    std::vector<std::uint32_t> after;      //  after_from[i + 1])
-    std::vector<std::uint32_t> first;      // the pieces waiting for nothing, a heap
+    Vector_t<Piece> pieces;
+    Vector_t<std::uint32_t> waits;      // a piece's earlier pieces
+    Vector_t<std::uint32_t> after_from; // a piece's later pieces: after[after_from[i] ..
+    Vector_t<std::uint32_t> after;      //  after_from[i + 1])
+    Vector_t<std::uint32_t> first;      // the pieces waiting for nothing, a heap
 
 private:
     struct Segment
@@ -155,12 +160,14 @@ private:
     void order(std::size_t from, WorkGraphSetup const& setup);
 
     // reused from build to build
-    std::array<std::vector<Segment>, dim> segments_{};
-    std::vector<double> marginal_;
-    std::vector<std::vector<std::uint32_t>> later_;
-    std::unique_ptr<std::atomic<std::uint32_t>[]> counters_;
-    std::size_t counters_size_ = 0;
-    std::vector<std::uint32_t> ready_; // a heap, the heaviest on top
+    std::array<Vector_t<Segment>, dim> segments_{};
+    Vector_t<double> marginal_, before_;
+    std::array<Vector_t<std::size_t>, dim> segment_of_{};
+    Vector_t<std::array<std::uint32_t, 2>> edges_; // {earlier, later}: one list, so only their
+                                                   //  total sizes it, not which piece has them
+    Vector_t<std::uint32_t> counters_;             // a run's, atomic_ref'd: never shrunk
+    static_assert(std::atomic_ref<std::uint32_t>::required_alignment <= alignof(std::uint32_t));
+    Vector_t<std::uint32_t> ready_; // a heap, the heaviest on top
 
     auto lighter() const
     {
@@ -181,7 +188,7 @@ inline int gap_cells(WorkGraphSetup const& setup, bool const contiguous)
 // the cells [0, marginal.size()) cut in items of near equal weight, a gap between neighbours, every
 //  item at least min_item long: false if they do not fit
 inline bool cut_axis(std::span<double const> const marginal, std::size_t const items, int const gap,
-                     int const min_item, std::vector<double>& before, auto& out)
+                     int const min_item, auto& before, auto& out)
 {
     int const n = static_cast<int>(marginal.size()), k = static_cast<int>(items);
     int const shortest = std::max(1, min_item);
@@ -281,13 +288,13 @@ inline void GraphWorkers::operator()(Job_t const job, void* const context)
 }
 
 
-template<std::size_t dim>
-void WorkGraph<dim>::build(std::span<Box_t const> const boxes,
-                           std::span<std::span<double const> const> const weights,
-                           WorkGraphSetup const& setup, std::size_t const workers)
+template<std::size_t dim, typename Allocator_t>
+void WorkGraph<dim, Allocator_t>::build(std::span<Box_t const> const boxes,
+                                        std::span<std::span<double const> const> const weights,
+                                        WorkGraphSetup const& setup, std::size_t const workers)
 {
     assert(boxes.size() == weights.size());
-    pieces.clear(), first.clear();
+    pieces.clear(), first.clear(), edges_.clear();
     double total = 0;
     for (auto const& w : weights)
         for (double const v : w)
@@ -308,30 +315,32 @@ void WorkGraph<dim>::build(std::span<Box_t const> const boxes,
         order(from, setup);
     }
 
-    // later_ to after (CSR), waits counted
+    // edges_ to after (CSR) by counting, each piece's in the order found; waits counted
     waits.assign(pieces.size(), 0);
     after_from.assign(pieces.size() + 1, 0);
-    after.clear();
+    for (auto const& [i, j] : edges_)
+        ++after_from[i + 1], ++waits[j];
     for (std::size_t i = 0; i < pieces.size(); ++i)
-    {
-        for (auto const j : later_[i])
-            after.push_back(j), ++waits[j];
-        after_from[i + 1] = static_cast<std::uint32_t>(after.size());
-    }
+        after_from[i + 1] += after_from[i];
+    after.resize(edges_.size());
+    for (auto const& [i, j] : edges_)
+        after[after_from[i]++] = j; // after_from[i]: piece i's end, then shifted back
+    for (std::size_t i = pieces.size(); i > 0; --i)
+        after_from[i] = after_from[i - 1];
+    after_from[0] = 0;
     for (std::uint32_t i = 0; i < pieces.size(); ++i)
         if (waits[i] == 0)
             first.push_back(i);
     std::make_heap(first.begin(), first.end(), lighter());
-    if (counters_size_ < pieces.size())
-        counters_      = std::make_unique<std::atomic<std::uint32_t>[]>(pieces.size()),
-        counters_size_ = pieces.size();
+    if (counters_.size() < pieces.size())
+        counters_.resize(pieces.size());
     ready_.reserve(pieces.size());
 }
 
-template<std::size_t dim>
-void WorkGraph<dim>::cut_box(std::size_t const b, Box_t const& box,
-                             std::span<double const> const weights, std::size_t const items,
-                             WorkGraphSetup const& setup)
+template<std::size_t dim, typename Allocator_t>
+void WorkGraph<dim, Allocator_t>::cut_box(std::size_t const b, Box_t const& box,
+                                          std::span<double const> const weights,
+                                          std::size_t const items, WorkGraphSetup const& setup)
 {
     auto const shape = box.shape();
     std::array<std::size_t, dim> stride{};
@@ -375,7 +384,6 @@ void WorkGraph<dim>::cut_box(std::size_t const b, Box_t const& box,
         }
 
     // each axis' segments from the weight along it (the other axes summed)
-    std::vector<double> before;
     for (std::size_t a = 0; a < dim; ++a)
     {
         auto& segs = segments_[a];
@@ -385,7 +393,7 @@ void WorkGraph<dim>::cut_box(std::size_t const b, Box_t const& box,
             for (std::size_t c = 0; c < weights.size(); ++c)
                 marginal_[c / stride[a] % static_cast<std::size_t>(shape[a])] += weights[c];
             int const gap = gap_cells(setup, a == dim - 1);
-            if (cut_axis(marginal_, cuts[a], gap, gap, before, segs))
+            if (cut_axis(marginal_, cuts[a], gap, gap, before_, segs))
                 continue;
         }
         segs.assign(1, Segment{0, shape[a], false});
@@ -413,20 +421,19 @@ void WorkGraph<dim>::cut_box(std::size_t const b, Box_t const& box,
     }
 
     // their weights, one pass over the cells
-    std::array<std::vector<std::size_t>, dim> segment_of{};
     for (std::size_t a = 0; a < dim; ++a)
     {
-        segment_of[a].resize(static_cast<std::size_t>(shape[a]));
+        segment_of_[a].resize(static_cast<std::size_t>(shape[a]));
         for (std::size_t s = 0; s < segments_[a].size(); ++s)
             for (int i = 0; i < segments_[a][s].count; ++i)
-                segment_of[a][static_cast<std::size_t>(segments_[a][s].first + i)] = s;
+                segment_of_[a][static_cast<std::size_t>(segments_[a][s].first + i)] = s;
     }
     for (std::size_t c = 0; c < weights.size(); ++c)
     {
         std::size_t piece = 0;
         for (std::size_t a = 0; a < dim; ++a)
             piece = piece * segments_[a].size()
-                    + segment_of[a][c / stride[a] % static_cast<std::size_t>(shape[a])];
+                    + segment_of_[a][c / stride[a] % static_cast<std::size_t>(shape[a])];
         pieces[from + piece].weight += weights[c];
     }
 }
@@ -434,12 +441,9 @@ void WorkGraph<dim>::cut_box(std::size_t const b, Box_t const& box,
 // within a box, every two pieces whose windows meet (sharing a node, or a line for line
 //  separation) are ordered: fewer remainder axes first, then the earlier piece. Items never meet
 //  when cut right, so they wait for nothing; any geometry stays safe, a wrong one only serialises
-template<std::size_t dim>
-void WorkGraph<dim>::order(std::size_t const from, WorkGraphSetup const& setup)
+template<std::size_t dim, typename Allocator_t>
+void WorkGraph<dim, Allocator_t>::order(std::size_t const from, WorkGraphSetup const& setup)
 {
-    later_.resize(pieces.size());
-    for (std::size_t i = from; i < pieces.size(); ++i)
-        later_[i].clear();
     int const lo = setup.extent.lo, hi = setup.extent.hi;
     int const line_extra = setup.separation == Separation::line ? setup.line.values() - 1 : 0;
     auto const meet      = [&](Box_t const& a, Box_t const& b) {
@@ -457,17 +461,18 @@ void WorkGraph<dim>::order(std::size_t const from, WorkGraphSetup const& setup)
             if (meet(pieces[i].cells, pieces[j].cells))
             {
                 bool const i_first = pieces[i].gaps <= pieces[j].gaps;
-                later_[i_first ? i : j].push_back(static_cast<std::uint32_t>(i_first ? j : i));
+                auto const a = static_cast<std::uint32_t>(i), b = static_cast<std::uint32_t>(j);
+                edges_.push_back(i_first ? std::array{a, b} : std::array{b, a});
             }
 }
 
-template<std::size_t dim>
-void WorkGraph<dim>::run(auto&& fn)
+template<std::size_t dim, typename Allocator_t>
+void WorkGraph<dim, Allocator_t>::run(auto&& fn)
 {
     using Fn_t                   = std::remove_reference_t<decltype(fn)>;
     std::uint32_t constexpr none = std::numeric_limits<std::uint32_t>::max();
     for (std::size_t i = 0; i < pieces.size(); ++i)
-        counters_[i].store(waits[i], std::memory_order_relaxed);
+        counters_[i] = waits[i];               // before the workers are released
     ready_.assign(first.begin(), first.end()); // a heap already
 
     struct Run
@@ -513,7 +518,9 @@ void WorkGraph<dim>::run(auto&& fn)
                     auto next = none;
                     for (auto k = graph.after_from[task]; k < graph.after_from[task + 1]; ++k)
                         if (auto const j = graph.after[k];
-                            graph.counters_[j].fetch_sub(1, std::memory_order_acq_rel) == 1)
+                            std::atomic_ref{graph.counters_[j]}.fetch_sub(1,
+                                                                          std::memory_order_acq_rel)
+                            == 1)
                         {
                             if (next == none)
                                 next = j;
