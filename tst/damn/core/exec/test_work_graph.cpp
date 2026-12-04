@@ -6,8 +6,10 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <exception>
 #include <span>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -256,6 +258,50 @@ TEST(WorkGraph, restartedWorkersRunOnlyNewRuns)
         }
     }
     init_graph(0);
+}
+
+// the workers hold one job: a run from inside a piece, or from another thread during one, throws
+//  and the run in flight finishes
+TEST_F(WorkGraphTest, runsDoNotOverlapOrNest)
+{
+    TestBoxes<1> const work{{{{0}, {1023}}}};
+    WorkGraph<1> outer, inner;
+    outer.build(work.boxes, work.spans, {.extent = Extent::stencil(1, 1)});
+    inner.build(work.boxes, work.spans, {.extent = Extent::stencil(1, 1)});
+    std::atomic<std::size_t> ran{0};
+    EXPECT_THROW(outer.run([&](std::size_t, auto const& c) {
+        ++ran;
+        if (c.lower[0] == 0)
+            inner.run([](std::size_t, auto const&) {});
+    }),
+                 std::logic_error);
+    EXPECT_EQ(ran.load(), outer.pieces.size());
+
+    std::exception_ptr other;
+    outer.run([&](std::size_t, auto const& c) {
+        if (c.lower[0] == 0)
+            std::thread{[&] {
+                try
+                {
+                    inner.run([](std::size_t, auto const&) {});
+                }
+                catch (...)
+                {
+                    other = std::current_exception();
+                }
+            }}.join();
+    });
+    EXPECT_THROW(std::rethrow_exception(other), std::logic_error);
+
+    EXPECT_THROW(outer.run([](std::size_t, auto const& c) {
+        if (c.lower[0] == 0)
+            init_graph(3);
+    }),
+                 std::logic_error);
+
+    ran = 0;
+    outer.run([&](std::size_t, auto const&) { ++ran; });
+    EXPECT_EQ(ran.load(), outer.pieces.size());
 }
 
 // one thread: the last item releases two remainders, one run straight after it, the other queued

@@ -24,6 +24,7 @@
 #include <mutex>
 #include <queue>
 #include <span>
+#include <stdexcept>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -87,10 +88,12 @@ struct GraphWorkers
     GraphWorkers& operator=(GraphWorkers const&) = delete;
     ~GraphWorkers() { stop(); }
 
-    void start(std::size_t threads); // only while no run is in flight
+    void start(std::size_t threads); // throws std::logic_error while a run is in flight
     MKN_KUL_FN_SIG_RET std::size_t size() const { return threads_.size() + 1; }
 
-    // job(context, w) for every worker w, the calling thread w = 0; returns once all have
+    // job(context, w) for every worker w, the calling thread w = 0; returns once all have. One
+    //  run at a time: the workers hold one job, so a run overlapping another (from another thread,
+    //  or from inside a job) throws std::logic_error instead of corrupting the one in flight
     void operator()(Job_t job, void* context);
 
 private:
@@ -101,6 +104,7 @@ private:
     std::uint64_t generation_ = 0;
     std::size_t remaining_    = 0;
     bool stopping_            = false;
+    bool running_             = false;
     Job_t job_                = nullptr;
     void* context_            = nullptr;
     std::vector<std::thread> threads_;
@@ -216,6 +220,11 @@ namespace damn::core
 {
 inline void GraphWorkers::start(std::size_t const threads)
 {
+    {
+        std::lock_guard<std::mutex> lock{mutex_};
+        if (running_)
+            throw std::logic_error{"GraphWorkers: start during a run"};
+    }
     stop();
     stopping_ = false, remaining_ = 0, job_ = nullptr, context_ = nullptr;
     threads_.reserve(threads);
@@ -256,18 +265,19 @@ inline void GraphWorkers::stop()
 
 inline void GraphWorkers::operator()(Job_t const job, void* const context)
 {
-    if (!threads_.empty())
     {
-        {
-            std::lock_guard<std::mutex> lock{mutex_};
-            job_ = job, context_ = context, remaining_ = threads_.size();
-            ++generation_;
-        }
-        work_.notify_all();
+        std::lock_guard<std::mutex> lock{mutex_};
+        if (running_)
+            throw std::logic_error{"GraphWorkers: a run is in flight, runs do not overlap or nest"};
+        running_ = true;
+        if (!threads_.empty())
+            job_ = job, context_ = context, remaining_ = threads_.size(), ++generation_;
     }
+    work_.notify_all();
     job(context, 0);
     std::unique_lock<std::mutex> lock{mutex_};
     done_.wait(lock, [&] { return remaining_ == 0; });
+    running_ = false;
 }
 
 

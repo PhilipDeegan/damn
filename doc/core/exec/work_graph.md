@@ -14,6 +14,10 @@ every run. Without `init_graph`, a graph runs on the calling thread alone. These
 each group idle while the other works (`doc/etc/bench/deposit_phases.md`: a second group costs
 nothing measurable).
 
+One run at a time: the workers hold one job. A run started while another is in flight (from
+another thread, or nested in a piece) throws `std::logic_error`, as does `init_graph` during a
+run; the run in flight finishes, and a nested one's error is rethrown from it.
+
 ## Building
 
 `build(boxes, weights, setup)`: `weights[b]` is a weight a cell of `boxes[b]`, C order (the last
