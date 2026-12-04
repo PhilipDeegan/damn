@@ -22,6 +22,7 @@
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <queue>
 #include <span>
 #include <thread>
 #include <type_traits>
@@ -136,7 +137,7 @@ struct WorkGraph
     std::vector<std::uint32_t> waits;      // a piece's earlier pieces
     std::vector<std::uint32_t> after_from; // a piece's later pieces: after[after_from[i] ..
     std::vector<std::uint32_t> after;      //  after_from[i + 1])
-    std::vector<std::uint32_t> first;      // the pieces waiting for nothing, the heaviest last
+    std::vector<std::uint32_t> first;      // the pieces waiting for nothing, a heap
 
 private:
     struct Segment
@@ -155,7 +156,12 @@ private:
     std::vector<std::vector<std::uint32_t>> later_;
     std::unique_ptr<std::atomic<std::uint32_t>[]> counters_;
     std::size_t counters_size_ = 0;
-    std::vector<std::uint32_t> ready_;
+    std::vector<std::uint32_t> ready_; // a heap, the heaviest on top
+
+    auto lighter() const
+    {
+        return [this](auto const a, auto const b) { return pieces[a].weight < pieces[b].weight; };
+    }
 };
 
 // cells between two pieces running at once, along an axis: their windows (cells and reach) apart,
@@ -211,11 +217,12 @@ namespace damn::core
 inline void GraphWorkers::start(std::size_t const threads)
 {
     stop();
-    stopping_ = false;
+    stopping_ = false, remaining_ = 0, job_ = nullptr, context_ = nullptr;
     threads_.reserve(threads);
+    // a new thread has seen every run before it: generation_ outlives the threads, a restart
+    //  starting from 0 would run the last (finished) job again
     for (std::size_t t = 1; t <= threads; ++t)
-        threads_.emplace_back([this, t] {
-            std::uint64_t seen = 0;
+        threads_.emplace_back([this, t, seen = generation_]() mutable {
             while (true)
             {
                 Job_t job     = nullptr;
@@ -304,8 +311,7 @@ void WorkGraph<dim>::build(std::span<Box_t const> const boxes,
     for (std::uint32_t i = 0; i < pieces.size(); ++i)
         if (waits[i] == 0)
             first.push_back(i);
-    std::sort(first.begin(), first.end(),
-              [&](auto const a, auto const b) { return pieces[a].weight < pieces[b].weight; });
+    std::make_heap(first.begin(), first.end(), lighter());
     if (counters_size_ < pieces.size())
         counters_      = std::make_unique<std::atomic<std::uint32_t>[]>(pieces.size()),
         counters_size_ = pieces.size();
@@ -452,7 +458,7 @@ void WorkGraph<dim>::run(auto&& fn)
     std::uint32_t constexpr none = std::numeric_limits<std::uint32_t>::max();
     for (std::size_t i = 0; i < pieces.size(); ++i)
         counters_[i].store(waits[i], std::memory_order_relaxed);
-    ready_.assign(first.begin(), first.end());
+    ready_.assign(first.begin(), first.end()); // a heap already
 
     struct Run
     {
@@ -467,6 +473,7 @@ void WorkGraph<dim>::run(auto&& fn)
             std::lock_guard<std::mutex> lock{mutex};
             if (graph.ready_.empty())
                 return none;
+            std::pop_heap(graph.ready_.begin(), graph.ready_.end(), graph.lighter());
             auto const task = graph.ready_.back();
             graph.ready_.pop_back();
             return task;
@@ -504,6 +511,8 @@ void WorkGraph<dim>::run(auto&& fn)
                             {
                                 std::lock_guard<std::mutex> lock{mutex};
                                 graph.ready_.push_back(j);
+                                std::push_heap(graph.ready_.begin(), graph.ready_.end(),
+                                               graph.lighter());
                             }
                         }
                     remaining.fetch_sub(1, std::memory_order_acq_rel);

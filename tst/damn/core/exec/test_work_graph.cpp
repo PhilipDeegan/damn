@@ -240,6 +240,41 @@ TEST(WorkGraph, runsOnTheCallingThreadWithoutWorkers)
     expect_exact(work, {.extent = Extent::stencil(2, 2)}, 3);
 }
 
+TEST(WorkGraph, restartedWorkersRunOnlyNewRuns)
+{
+    TestBoxes<1> const work{{{{0}, {1023}}}};
+    WorkGraph<1> g;
+    for (std::size_t threads : {3u, 3u, 1u})
+    {
+        init_graph(threads);
+        g.build(work.boxes, work.spans, {.extent = Extent::stencil(1, 1)});
+        for (int run = 0; run < 3; ++run)
+        {
+            std::atomic<std::size_t> ran{0};
+            g.run([&](std::size_t, auto const&) { ++ran; });
+            EXPECT_EQ(ran.load(), g.pieces.size());
+        }
+    }
+    init_graph(0);
+}
+
+// one thread: the last item releases two remainders, one run straight after it, the other queued
+//  behind the heavier one cell box, so a remainder runs last
+TEST(WorkGraph, releasedPiecesQueueByWeight)
+{
+    init_graph(0);
+    std::vector<Box<int, 1>> const boxes{{{0}, {99}}, {{200}, {200}}};
+    std::vector<double> const light(100, 100), heavy(1, 1000);
+    std::vector<std::span<double const>> const weights{light, heavy};
+    WorkGraph<1> g;
+    g.build(boxes, weights, {.extent = Extent::stencil(1, 1)}, 2);
+    ASSERT_GT(g.pieces.size(), 4u);
+    std::vector<std::size_t> order;
+    g.run([&](std::size_t const b, auto const&) { order.push_back(b); });
+    ASSERT_EQ(order.size(), g.pieces.size());
+    EXPECT_EQ(order.back(), 0u);
+}
+
 } // namespace damn::core::work_graph_test
 
 
