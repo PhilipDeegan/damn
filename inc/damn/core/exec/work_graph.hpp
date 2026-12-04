@@ -155,7 +155,8 @@ private:
         bool gap = false;
     };
 
-    void cut_box(std::size_t b, Box_t const& box, std::span<double const> weights,
+    // box b's pieces: weight its cells' sum, items how many it is cut in (1: one piece)
+    void cut_box(std::size_t b, Box_t const& box, std::span<double const> weights, double weight,
                  std::size_t items, WorkGraphSetup const& setup);
     void order(std::size_t from, WorkGraphSetup const& setup);
 
@@ -311,7 +312,7 @@ void WorkGraph<dim, Allocator_t>::build(std::span<Box_t const> const boxes,
                   ? static_cast<std::size_t>(std::ceil(setup.items_a_share * w / share))
                   : 1;
         std::size_t const from = pieces.size();
-        cut_box(p, boxes[p], weights[p], items, setup);
+        cut_box(p, boxes[p], weights[p], w, items, setup);
         order(from, setup);
     }
 
@@ -340,13 +341,24 @@ void WorkGraph<dim, Allocator_t>::build(std::span<Box_t const> const boxes,
 template<std::size_t dim, typename Allocator_t>
 void WorkGraph<dim, Allocator_t>::cut_box(std::size_t const b, Box_t const& box,
                                           std::span<double const> const weights,
-                                          std::size_t const items, WorkGraphSetup const& setup)
+                                          double const weight, std::size_t const items,
+                                          WorkGraphSetup const& setup)
 {
     auto const shape = box.shape();
-    std::array<std::size_t, dim> stride{};
-    stride[dim - 1] = 1;
-    for (std::size_t a = dim - 1; a > 0; --a)
-        stride[a - 1] = stride[a] * static_cast<std::size_t>(shape[a]);
+    // fn(c, index) for every cell c, C order: its index on each axis counted, not divided out
+    auto const each_cell = [&](auto&& fn) {
+        std::array<std::size_t, dim> index{};
+        for (std::size_t c = 0; c < weights.size(); ++c)
+        {
+            fn(c, index);
+            for (std::size_t a = dim; a-- > 0;)
+            {
+                if (++index[a] < static_cast<std::size_t>(shape[a]))
+                    break;
+                index[a] = 0;
+            }
+        }
+    };
 
     // items an axis: slabs cut one axis; blocks add a cut to the axis with the longest items
     //  until there are enough
@@ -383,6 +395,12 @@ void WorkGraph<dim, Allocator_t>::cut_box(std::size_t const b, Box_t const& box,
             ++cuts[best];
         }
 
+    if (std::ranges::all_of(cuts, [](auto const c) { return c == 1; }))
+    { // one piece, its weight the box's: no pass over its cells
+        pieces.push_back(Piece{b, box, weight, 0});
+        return;
+    }
+
     // each axis' segments from the weight along it (the other axes summed)
     for (std::size_t a = 0; a < dim; ++a)
     {
@@ -390,8 +408,8 @@ void WorkGraph<dim, Allocator_t>::cut_box(std::size_t const b, Box_t const& box,
         if (cuts[a] > 1)
         {
             marginal_.assign(static_cast<std::size_t>(shape[a]), 0);
-            for (std::size_t c = 0; c < weights.size(); ++c)
-                marginal_[c / stride[a] % static_cast<std::size_t>(shape[a])] += weights[c];
+            each_cell(
+                [&](std::size_t const c, auto const& index) { marginal_[index[a]] += weights[c]; });
             int const gap = gap_cells(setup, a == dim - 1);
             if (cut_axis(marginal_, cuts[a], gap, gap, before_, segs))
                 continue;
@@ -428,14 +446,12 @@ void WorkGraph<dim, Allocator_t>::cut_box(std::size_t const b, Box_t const& box,
             for (int i = 0; i < segments_[a][s].count; ++i)
                 segment_of_[a][static_cast<std::size_t>(segments_[a][s].first + i)] = s;
     }
-    for (std::size_t c = 0; c < weights.size(); ++c)
-    {
+    each_cell([&](std::size_t const c, auto const& index) {
         std::size_t piece = 0;
         for (std::size_t a = 0; a < dim; ++a)
-            piece = piece * segments_[a].size()
-                    + segment_of_[a][c / stride[a] % static_cast<std::size_t>(shape[a])];
+            piece = piece * segments_[a].size() + segment_of_[a][index[a]];
         pieces[from + piece].weight += weights[c];
-    }
+    });
 }
 
 // within a box, every two pieces whose windows meet (sharing a node, or a line for line
