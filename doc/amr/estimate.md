@@ -71,4 +71,6 @@ level 0's phase (collectives and dumps need every rank there), which is `Estimat
 
 Each candidate (a `Decompose`: partition, spill, sizes, ...) decomposes levels `from`,
 `from + 1`, ...; `h`'s levels under `from` are kept. Each decomposition is weighed by its own
-`weigh` and estimated, and the cheapest is kept (ties: the first).
+`weigh` and estimated, and the cheapest is kept (ties: the first). A candidate leaving a rank
+without a level 0 patch (`RankWithoutRootPatch`) is skipped, its step infinite; none left
+throws.

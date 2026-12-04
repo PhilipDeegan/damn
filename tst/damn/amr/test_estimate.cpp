@@ -4,6 +4,7 @@
 
 #include "gtest/gtest.h"
 
+#include <cmath>
 #include <cstddef>
 #include <stdexcept>
 #include <vector>
@@ -105,13 +106,14 @@ TEST(Estimate, ChooseKeepsTheCheapestCandidate)
     t.ranks[2].node = t.ranks[3].node = 1;
     auto const cells = [](int, std::vector<Box2> const& bs) { return cell_weights(bs); };
     Decompose<2> whole{t, cells, {64, 64}};
-    whole.cut = false; // one patch on one rank: the worst
+    whole.cut = false; // one patch on one rank: invalid
     Decompose<2> cut{t, cells, {16, 16}};
     Decompose<2> finest{t, cells, {16, 16}, "finest"};
     std::vector<std::vector<Box2>> const boxes{{h.domain}, {box(32, 32, 95, 95)}};
     auto const c   = exchange_costs(1e-6, 1e-9, 10.);
     auto const got = choose(h, 0, boxes, {whole, cut, finest}, 2, c);
     ASSERT_EQ(got.steps.size(), 3u);
+    EXPECT_TRUE(std::isinf(got.steps[0])); // ranks without a level 0 patch: skipped
     EXPECT_NE(got.candidate, 0u);
     for (auto const s : got.steps)
         EXPECT_LE(got.steps[got.candidate], s);
@@ -120,6 +122,7 @@ TEST(Estimate, ChooseKeepsTheCheapestCandidate)
     for (std::size_t ln = 0; ln < again.size(); ++ln)
         EXPECT_EQ(again[ln].patches.size(), got.levels[ln].patches.size());
     EXPECT_THROW((void)choose<2>(h, 0, boxes, {}, 2, c), std::runtime_error);
+    EXPECT_THROW((void)choose<2>(h, 0, boxes, {whole}, 2, c), std::runtime_error); // none valid
 }
 
 TEST(Estimate, DetachedLevel0InTheBackground)

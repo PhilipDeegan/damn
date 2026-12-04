@@ -295,12 +295,13 @@ MKN_KUL_FN_SIG_RET std::vector<core::Box<int, dim>> chop(core::Box<int, dim> con
 // how far past chop_evenly's size a box may go: size is a hint, not a bound
 double constexpr chop_size_slack = 1.25;
 
-// cells shared evenly in units of `granularity`, so no box is left with a few cells:
+// cells shared evenly in units of `granularity`, so no box is left with a few cells; no box under
+// `smallest` cells (0: no floor) where the box is that wide, over size if need be:
 // doc/amr/hierarchy.md
 template<std::size_t dim>
-MKN_KUL_FN_SIG_RET std::vector<core::Box<int, dim>> chop_evenly(core::Box<int, dim> const& box,
-                                                                std::array<int, dim> const& size,
-                                                                int const granularity = 1)
+MKN_KUL_FN_SIG_RET std::vector<core::Box<int, dim>>
+chop_evenly(core::Box<int, dim> const& box, std::array<int, dim> const& size,
+            int const granularity = 1, std::array<int, dim> const& smallest = {})
 {
     if (granularity < 1)
         throw std::runtime_error("damn::amr::chop_evenly: granularity < 1");
@@ -313,8 +314,10 @@ MKN_KUL_FN_SIG_RET std::vector<core::Box<int, dim>> chop_evenly(core::Box<int, d
         auto const units = (width + granularity - 1) / granularity;
         auto const hint  = std::max(1, (2 * size[i] + granularity) / (2 * granularity)); // round
         auto const most = std::max(hint, static_cast<int>(chop_size_slack * size[i] / granularity));
-        auto const nearest = (2 * units + hint) / (2 * hint); // round(units / hint)
-        auto const n       = std::max({1, nearest, (units + most - 1) / most});
+        auto const nearest = (2 * units + hint) / (2 * hint);               // round(units / hint)
+        auto const least   = (smallest[i] + granularity - 1) / granularity; // in units
+        auto const n       = std::max(1, std::min(std::max(nearest, (units + most - 1) / most),
+                                                  least > 0 ? units / least : units));
         for (int k = 0; k < n; ++k)
             cuts[i].push_back(box.lower[i] // ceil(k units / n)
                               + granularity

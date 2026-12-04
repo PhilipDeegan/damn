@@ -18,9 +18,10 @@ called in the same order on every rank.
 | `under_size` | per level, the patch size for the cells under the next finer level, chopped apart from the rest so a coarse patch sits under one fine patch; zeros: none |
 | `partition` | `levels`, `keep`, `finest` or `aligned` (below) |
 | `spill` | `keep`, `finest`, `aligned`: `spill`'s tolerance; negative: no spill |
-| `block` | `cut_partition`'s block, cells per direction |
+| `block` | `cut_partition`'s block, cells per direction (level 0: the largest, below) |
 | `cut` | cut patches where a rank's share ends (several ranks); false: patches stay whole |
 | `near_band` | `finest` in pieces: level 0's cells within this many cells of level 1 go to level 1's owners |
+| `smallest` | the smallest patch per direction, every level (3): `chop_evenly`'s floor, level 0's smallest cut block |
 
 A refined level's sizes are rounded down to a multiple of the ratio, at least the ratio, so its
 patches are made of whole coarser cells.
@@ -40,6 +41,16 @@ replaced. `finer` is the next finer level's boxes, if known (for `under_size`).
   `spill >= 0`.
 - **finest** / **aligned** with a level alone (the finer levels unknown): to the owners of the
   coarser cells under it, spilled. Level 0 is done as `levels`.
+
+## Level 0 on every rank
+
+Every rank holds a level 0 patch. Level 0's cut block is `block`, made smaller, down to
+`smallest` (its largest direction), until level 0 holds a block per rank: with `smallest` 3, a
+direction of 8 cells cuts in two of 4, one of 6 in two of 3, one under 6 cells stays whole, so
+6 x 6 x 6 cells feed 8 ranks. A decomposition leaving a rank without a level 0 patch throws
+`RankWithoutRootPatch`: more ranks than blocks of the smallest patch, or whole patches (`cut`
+false) fewer than the ranks. Refined levels keep
+their blocks in whole coarser cells and may leave ranks without a patch.
 
 ## Several levels: `decompose(h, from, boxes, in)`
 

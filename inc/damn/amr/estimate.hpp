@@ -19,6 +19,7 @@
 #include <array>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <queue>
 #include <stdexcept>
 #include <string>
@@ -281,7 +282,8 @@ struct Choice
     std::vector<double> steps{};      // every candidate's estimated step
 };
 
-// each candidate weighed by its own weigh; h's levels under `from` kept
+// each candidate weighed by its own weigh; h's levels under `from` kept. A candidate leaving a rank
+//  without a level 0 patch is skipped (its step infinite); none left throws
 template<std::size_t dim, typename Lattice>
 MKN_KUL_FN_SIG_RET Choice<dim> choose(Hierarchy<dim, Lattice> const& h, int const from,
                                       std::vector<std::vector<core::Box<int, dim>>> const& boxes,
@@ -292,11 +294,20 @@ MKN_KUL_FN_SIG_RET Choice<dim> choose(Hierarchy<dim, Lattice> const& h, int cons
     if (candidates.empty())
         throw std::runtime_error("damn::amr::choose: no candidates");
     Choice<dim> out;
-    double best = 0;
+    double best = std::numeric_limits<double>::infinity();
     for (std::size_t c = 0; c < candidates.size(); ++c)
     {
-        auto levels = decompose(h, from, boxes, candidates[c]);
-        auto with   = h;
+        std::vector<Level<dim>> levels;
+        try
+        {
+            levels = decompose(h, from, boxes, candidates[c]);
+        }
+        catch (RankWithoutRootPatch const&)
+        {
+            out.steps.push_back(std::numeric_limits<double>::infinity());
+            continue;
+        }
+        auto with = h;
         with.levels.resize(static_cast<std::size_t>(from));
         for (auto const& l : levels)
             with.levels.push_back(l);
@@ -311,13 +322,16 @@ MKN_KUL_FN_SIG_RET Choice<dim> choose(Hierarchy<dim, Lattice> const& h, int cons
         auto const step
             = estimate(with, candidates[c].topology, reach, weights, costs, threads).step;
         out.steps.push_back(step);
-        if (c == 0 or step < best)
+        if (out.levels.empty() or step < best)
         {
             best          = step;
             out.candidate = c;
             out.levels    = std::move(levels);
         }
     }
+    if (out.levels.empty())
+        throw std::runtime_error(
+            "damn::amr::choose: no candidate gives every rank a level 0 patch");
     return out;
 }
 
