@@ -111,6 +111,21 @@ TEST(Decompose, LevelZeroCutsSmallerBlocksForEveryRank)
     }
 }
 
+TEST(Decompose, LargestThreeLeavesNoPatchUnderTheSmallest)
+{
+    auto const h        = hierarchy(box(0, 0, 13, 9)); // 14: 4, 3, 4, 3; 10: 4, 3, 3
+    auto const topology = single_node(1);
+    Decompose<2> const in{topology, by_cells(), {3, 3}}; // smallest: 3
+    auto const level = decompose_level(h, 0, {h.domain}, in);
+    EXPECT_EQ(level.patches.size(), 12u);
+    for (auto const& p : level.patches)
+        for (std::size_t d = 0; d < 2; ++d)
+        {
+            EXPECT_GE(p.box.shape()[d], 3);
+            EXPECT_LE(p.box.shape()[d], 4);
+        }
+}
+
 TEST(Decompose, MoreRanksThanLevelZeroBlocksOfThreeThrows)
 {
     // 6 x 6: 4 blocks of 3 x 3; 5 x 5: one (a direction under 6 cells stays whole)

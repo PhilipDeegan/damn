@@ -238,6 +238,25 @@ TEST(Hierarchy, chopEvenlyTakesTheSizeAsAHintUpToItsSlack)
     EXPECT_EQ(widths(50, 20, 2), (std::vector<int>{18, 16, 16})); // 2 x 25: odd, over 24
 }
 
+TEST(Hierarchy, chopEvenlyLeavesNoBoxUnderTheSmallest)
+{
+    auto const widths = [](int const cells, int const size, int const smallest,
+                           int const granularity = 1) {
+        std::vector<int> out;
+        for (auto const& b : chop_evenly(box<1>({0}, {cells - 1}), {size}, granularity, {smallest}))
+            out.push_back(b.upper[0] - b.lower[0] + 1);
+        return out;
+    };
+    EXPECT_EQ(widths(7, 3, 2), (std::vector<int>{3, 2, 2})); // 2 allowed: as without a floor
+    EXPECT_EQ(widths(6, 3, 3), (std::vector<int>{3, 3}));
+    EXPECT_EQ(widths(7, 3, 3), (std::vector<int>{4, 3})); // over the size, not under 3
+    EXPECT_EQ(widths(10, 3, 3), (std::vector<int>{4, 3, 3}));
+    EXPECT_EQ(widths(14, 3, 3), (std::vector<int>{4, 3, 4, 3}));
+    EXPECT_EQ(widths(5, 3, 3), (std::vector<int>{5}));        // under 6: whole
+    EXPECT_EQ(widths(6, 2, 3, 2), (std::vector<int>{6}));     // 4 + 2: whole coarser cells
+    EXPECT_EQ(widths(100, 20, 3), (std::vector<int>(5, 20))); // the floor not reached
+}
+
 TEST(Hierarchy, chopEvenlyCoversTheBoxWithDisjointBoxes)
 {
     auto const domain = box<2>({0, 0}, {164, 7});

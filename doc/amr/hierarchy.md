@@ -16,7 +16,7 @@ Level `ln`'s index space is level 0's refined by `ratio^ln`. Boxes are cell boxe
 `set_level` replaces a level and removes the finer ones, since they were built on the replaced
 one.
 
-## Chopping: `chop_evenly(box, size, granularity)`
+## Chopping: `chop_evenly(box, size, granularity[, smallest])`
 
 `chop` cuts a box into boxes of at most `size` cells per direction, which can leave a thin box at
 the end. `chop_evenly` instead shares the cells evenly, so no box is left with a few cells (SAMRAI's
@@ -30,6 +30,11 @@ Per direction:
    the refinement ratio as granularity, refined boxes are made of whole coarser cells; `size` and
    its slack are rounded to whole units;
 3. the leftover units go one each to the first boxes.
+
+With `smallest` (0: none), no box is narrower than `smallest` cells where the box being chopped is
+that wide: the count is at most the box's units over `smallest`'s, so boxes go over `size` rather
+than under `smallest`. `largest` 3 with `smallest` 3 gives 3 and 4 cell boxes (7: 4, 3; 14: 4, 3,
+4, 3), with `smallest` 2 boxes of 2 too (7: 3, 2, 2). A box under twice `smallest` stays whole.
 
 | size | granularity | cells | `chop_evenly` | `chop` |
 |---|---|---|---|---|
