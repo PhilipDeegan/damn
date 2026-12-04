@@ -1,59 +1,18 @@
 #include "damn/core/exec/work_graph.hpp"
 #include "damn/core/geometry/box.hpp"
+#include "damn/core/sys/monitoring.hpp"
 
 #include "gtest/gtest.h"
 
 #include <array>
 #include <atomic>
 #include <cstddef>
-#include <cstdlib>
 #include <exception>
-#include <new>
 #include <span>
 #include <stdexcept>
 #include <thread>
 #include <utility>
 #include <vector>
-
-// this binary's heap allocations counted, by replacing the global operator new / delete: a graph
-//  rebuilt over boxes no larger, and every run, allocate nothing (per step code). malloc / free
-//  only back the replacements, the code under test never calls them
-namespace
-{
-std::atomic<std::size_t> allocations{0};
-} // namespace
-
-void* operator new(std::size_t const size)
-{
-    ++allocations;
-    if (void* p = std::malloc(size == 0 ? 1 : size))
-        return p;
-    throw std::bad_alloc{};
-}
-void* operator new(std::size_t const size, std::align_val_t const align)
-{
-    ++allocations;
-    auto const a = static_cast<std::size_t>(align);
-    if (void* p = std::aligned_alloc(a, (size + a - 1) / a * a))
-        return p;
-    throw std::bad_alloc{};
-}
-void operator delete(void* const p) noexcept
-{
-    std::free(p);
-}
-void operator delete(void* const p, std::size_t) noexcept
-{
-    std::free(p);
-}
-void operator delete(void* const p, std::align_val_t) noexcept
-{
-    std::free(p);
-}
-void operator delete(void* const p, std::size_t, std::align_val_t) noexcept
-{
-    std::free(p);
-}
 
 namespace damn::core::work_graph_test
 {
@@ -302,22 +261,27 @@ TEST(WorkGraph, restartedWorkersRunOnlyNewRuns)
     init_graph(0);
 }
 
+// its allocations counted (MonitoredAllocator): a graph rebuilt over boxes no larger, and every
+//  run, allocate nothing (per step code)
 TEST_F(WorkGraphTest, rebuildsAndRunsWithoutAllocating)
 {
+    auto constexpr allocations
+        = [] { return MemoryMonitoring::COUNT("MonitoredAllocator::allocate"); };
     TestBoxes<2> const work{{{{0, 0}, {127, 63}}, {{200, 0}, {215, 15}}, {{300, 0}, {363, 63}}}};
     for (auto const cut : {Cut::slabs, Cut::blocks})
     {
         WorkGraphSetup const setup{.extent = Extent::stencil(1, 2), .cut = cut};
-        WorkGraph<2> g;
+        WorkGraph<2, MonitoredAllocator<std::byte>> g;
         g.build(work.boxes, work.spans, setup);
         g.run([](std::size_t, auto const&) {});
-        auto const before = allocations.load();
+        auto const before = allocations();
+        ASSERT_GT(before, 0u); // the first build allocated through it
         for (int step = 0; step < 3; ++step)
         {
             g.build(work.boxes, work.spans, setup);
             g.run([](std::size_t, auto const&) {});
         }
-        EXPECT_EQ(allocations.load(), before);
+        EXPECT_EQ(allocations(), before);
     }
 }
 
