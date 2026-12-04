@@ -163,8 +163,9 @@ private:
     std::array<Vector_t<Segment>, dim> segments_{};
     Vector_t<double> marginal_, before_;
     std::array<Vector_t<std::size_t>, dim> segment_of_{};
-    Vector_t<Vector_t<std::uint32_t>> later_;
-    Vector_t<std::uint32_t> counters_; // a run's, atomic_ref'd: never shrunk
+    Vector_t<std::array<std::uint32_t, 2>> edges_; // {earlier, later}: one list, so only their
+                                                   //  total sizes it, not which piece has them
+    Vector_t<std::uint32_t> counters_;             // a run's, atomic_ref'd: never shrunk
     static_assert(std::atomic_ref<std::uint32_t>::required_alignment <= alignof(std::uint32_t));
     Vector_t<std::uint32_t> ready_; // a heap, the heaviest on top
 
@@ -293,7 +294,7 @@ void WorkGraph<dim, Allocator_t>::build(std::span<Box_t const> const boxes,
                                         WorkGraphSetup const& setup, std::size_t const workers)
 {
     assert(boxes.size() == weights.size());
-    pieces.clear(), first.clear();
+    pieces.clear(), first.clear(), edges_.clear();
     double total = 0;
     for (auto const& w : weights)
         for (double const v : w)
@@ -314,16 +315,19 @@ void WorkGraph<dim, Allocator_t>::build(std::span<Box_t const> const boxes,
         order(from, setup);
     }
 
-    // later_ to after (CSR), waits counted
+    // edges_ to after (CSR) by counting, each piece's in the order found; waits counted
     waits.assign(pieces.size(), 0);
     after_from.assign(pieces.size() + 1, 0);
-    after.clear();
+    for (auto const& [i, j] : edges_)
+        ++after_from[i + 1], ++waits[j];
     for (std::size_t i = 0; i < pieces.size(); ++i)
-    {
-        for (auto const j : later_[i])
-            after.push_back(j), ++waits[j];
-        after_from[i + 1] = static_cast<std::uint32_t>(after.size());
-    }
+        after_from[i + 1] += after_from[i];
+    after.resize(edges_.size());
+    for (auto const& [i, j] : edges_)
+        after[after_from[i]++] = j; // after_from[i]: piece i's end, then shifted back
+    for (std::size_t i = pieces.size(); i > 0; --i)
+        after_from[i] = after_from[i - 1];
+    after_from[0] = 0;
     for (std::uint32_t i = 0; i < pieces.size(); ++i)
         if (waits[i] == 0)
             first.push_back(i);
@@ -440,10 +444,6 @@ void WorkGraph<dim, Allocator_t>::cut_box(std::size_t const b, Box_t const& box,
 template<std::size_t dim, typename Allocator_t>
 void WorkGraph<dim, Allocator_t>::order(std::size_t const from, WorkGraphSetup const& setup)
 {
-    if (later_.size() < pieces.size()) // never shrunk: its lists keep their room for the next build
-        later_.resize(pieces.size());
-    for (std::size_t i = from; i < pieces.size(); ++i)
-        later_[i].clear();
     int const lo = setup.extent.lo, hi = setup.extent.hi;
     int const line_extra = setup.separation == Separation::line ? setup.line.values() - 1 : 0;
     auto const meet      = [&](Box_t const& a, Box_t const& b) {
@@ -461,7 +461,8 @@ void WorkGraph<dim, Allocator_t>::order(std::size_t const from, WorkGraphSetup c
             if (meet(pieces[i].cells, pieces[j].cells))
             {
                 bool const i_first = pieces[i].gaps <= pieces[j].gaps;
-                later_[i_first ? i : j].push_back(static_cast<std::uint32_t>(i_first ? j : i));
+                auto const a = static_cast<std::uint32_t>(i), b = static_cast<std::uint32_t>(j);
+                edges_.push_back(i_first ? std::array{a, b} : std::array{b, a});
             }
 }
 

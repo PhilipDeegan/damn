@@ -4,6 +4,7 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -283,6 +284,31 @@ TEST_F(WorkGraphTest, rebuildsAndRunsWithoutAllocating)
         }
         EXPECT_EQ(allocations(), before);
     }
+}
+
+// weight moved from one box to the other: as many pieces, cut the other way round, and the meetings
+//  move between pieces: a rebuild still allocates nothing
+TEST_F(WorkGraphTest, rebuildsWithWeightMovedWithoutAllocating)
+{
+    auto constexpr allocations
+        = [] { return MemoryMonitoring::COUNT("MonitoredAllocator::allocate"); };
+    TestBoxes<1> work{{{{0}, {63}}, {{64}, {127}}}};
+    auto const weigh = [&](double const a, double const b) {
+        std::ranges::fill(work.weights[0], a);
+        std::ranges::fill(work.weights[1], b);
+    };
+    WorkGraphSetup const setup{.extent = Extent::stencil(1, 1)};
+    WorkGraph<1, MonitoredAllocator<std::byte>> g;
+    weigh(3, 1);
+    g.build(work.boxes, work.spans, setup, 2);
+    g.run([](std::size_t, auto const&) {});
+    auto const pieces = g.pieces.size();
+    auto const before = allocations();
+    weigh(1, 3);
+    g.build(work.boxes, work.spans, setup, 2);
+    g.run([](std::size_t, auto const&) {});
+    EXPECT_EQ(g.pieces.size(), pieces);
+    EXPECT_EQ(allocations(), before);
 }
 
 // the workers hold one job: a run from inside a piece, or from another thread during one, throws
