@@ -19,6 +19,7 @@
 #include <array>
 #include <cstddef>
 #include <iterator>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -27,6 +28,13 @@
 
 namespace damn::amr
 {
+// a decomposition that leaves a rank without a level 0 patch: more ranks than level 0 has blocks
+//  of detail::root_block_min cells, or whole patches (cut off) fewer than the ranks
+struct RankWithoutRootPatch : std::runtime_error
+{
+    using std::runtime_error::runtime_error;
+};
+
 template<std::size_t dim>
 struct Decompose
 {
@@ -246,6 +254,56 @@ namespace detail
             patches.push_back(p);
         return patches;
     }
+
+    // level 0's smallest block, cells per direction: the input's smallest patch by default
+    int constexpr root_block_min = 3;
+
+    // how many blocks of b cells per direction the boxes cut into (blocks_of)
+    template<std::size_t dim>
+    std::size_t blocks_in(std::vector<core::Box<int, dim>> const& boxes, int const b)
+    {
+        std::size_t n = 0;
+        for (auto const& box : boxes)
+        {
+            std::size_t k = 1;
+            for (std::size_t d = 0; d < dim; ++d)
+                k *= static_cast<std::size_t>((std::max)(1, box.shape()[d] / b));
+            n += k;
+        }
+        return n;
+    }
+
+    // cut_partition's block on level ln: a refined level's in whole coarser cells; level 0's
+    //  in.block, smaller (down to root_block_min) until its patches hold a block per rank
+    template<std::size_t dim>
+    int cut_block(Decompose<dim> const& in, int const ln, int const r,
+                  std::vector<core::Box<int, dim>> const& patches)
+    {
+        if (ln > 0)
+            return (std::max)(r, in.block / r * r);
+        int b = in.block;
+        while (b > root_block_min and blocks_in(patches, b) < in.topology.ranks.size())
+            --b;
+        return b;
+    }
+
+    // every rank holds a level 0 patch: more ranks than level 0's smallest blocks is an error
+    template<std::size_t dim>
+    Level<dim> check_root(Level<dim> level, std::vector<core::Box<int, dim>> const& boxes,
+                          std::size_t const n_ranks)
+    {
+        std::vector<bool> held(n_ranks, false);
+        for (auto const& p : level.patches)
+            held[static_cast<std::size_t>(p.rank)] = true;
+        auto const it = std::ranges::find(held, false);
+        if (it == held.end())
+            return level;
+        throw RankWithoutRootPatch(
+            "damn::amr::decompose: rank " + std::to_string(std::distance(held.begin(), it))
+            + " has no level 0 patch: " + std::to_string(n_ranks)
+            + " ranks, level 0 cuts in at most " + std::to_string(blocks_in(boxes, root_block_min))
+            + " pieces of " + std::to_string(root_block_min) + " cells a direction");
+    }
 } // namespace detail
 
 namespace detail
@@ -400,8 +458,7 @@ namespace detail
             auto const chop = [&](std::vector<Box_t> const& bs) {
                 return chop_level<dim>(in, ln, r, bs, nullptr);
             };
-            auto const b     = ln > 0 ? std::max(r, in.block / r * r) : in.block;
-            auto const block = mkn::kul::ConstArray<int, dim>(b);
+            auto const block = mkn::kul::ConstArray<int, dim>(cut_block(in, ln, r, chop(boxes[k])));
             auto const fresh = [&](std::vector<Box_t> const& rest) {
                 auto const patches = chop(rest);
                 auto const cut
@@ -513,6 +570,11 @@ decompose_level(Hierarchy<dim, Lattice> const& h, int const ln,
     };
     auto const whole_coarse
         = [&](std::vector<Box_t> const& patches) { detail::check_whole_coarse(ln, patches, r); };
+    auto const made = [&](std::vector<Box_t> const& patches, std::vector<int> const& ranks) {
+        auto level = make_level(ln, patches, ranks);
+        return ln == 0 ? detail::check_root(std::move(level), boxes, in.topology.ranks.size())
+                       : level;
+    };
 
     auto const l          = static_cast<std::size_t>(ln);
     auto const* const old = l < h.levels.size() ? &h.levels[l].patches : nullptr;
@@ -523,15 +585,14 @@ decompose_level(Hierarchy<dim, Lattice> const& h, int const ln,
         auto const patches = chop(boxes);
         whole_coarse(patches);
         if (n_ranks == 1 or !in.cut)
-            return make_level(ln, patches, curve(patches));
+            return made(patches, curve(patches));
         // cut so every rank gets work even when the largest patch is the domain; refined
         //  levels' blocks are whole coarser cells from a patch's lower corner (itself one)
-        auto const b     = ln > 0 ? std::max(r, in.block / r * r) : in.block;
-        auto const block = mkn::kul::ConstArray<int, dim>(b);
+        auto const block = mkn::kul::ConstArray<int, dim>(detail::cut_block(in, ln, r, patches));
         auto const cut
             = cut_partition(patches, block, in.weigh(ln, blocks(patches, block)), capacity);
         whole_coarse(cut.boxes);
-        return make_level(ln, cut.boxes, cut.ranks);
+        return made(cut.boxes, cut.ranks);
     }
 
     using Patches     = std::vector<Patch<dim>>;
@@ -556,7 +617,7 @@ decompose_level(Hierarchy<dim, Lattice> const& h, int const ln,
     if (in.spill >= 0)
         ranks = amr::spill(patches, ranks, in.weigh(ln, patches), in.topology, in.spill);
     whole_coarse(patches);
-    return make_level(ln, patches, ranks);
+    return made(patches, ranks);
 }
 
 
@@ -569,10 +630,16 @@ decompose(Hierarchy<dim, Lattice> h, int const from,
     if (static_cast<std::size_t>(from) > h.levels.size())
         throw std::runtime_error("damn::amr::decompose: level " + std::to_string(from)
                                  + " without its coarser level");
-    if (in.partition == "finest" and in.cut and in.topology.ranks.size() > 1)
-        return detail::finest_in_pieces(h, from, boxes, in);
     if (in.partition == "finest" or in.partition == "aligned")
-        return detail::decompose_together(h, from, boxes, in);
+    {
+        auto levels = in.partition == "finest" and in.cut and in.topology.ranks.size() > 1
+                          ? detail::finest_in_pieces(h, from, boxes, in)
+                          : detail::decompose_together(h, from, boxes, in);
+        if (from == 0 and !levels.empty())
+            levels.front() = detail::check_root(std::move(levels.front()), boxes.front(),
+                                                in.topology.ranks.size());
+        return levels;
+    }
     std::vector<Level<dim>> out;
     for (std::size_t k = 0; k < boxes.size(); ++k)
     {

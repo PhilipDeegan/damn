@@ -13,6 +13,8 @@
 #include <numeric>
 #include <set>
 #include <stdexcept>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace damn::amr
@@ -82,6 +84,52 @@ TEST(Decompose, LevelsCutsOnePatchForEveryRank)
     for (auto const& p : level.patches)
         cells += p.box.size();
     EXPECT_EQ(cells, h.domain.size());
+}
+
+TEST(Decompose, LevelZeroCutsSmallerBlocksForEveryRank)
+{
+    for (int const side : {6, 8, 14}) // blocks of 3, 4 and 7: 8 / 2: a rank a block
+    {
+        auto const h        = hierarchy(box(0, 0, side - 1, side - 1));
+        auto const topology = single_node(4);
+        for (std::string const partition : {"levels", "finest"})
+        {
+            Decompose<2> const in{topology, by_cells(), {side, side}, partition};
+            auto const levels = decompose(h, 0, {{h.domain}}, in);
+            std::set<int> ranks;
+            std::size_t cells = 0;
+            for (auto const& p : levels[0].patches)
+            {
+                ranks.insert(p.rank);
+                cells += p.box.size();
+                for (std::size_t d = 0; d < 2; ++d)
+                    EXPECT_GE(p.box.shape()[d], 3) << side << " " << partition;
+            }
+            EXPECT_EQ(ranks.size(), 4u) << side << " " << partition;
+            EXPECT_EQ(cells, h.domain.size());
+        }
+    }
+}
+
+TEST(Decompose, MoreRanksThanLevelZeroBlocksOfThreeThrows)
+{
+    // 6 x 6: 4 blocks of 3 x 3; 5 x 5: one (a direction under 6 cells stays whole)
+    for (auto const& [side, n_ranks] : {std::pair{6, 5}, std::pair{5, 2}})
+    {
+        auto const h        = hierarchy(box(0, 0, side - 1, side - 1));
+        auto const topology = single_node(n_ranks);
+        for (std::string const partition : {"levels", "finest"})
+        {
+            Decompose<2> const in{topology, by_cells(), {side, side}, partition};
+            EXPECT_THROW((void)decompose(h, 0, {{h.domain}}, in), std::runtime_error)
+                << side << " " << partition;
+            EXPECT_THROW((void)decompose_level(h, 0, {h.domain}, in), std::runtime_error);
+        }
+    }
+    auto const h = hierarchy(box(0, 0, 15, 15));
+    Decompose<2> uncut{single_node(2), by_cells(), {16, 16}}; // one whole patch: one rank
+    uncut.cut = false;
+    EXPECT_THROW((void)decompose_level(h, 0, {h.domain}, uncut), std::runtime_error);
 }
 
 TEST(Decompose, RefinedLevelsCutInWholeCoarseCells)
