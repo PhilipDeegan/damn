@@ -51,8 +51,9 @@ on it, runs the first it releases itself and makes the others ready. A worker wi
 yields until every piece is done. An exception from `fn` is rethrown from `run` after every piece
 has run.
 
-`build` sizes everything a run uses: `run` does not allocate, and a graph is reused every step
-until the boxes or their weights change enough to rebuild.
+`build` sizes everything a run uses, and keeps what it sized: `run` does not allocate, nor does a
+rebuild over as many boxes and pieces or fewer, so a graph can be rebuilt every step from the
+weights of the moment.
 
 ## Measuring
 

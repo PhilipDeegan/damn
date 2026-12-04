@@ -156,7 +156,8 @@ private:
 
     // reused from build to build
     std::array<std::vector<Segment>, dim> segments_{};
-    std::vector<double> marginal_;
+    std::vector<double> marginal_, before_;
+    std::array<std::vector<std::size_t>, dim> segment_of_{};
     std::vector<std::vector<std::uint32_t>> later_;
     std::unique_ptr<std::atomic<std::uint32_t>[]> counters_;
     std::size_t counters_size_ = 0;
@@ -375,7 +376,6 @@ void WorkGraph<dim>::cut_box(std::size_t const b, Box_t const& box,
         }
 
     // each axis' segments from the weight along it (the other axes summed)
-    std::vector<double> before;
     for (std::size_t a = 0; a < dim; ++a)
     {
         auto& segs = segments_[a];
@@ -385,7 +385,7 @@ void WorkGraph<dim>::cut_box(std::size_t const b, Box_t const& box,
             for (std::size_t c = 0; c < weights.size(); ++c)
                 marginal_[c / stride[a] % static_cast<std::size_t>(shape[a])] += weights[c];
             int const gap = gap_cells(setup, a == dim - 1);
-            if (cut_axis(marginal_, cuts[a], gap, gap, before, segs))
+            if (cut_axis(marginal_, cuts[a], gap, gap, before_, segs))
                 continue;
         }
         segs.assign(1, Segment{0, shape[a], false});
@@ -413,20 +413,19 @@ void WorkGraph<dim>::cut_box(std::size_t const b, Box_t const& box,
     }
 
     // their weights, one pass over the cells
-    std::array<std::vector<std::size_t>, dim> segment_of{};
     for (std::size_t a = 0; a < dim; ++a)
     {
-        segment_of[a].resize(static_cast<std::size_t>(shape[a]));
+        segment_of_[a].resize(static_cast<std::size_t>(shape[a]));
         for (std::size_t s = 0; s < segments_[a].size(); ++s)
             for (int i = 0; i < segments_[a][s].count; ++i)
-                segment_of[a][static_cast<std::size_t>(segments_[a][s].first + i)] = s;
+                segment_of_[a][static_cast<std::size_t>(segments_[a][s].first + i)] = s;
     }
     for (std::size_t c = 0; c < weights.size(); ++c)
     {
         std::size_t piece = 0;
         for (std::size_t a = 0; a < dim; ++a)
             piece = piece * segments_[a].size()
-                    + segment_of[a][c / stride[a] % static_cast<std::size_t>(shape[a])];
+                    + segment_of_[a][c / stride[a] % static_cast<std::size_t>(shape[a])];
         pieces[from + piece].weight += weights[c];
     }
 }
@@ -437,7 +436,8 @@ void WorkGraph<dim>::cut_box(std::size_t const b, Box_t const& box,
 template<std::size_t dim>
 void WorkGraph<dim>::order(std::size_t const from, WorkGraphSetup const& setup)
 {
-    later_.resize(pieces.size());
+    if (later_.size() < pieces.size()) // never shrunk: its lists keep their room for the next build
+        later_.resize(pieces.size());
     for (std::size_t i = from; i < pieces.size(); ++i)
         later_[i].clear();
     int const lo = setup.extent.lo, hi = setup.extent.hi;
