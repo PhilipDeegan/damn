@@ -31,6 +31,8 @@ axis contiguous), e.g. particles a cell.
 | `cut` | `slabs` across `axis`, or `blocks` across every axis (the axis with the longest items cut next) |
 | `items_a_share` | a box over a worker's share of the total weight is cut in this many items a share, 2 by default |
 
+A box no heavier than a worker's share is one piece, its weight its cells' sum: no other pass over
+its cells.
 A box is cut where its weight, summed over the other axes, splits evenly. Between neighbouring
 items on a cut axis sits a remainder of `lo + hi` cells (`line / value_bytes + lo + hi - 1` on the
 contiguous axis for line separation); a point extent has none, its items touch. Items and
