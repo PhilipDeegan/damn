@@ -2,6 +2,8 @@
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/sys/monitoring.hpp"
 
+#include "mkn/kul/span.hpp"
+
 #include "gtest/gtest.h"
 
 #include <algorithm>
@@ -9,6 +11,7 @@
 #include <atomic>
 #include <cstddef>
 #include <exception>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <thread>
@@ -235,6 +238,36 @@ TEST_F(WorkGraphTest, rethrowsAfterEveryPieceIsTaken)
     }),
                  std::runtime_error);
     EXPECT_EQ(ran.load(), g.pieces.size());
+}
+
+TEST_F(WorkGraphTest, groupedBoxesShareStorageWhereTheyMeet)
+{
+    // 1D: group 0 two tiles of one patch side by side ([0, 3], [4, 7]: tile 0's deposit reaches
+    //  node 4, tile 1's), group 1 a box over the same cells ([0, 3]) in storage of its own
+    std::vector<Box<int, 1>> const boxes{{{0}, {3}}, {{4}, {7}}, {{0}, {3}}};
+    auto const layout = std::make_shared<mkn::kul::NestedSpanLayout<2> const>(
+        std::array<std::vector<std::size_t>, 1>{std::vector<std::size_t>{2, 1}},
+        std::vector<std::size_t>{4, 4, 4});
+    std::vector<double> const ones(layout->size(), 1.);
+    mkn::kul::NestedSpanSet<double const, 2> const weights{ones.data(), layout};
+
+    WorkGraph<1> g;
+    g.build(boxes, weights, {.extent = Extent::stencil(0, 1)}, 3);
+    ASSERT_EQ(g.pieces.size(), 3u); // light boxes: a piece each
+    EXPECT_EQ(g.waits[0], 0u);
+    EXPECT_EQ(g.waits[1], 1u) << "the patch's second tile waits for its neighbour";
+    EXPECT_EQ(g.waits[2], 0u) << "another group's box waits for nothing";
+
+    // and runs as one: each tile adds its cells' weights to the nodes its extent reaches
+    std::vector<int> patch(9, 0), other(5, 0);
+    g.run([&](std::size_t const b, auto const& cells) {
+        auto& nodes = b < 2 ? patch : other;
+        for (int c = cells.lower[0]; c <= cells.upper[0]; ++c)
+            ++nodes[c], ++nodes[c + 1];
+    });
+    std::vector<int> const both{1, 2, 2, 2, 2, 2, 2, 2, 1};
+    EXPECT_EQ(patch, both);
+    EXPECT_EQ(other, (std::vector<int>{1, 2, 2, 2, 1}));
 }
 
 TEST(WorkGraph, runsOnTheCallingThreadWithoutWorkers)

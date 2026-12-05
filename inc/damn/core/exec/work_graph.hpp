@@ -9,6 +9,7 @@
 #include "damn/core/geometry/box.hpp"
 
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
+#include "mkn/kul/span.hpp"
 
 #include <algorithm>
 #include <array>
@@ -27,6 +28,7 @@
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace damn::core
@@ -134,8 +136,17 @@ struct WorkGraph
     };
 
     // pieces of every box, and what each waits for: weights[p] is a weight a cell of boxes[p],
-    //  C order (the last axis contiguous)
+    //  C order (the last axis contiguous). Each box its own storage: pieces of different boxes
+    //  never wait for each other
     void build(std::span<Box_t const> boxes, std::span<std::span<double const> const> weights,
+               WorkGraphSetup const& setup, std::size_t workers = GraphWorkers::INSTANCE().size());
+
+    // the same over boxes in groups sharing storage (a patch's tiles over its fields): weights'
+    //  level 0 the groups, level 1 a leaf a box (boxes in leaf order), its weights a cell. Pieces
+    //  of a group's boxes are ordered where they meet, as one box's are
+    template<typename SIZE>
+    void build(std::span<Box_t const> boxes,
+               mkn::kul::NestedSpanSet<double const, 2, SIZE> const& weights,
                WorkGraphSetup const& setup, std::size_t workers = GraphWorkers::INSTANCE().size());
 
     // fn(box, cells) for every piece, on the graph workers; rethrows the first exception after
@@ -159,6 +170,9 @@ private:
     void cut_box(std::size_t b, Box_t const& box, std::span<double const> weights, double weight,
                  std::size_t items, WorkGraphSetup const& setup);
     void order(std::size_t from, WorkGraphSetup const& setup);
+    // group(g): group g's boxes [first, last); weight(b): box b's weights a cell
+    void build_(std::span<Box_t const> boxes, std::size_t groups, auto const& group,
+                auto const& weight, WorkGraphSetup const& setup, std::size_t workers);
 
     // reused from build to build
     std::array<Vector_t<Segment>, dim> segments_{};
@@ -295,24 +309,59 @@ void WorkGraph<dim, Allocator_t>::build(std::span<Box_t const> const boxes,
                                         WorkGraphSetup const& setup, std::size_t const workers)
 {
     assert(boxes.size() == weights.size());
+    build_(
+        boxes, boxes.size(),
+        [](std::size_t const g) { return std::pair<std::size_t, std::size_t>{g, g + 1}; },
+        [&](std::size_t const b) { return weights[b]; }, setup, workers);
+}
+
+template<std::size_t dim, typename Allocator_t>
+template<typename SIZE>
+void WorkGraph<dim, Allocator_t>::build(
+    std::span<Box_t const> const boxes,
+    mkn::kul::NestedSpanSet<double const, 2, SIZE> const& weights, WorkGraphSetup const& setup,
+    std::size_t const workers)
+{
+    auto const& layout = weights.layout();
+    assert(boxes.size() == layout.nodes(1));
+    build_(
+        boxes, layout.nodes(0), [&](std::size_t const g) { return layout.children(0, g); },
+        [&](std::size_t const b) {
+            auto const leaf = weights.span(1, b);
+            return std::span<double const>{leaf.data(), static_cast<std::size_t>(leaf.size())};
+        },
+        setup, workers);
+}
+
+template<std::size_t dim, typename Allocator_t>
+void WorkGraph<dim, Allocator_t>::build_(std::span<Box_t const> const boxes,
+                                         std::size_t const groups, auto const& group,
+                                         auto const& weight, WorkGraphSetup const& setup,
+                                         std::size_t const workers)
+{
     pieces.clear(), first.clear(), edges_.clear();
     double total = 0;
-    for (auto const& w : weights)
-        for (double const v : w)
+    for (std::size_t b = 0; b < boxes.size(); ++b)
+        for (double const v : weight(b))
             total += v;
     double const share = total / static_cast<double>(std::max<std::size_t>(1, workers));
-    for (std::size_t p = 0; p < boxes.size(); ++p)
+    for (std::size_t g = 0; g < groups; ++g)
     {
-        assert(weights[p].size() == boxes[p].size());
-        double w = 0;
-        for (double const v : weights[p])
-            w += v;
-        std::size_t const items
-            = workers > 1 and w > share
-                  ? static_cast<std::size_t>(std::ceil(setup.items_a_share * w / share))
-                  : 1;
-        std::size_t const from = pieces.size();
-        cut_box(p, boxes[p], weights[p], w, items, setup);
+        auto const [lo, hi]    = group(g);
+        std::size_t const from = pieces.size(); // the group's pieces, ordered together
+        for (std::size_t b = lo; b < hi; ++b)
+        {
+            auto const w_b = weight(b);
+            assert(w_b.size() == boxes[b].size());
+            double w = 0;
+            for (double const v : w_b)
+                w += v;
+            std::size_t const items
+                = workers > 1 and w > share
+                      ? static_cast<std::size_t>(std::ceil(setup.items_a_share * w / share))
+                      : 1;
+            cut_box(b, boxes[b], w_b, w, items, setup);
+        }
         order(from, setup);
     }
 
