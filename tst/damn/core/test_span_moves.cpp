@@ -122,8 +122,8 @@ TEST(Staging, refuses_sizes_past_size_t)
 TEST(SpanMoves, a_wave_holds_no_move_onto_its_own_sources)
 {
     auto block = iota(9);
-    std::vector moves{SpanMove<double>{at(block, 0, 3), at(block, 3, 3)},
-                      SpanMove<double>{at(block, 6, 3), at(block, 0, 3)}};
+    std::vector moves{SpanMove<double>{as_const(at(block, 0, 3)), at(block, 3, 3)},
+                      SpanMove<double>{as_const(at(block, 6, 3)), at(block, 0, 3)}};
     std::vector<SpanMove<double>> wave;
     detail::take_wave(moves, wave);
     ASSERT_EQ(wave.size(), 1u);
@@ -198,14 +198,14 @@ TYPED_TEST_SUITE(SpanMovesTest, Specs, );
 TYPED_TEST(SpanMovesTest, shifts_either_way)
 {
     auto block = this->iota(10); // [0 1 2] [3 4] up by 2 and 2: the second first
-    this->run({{this->at(block, 0, 3), this->at(block, 2, 3)},
-               {this->at(block, 3, 2), this->at(block, 5, 2)}});
+    this->run({{as_const(this->at(block, 0, 3)), this->at(block, 2, 3)},
+               {as_const(this->at(block, 3, 2)), this->at(block, 5, 2)}});
     EXPECT_EQ(this->values(block, 2, 3), (std::vector<double>{0, 1, 2}));
     EXPECT_EQ(this->values(block, 5, 2), (std::vector<double>{3, 4}));
 
     auto down = this->iota(10);
-    this->run({{this->at(down, 4, 3), this->at(down, 1, 3)},
-               {this->at(down, 7, 2), this->at(down, 4, 2)}});
+    this->run({{as_const(this->at(down, 4, 3)), this->at(down, 1, 3)},
+               {as_const(this->at(down, 7, 2)), this->at(down, 4, 2)}});
     EXPECT_EQ(this->values(down, 1, 3), (std::vector<double>{4, 5, 6}));
     EXPECT_EQ(this->values(down, 4, 2), (std::vector<double>{7, 8}));
 }
@@ -214,14 +214,14 @@ TYPED_TEST(SpanMovesTest, a_cycle_through_the_swap)
 {
     auto block = this->iota(5); // [0 1] [2 3 4] -> [2 3 4] [0 1]
     auto swap  = this->filled(3, 0);
-    this->run({{this->at(block, 0, 2), this->at(block, 3, 2)},
-               {this->at(block, 2, 3), this->at(block, 0, 3)}},
+    this->run({{as_const(this->at(block, 0, 2)), this->at(block, 3, 2)},
+               {as_const(this->at(block, 2, 3)), this->at(block, 0, 3)}},
               mkn::kul::SpanSet<double>{{this->at(swap, 0, 3)}});
     EXPECT_EQ(this->values(block, 0, 5), (std::vector<double>{2, 3, 4, 0, 1}));
 
     auto again = this->iota(5); // no swap: a block of its own
-    this->run({{this->at(again, 0, 2), this->at(again, 3, 2)},
-               {this->at(again, 2, 3), this->at(again, 0, 3)}});
+    this->run({{as_const(this->at(again, 0, 2)), this->at(again, 3, 2)},
+               {as_const(this->at(again, 2, 3)), this->at(again, 0, 3)}});
     EXPECT_EQ(this->values(again, 0, 5), (std::vector<double>{2, 3, 4, 0, 1}));
 }
 
@@ -229,9 +229,9 @@ TYPED_TEST(SpanMovesTest, a_cycle_through_the_swap)
 TYPED_TEST(SpanMovesTest, a_cycle_another_move_waits_on)
 {
     auto block = this->iota(10);
-    this->run({{this->at(block, 8, 1), this->at(block, 0, 1)},
-               {this->at(block, 0, 2), this->at(block, 3, 2)},
-               {this->at(block, 3, 2), this->at(block, 1, 2)}});
+    this->run({{as_const(this->at(block, 8, 1)), this->at(block, 0, 1)},
+               {as_const(this->at(block, 0, 2)), this->at(block, 3, 2)},
+               {as_const(this->at(block, 3, 2)), this->at(block, 1, 2)}});
     EXPECT_EQ(this->values(block, 0, 1), (std::vector<double>{8}));
     EXPECT_EQ(this->values(block, 1, 2), (std::vector<double>{3, 4}));
     EXPECT_EQ(this->values(block, 3, 2), (std::vector<double>{0, 1}));
@@ -244,16 +244,16 @@ TYPED_TEST(SpanMovesTest, large_on_the_pools)
     std::size_t constexpr n = std::size_t{1} << 20; // 8 MiB a move
     auto from               = this->iota(3 * n);
     auto to                 = this->filled(3 * n, -1);
-    this->run({{this->at(from, 0, n), this->at(to, 2 * n, n)},
-               {this->at(from, n, 2 * n), this->at(to, 0, 2 * n)}});
+    this->run({{as_const(this->at(from, 0, n)), this->at(to, 2 * n, n)},
+               {as_const(this->at(from, n, 2 * n)), this->at(to, 0, 2 * n)}});
     for (std::size_t i = 0; i < n; ++i)
         ASSERT_EQ(to[2 * n + i], static_cast<double>(i)) << i;
     for (std::size_t i = 0; i < 2 * n; ++i)
         ASSERT_EQ(to[i], static_cast<double>(n + i)) << i;
 
     auto block = this->iota(3 * n); // [A][B B] -> [B B][A]: a cycle, through swap
-    this->run({{this->at(block, 0, n), this->at(block, 2 * n, n)},
-               {this->at(block, n, 2 * n), this->at(block, 0, 2 * n)}});
+    this->run({{as_const(this->at(block, 0, n)), this->at(block, 2 * n, n)},
+               {as_const(this->at(block, n, 2 * n)), this->at(block, 0, 2 * n)}});
     for (std::size_t i = 0; i < 2 * n; ++i)
         ASSERT_EQ(block[i], static_cast<double>(n + i)) << i;
     for (std::size_t i = 0; i < n; ++i)
@@ -266,8 +266,8 @@ TYPED_TEST(SpanMovesTest, a_wave_keeps_its_own_sources)
     Pools const pools{2, 2};
     std::size_t constexpr n = std::size_t{1} << 20;
     auto block              = this->iota(3 * n);
-    this->run({{this->at(block, 0, n), this->at(block, n, n)},
-               {this->at(block, 2 * n, n), this->at(block, 0, n)}});
+    this->run({{as_const(this->at(block, 0, n)), this->at(block, n, n)},
+               {as_const(this->at(block, 2 * n, n)), this->at(block, 0, n)}});
     for (std::size_t i = 0; i < n; ++i)
     {
         ASSERT_EQ(block[n + i], static_cast<double>(i)) << i;
@@ -281,7 +281,7 @@ TYPED_TEST(SpanMovesTest, construct_run_join)
     static constexpr auto spec = TestFixture::spec;
     auto from                  = this->iota(4);
     auto to                    = this->filled(4, -1);
-    SpanMoves<double, spec> moves{{{this->at(from, 0, 4), this->at(to, 0, 4)}}};
+    SpanMoves<double, spec> moves{{{as_const(this->at(from, 0, 4)), this->at(to, 0, 4)}}};
     EXPECT_EQ(this->values(to, 0, 4), std::vector<double>(4, -1));
     moves().join();
     EXPECT_EQ(this->values(to, 0, 4), (std::vector<double>{0, 1, 2, 3}));
@@ -294,8 +294,8 @@ TYPED_TEST(SpanMovesTest, destruction_waits_for_its_own_blocks)
     static constexpr auto spec = TestFixture::spec;
     auto block                 = this->iota(5);
     {
-        SpanMoves<double, spec> moves{{{this->at(block, 0, 2), this->at(block, 3, 2)},
-                                       {this->at(block, 2, 3), this->at(block, 0, 3)}}};
+        SpanMoves<double, spec> moves{{{as_const(this->at(block, 0, 2)), this->at(block, 3, 2)},
+                                       {as_const(this->at(block, 2, 3)), this->at(block, 0, 3)}}};
         moves();
     }
     EXPECT_EQ(this->values(block, 0, 5), (std::vector<double>{2, 3, 4, 0, 1}));
@@ -317,7 +317,8 @@ TEST(SpanMoves, temporaries_of_any_size_in_the_swap)
         auto const at = [&](std::size_t const o, std::size_t const n) {
             return mkn::kul::Span<V3>{block.data() + o, n};
         };
-        SpanMoves<V3> moves{{{at(0, 2), at(3, 2)}, {at(2, 3), at(0, 3)}}, // [0 1][2 3 4] swapped
+        SpanMoves<V3> moves{{{as_const(at(0, 2)), at(3, 2)},
+                             {as_const(at(2, 3)), at(0, 3)}}, // [0 1][2 3 4] swapped
                             mkn::kul::SpanSet<V3>{{mkn::kul::Span<V3>{swap.data() + offset, 3}}}};
         moves().join();
         EXPECT_FALSE(moves.allocated()) << offset;
@@ -332,8 +333,8 @@ TYPED_TEST(SpanMovesTest, across_blocks_and_in_place)
 {
     auto from = this->iota(4);
     auto to   = this->filled(4, -1);
-    this->run({{this->at(from, 0, 4), this->at(to, 0, 4)},
-               {this->at(from, 1, 2), this->at(from, 1, 2)}}); // in place
+    this->run({{as_const(this->at(from, 0, 4)), this->at(to, 0, 4)},
+               {as_const(this->at(from, 1, 2)), this->at(from, 1, 2)}}); // in place
     EXPECT_EQ(this->values(to, 0, 4), (std::vector<double>{0, 1, 2, 3}));
     EXPECT_EQ(this->values(from, 0, 4), (std::vector<double>{0, 1, 2, 3}));
 }

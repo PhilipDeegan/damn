@@ -29,11 +29,12 @@
 
 namespace damn::core::mem
 {
-// from's values end in to: the same size
+// from's values end in to: the same size; from only read
 template<typename T>
 struct SpanMove
 {
-    mkn::kul::Span<T> from, to;
+    mkn::kul::Span<T const> from;
+    mkn::kul::Span<T> to;
 };
 
 } // namespace damn::core::mem
