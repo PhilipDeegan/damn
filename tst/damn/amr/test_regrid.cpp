@@ -118,6 +118,27 @@ TEST(Regrid, ontoLargerPatches)
     EXPECT_EQ(domain_items(r.ld), 48u);
 }
 
+// each old patch's items adopted by one local transfer, its last (the most cells): the new
+//  patches each take an old patch's storage, the items still each in their patch once
+TEST(Regrid, oneTransferAdoptsEachOldPatchsItems)
+{
+    Regrid r;
+    auto const old_patches = r.ld.data.size();
+    toy::adoptions         = 0;
+    auto const level       = make_level(0, chop(r.h.domain, {8, 3}));
+    r.onto(level);
+    // an adoption per old patch (each has a local unshifted transfer here) and per resource of
+    //  items a regrid moves
+    std::size_t resources = 0;
+    detail::for_each_regridded<2>(r.ld.data.front(), [&](std::string_view, auto& res) {
+        resources += CellItemData<std::decay_t<decltype(res)>, 2>;
+    });
+    ASSERT_GT(resources, 0u);
+    EXPECT_EQ(toy::adoptions, old_patches * resources);
+    EXPECT_EQ(check(r.h, r.ld), 0u);
+    EXPECT_EQ(domain_items(r.ld), 48u);
+}
+
 TEST(Regrid, sameBoxesKeepTheirData)
 {
     Regrid r;

@@ -145,6 +145,18 @@ void append_from(R& dst, S const& src, core::Box<int, dim> const& box,
     }
 }
 
+// src's items whose cell + shift is in box into dst, src read no more after (a regrid's last
+//  transfer from it): its storage free to take, adopt_items_from(dst, src, box, shift) where the
+//  resource has one (e.g. reusing src's arrays), else append_from
+template<std::size_t dim, typename R>
+void adopt_from(R& dst, R& src, core::Box<int, dim> const& box, core::Point<int, dim> const& shift)
+{
+    if constexpr (requires { adopt_items_from(dst, src, box, shift); })
+        adopt_items_from(dst, src, box, shift);
+    else
+        append_from(dst, src, box, shift);
+}
+
 // after appending to dst (a copy, a regrid), once
 template<typename R>
 void appended(R& dst)
