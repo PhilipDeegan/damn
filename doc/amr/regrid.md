@@ -66,9 +66,11 @@ follows), each freed once its data is copied or packed; a new patch is made when
 arrives. The peak is about the old level, not the old and the new together.
 
 An old patch's transfers to other ranks and its other local ones come first. The local unshifted
-transfer with the most cells comes last and adopts the items (`cell_items::adopt_from`): the old
-patch is not read after it, so a resource with `adopt_items_from` can take its storage instead of
-copying. A kept patch adopts nothing: its data lives on.
+transfer with the most cells, if it has one, comes last and adopts the items
+(`cell_items::adopt_from`): the old patch is not read after it, so a resource with
+`adopt_items_from` can take its storage instead of copying. An old patch without one (its
+transfers all to other ranks, or shifted) adopts nothing, its items copied or packed, as does a
+kept patch: its data lives on.
 
 A kept old patch's data is already in its new patch, so its transfers (border points of the new
 patches touching it) read from there.
