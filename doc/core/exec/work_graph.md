@@ -5,6 +5,13 @@ boxes, and a box heavier than one worker's share spread over several workers. Ea
 own storage only; within a box, work on a cell writes the nodes its `Extent` reaches. A level's
 patches, a patch's tiles: whatever the boxes are, the graph only sees cells and their weights.
 
+Boxes may share storage in groups: `build(boxes, weights)` with `weights` a
+`mkn::kul::NestedSpanSet<double const, 2>`, its level 0 the groups and level 1 a leaf a box (the
+boxes in leaf order, a leaf its box's weights a cell). A patch's tiles over the patch's untiled
+fields are a group. The pieces of a group's boxes are ordered where they meet, as the pieces of one
+box are; pieces of different groups never wait for each other, whatever their cells. The flat
+`build(boxes, spans)` is every box a group of its own.
+
 ## Workers
 
 `init_graph(n)` starts `n` threads once (at the user's static initialization, `n` = the threads

@@ -10,6 +10,8 @@
 
 #include "BS_thread_pool.hpp"
 
+#include "mkn/kul/lang/cpp/compiler/def.hpp"
+
 #include <cassert>
 #include <chrono>
 #include <cstddef>
@@ -67,12 +69,17 @@ struct ThreadPool
             thread_pools.emplace_back(std::make_shared<Pool>(threads_per_pool));
     }
 
-    // joins and destroys every pool's threads, configure() is needed before further use
+    // joins and destroys every pool's threads, configure() is needed before further use. A task's
+    //  exception no sync() took is dropped: the next runs start clean
     void stop()
     {
         thread_pools.clear(); // BS's destructor waits for queued tasks, then joins
         pool_idx = 0;
+        std::scoped_lock lock{error_mutex_};
+        error_ = nullptr;
     }
+
+    MKN_KUL_FN_SIG_RET bool running() const { return !thread_pools.empty(); }
 
     static ThreadPool& INSTANCE()
     {

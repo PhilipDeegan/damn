@@ -36,8 +36,8 @@ namespace damn::amr
 struct RegridGhosts
 {
     int reach = 0;
-    std::vector<std::string> fields{};    // BoxData resources
-    std::vector<std::string> items{};     // CellItemData resources
+    std::vector<std::string> fields{}; // BoxData resources
+    std::vector<std::string> items{};  // CellItemData resources
 
     MKN_KUL_FN_SIG_RET bool field(std::string_view const name) const
     {
@@ -261,19 +261,26 @@ namespace detail
         });
     }
 
+    // adopt: src read no more after (its last transfer here): its items' storage free to take
+    //  (cell_items::adopt_from)
     template<std::size_t dim, typename PatchData>
     void copy_transfer(RegridMap<dim> const& map, Transfer<dim> const& t, PatchData& src,
-                       PatchData& dst)
+                       PatchData& dst, bool const adopt = false)
     {
         for_each_regridded<dim>(dst, [&](std::string_view const name, auto& d) {
             using R          = std::decay_t<decltype(d)>;
-            bool const found = with_resource(src, name, [&](auto const& s) {
+            bool const found = with_resource(src, name, [&](auto& s) {
                 if constexpr (std::is_same_v<std::decay_t<decltype(s)>, R>)
                 {
                     if constexpr (CellItemData<R, dim>)
                     {
                         if (auto const cells = transfer_cells(map, t, name, d))
-                            cell_items::append_from(d, s, *cells, t.shift);
+                        {
+                            if (adopt)
+                                cell_items::adopt_from(d, s, *cells, t.shift);
+                            else
+                                cell_items::append_from(d, s, *cells, t.shift);
+                        }
                     }
                     else
                         for (auto const& box : transfer_points(map, t, name, d))
@@ -341,10 +348,30 @@ namespace detail
                                 : (kept_into[s] != not_local ? &*news[kept_into[s]] : nullptr);
             if (!src)
                 continue;
-            for (auto const* t : from[s])
+            // the local transfer adopting the old data (its items' storage), last: the one with
+            //  the most cells, unshifted; none from a kept patch (its data lives on)
+            auto& ts = from[s];
+            if (olds[s])
             {
+                auto const unshifted = [](auto const* t) {
+                    return t->dst != not_local and t->shift == core::Point<int, dim>{};
+                };
+                auto const cells    = [](auto const* t) { return t->cells ? t->cells->size() : 0; };
+                std::size_t adopter = ts.size();
+                for (std::size_t i = 0; i < ts.size(); ++i)
+                    if (unshifted(ts[i])
+                        and (adopter == ts.size() or cells(ts[i]) > cells(ts[adopter])))
+                        adopter = i;
+                if (adopter < ts.size())
+                    std::rotate(ts.begin() + adopter, ts.begin() + adopter + 1, ts.end());
+            }
+            for (std::size_t i = 0; i < ts.size(); ++i)
+            {
+                auto const* t    = ts[i];
+                bool const adopt = olds[s] and i + 1 == ts.size() and t->dst != not_local
+                                   and t->shift == core::Point<int, dim>{};
                 if (t->dst != not_local)
-                    copy_transfer(map, *t, *src, make_new(t->dst));
+                    copy_transfer(map, *t, *src, make_new(t->dst), adopt);
                 else
                     send(*t, *src, make_new);
             }
