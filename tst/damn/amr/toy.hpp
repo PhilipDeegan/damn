@@ -110,6 +110,26 @@ inline void append(Particles& p, Item item, Point2 const& shift)
     p.items.push_back(item);
 }
 
+// a regrid's last transfer from src (cell_items::adopt_from): src's storage taken where dst is
+//  still empty (as a tiled layout reuses an old tile), the items outside box dropped (earlier
+//  transfers took them); else appended. adoptions counts the calls
+inline std::size_t adoptions = 0;
+inline void adopt_items_from(Particles& dst, Particles& src, Box2 const& box, Point2 const& shift)
+{
+    ++adoptions;
+    auto const outside = [&](Item const& item) { return !isIn(cell(item) + shift, box); };
+    if (!dst.items.empty())
+    {
+        for (auto const& item : src.items)
+            if (!outside(item))
+                append(dst, item, shift);
+        return;
+    }
+    std::erase_if(src.items, outside);
+    dst.items = std::move(src.items);
+    src.items.clear();
+}
+
 // counts the PatchData alive (not moved from), and the most at once: regrid's memory tests
 struct Tracker
 {
