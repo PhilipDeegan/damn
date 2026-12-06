@@ -20,5 +20,8 @@ A program using a part of damn calls that part's node or leaf. A namespace's ids
 resets. A node walks its enum with `for_each_id<E>` (the values 0 .. `E::count` - 1): the
 declaration order is the reset order, threads first, as a joined thread touches nothing after.
 
-damn's state is per binary: a shared library loaded apart (a python module, `RTLD_LOCAL`) has its
-own, and resets it itself.
+damn's singletons (`GraphWorkers::INSTANCE()`, `ThreadPool::INSTANCE()`) are function-local
+statics in headers: a shared library loaded on its own (a python module, `RTLD_LOCAL`) has its own
+copy where they bind as global symbols (`nm -D`: `B`), and shares one where they bind as
+`STB_GNU_UNIQUE` (`u`). A reset is idempotent, so a host resets every library it loaded
+(plamn: each simulator module), and either way every copy is reset.

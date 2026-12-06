@@ -3,7 +3,9 @@
 
 // built threaded and synchronous (DAMN_THREAD_POOL_SYNC): the same results either way
 
+#include "damn/core/exec/reset.hpp"
 #include "damn/core/exec/thread_pool.hpp"
+#include "damn/core/reset_ids.hpp"
 
 #include "gtest/gtest.h"
 
@@ -64,6 +66,20 @@ TEST(ThreadPool, aTaskExceptionIsRethrownOnSync)
     tp.async([] { throw std::runtime_error("task"); });
     EXPECT_THROW(tp.sync(), std::runtime_error);
     EXPECT_NO_THROW(tp.sync()); // once
+}
+
+// a reset drops a task's exception no sync() took: the next setup's runs start clean
+TEST(ThreadPool, aResetDropsAnUnsyncedTaskException)
+{
+    Pools pools;
+    auto& tp = ThreadPool::INSTANCE();
+    tp.async([] { throw std::runtime_error("task"); });
+    reset<Reset::pool_threads>();
+    tp.configure(3, 2);
+    std::atomic<int> ran{0};
+    tp.async([&] { ++ran; });
+    EXPECT_NO_THROW(tp.sync());
+    EXPECT_EQ(ran, 1);
 }
 
 // synchronous: on the calling thread, in submission order
