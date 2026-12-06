@@ -10,6 +10,8 @@
 
 #include "BS_thread_pool.hpp"
 
+#include "mkn/kul/lang/cpp/compiler/def.hpp"
+
 #include <cassert>
 #include <chrono>
 #include <cstddef>
@@ -73,6 +75,8 @@ struct ThreadPool
         thread_pools.clear(); // BS's destructor waits for queued tasks, then joins
         pool_idx = 0;
     }
+
+    MKN_KUL_FN_SIG_RET bool running() const { return !thread_pools.empty(); }
 
     static ThreadPool& INSTANCE()
     {
