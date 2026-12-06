@@ -21,9 +21,19 @@ every run. Without `init_graph`, a graph runs on the calling thread alone. These
 each group idle while the other works (`doc/etc/bench/deposit_phases.md`: a second group costs
 nothing measurable).
 
-One run at a time: the workers hold one job. A run started while another is in flight (from
-another thread, or nested in a piece) throws `std::logic_error`, as does `init_graph` during a
-run; the run in flight finishes, and a nested one's error is rethrown from it.
+A run takes the threads of its calling thread's range and the caller itself. The range
+(`WorkerRange{first, count}`, threads numbered from 1) is set for a scope with
+`WorkersScope{range}`, a thread local; by default it is every thread. `GraphWorkers::size()` is a
+run's workers from the calling thread, and `build`'s default worker count, so a graph built in a
+scope is cut for its range; `all()` is every thread and the caller. Two jobs share the threads by
+running from two threads over disjoint ranges: their runs go at once, each on its own threads.
+How many threads a job should get, in a given context, is a measurement: the ranges are the
+control.
+
+A thread belongs to one run at a time. A run over a thread another run holds (a range overlapping
+one in flight, from another thread) throws `std::logic_error`, as does a run nested in a piece and
+`init_graph` during a run; the run in flight finishes, and a nested one's error is rethrown from
+it.
 
 ## Building
 

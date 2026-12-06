@@ -72,9 +72,18 @@ struct WorkGraphSetup
     double items_a_share = 2; // a box over a worker's share of the weight: items a share
 };
 
-// the workers graphs run on: the calling thread (worker 0) and threads started once, waiting at a
-//  condition variable between runs. init_graph(n) starts n threads; without it graphs run on the
-//  calling thread alone
+// graph threads [first, first + count), numbered from 1 (0: a run's calling thread): the ones a
+//  run takes beside its caller. Clipped to the threads started
+struct WorkerRange
+{
+    std::size_t first = 1;
+    std::size_t count = std::numeric_limits<std::size_t>::max();
+};
+
+// the workers graphs run on: the calling thread (worker 0) and threads started once, each waiting
+//  at a condition variable between runs. init_graph(n) starts n threads; without it graphs run on
+//  the calling thread alone. A run takes the calling thread's range (WorkersScope; all by
+//  default): runs from different threads over disjoint ranges go at once
 struct GraphWorkers
 {
     using Job_t = void (*)(void* context, std::size_t worker);
@@ -91,25 +100,74 @@ struct GraphWorkers
     ~GraphWorkers() { stop(); }
 
     void start(std::size_t threads); // throws std::logic_error while a run is in flight
-    MKN_KUL_FN_SIG_RET std::size_t size() const { return threads_.size() + 1; }
+    // the threads started and the calling thread
+    MKN_KUL_FN_SIG_RET std::size_t all() const { return threads_.size() + 1; }
+    // a run's workers from this thread: its range's threads and itself
+    MKN_KUL_FN_SIG_RET std::size_t size() const { return clipped_(range()).count + 1; }
 
-    // job(context, w) for every worker w, the calling thread w = 0; returns once all have. One
-    //  run at a time: the workers hold one job, so a run overlapping another (from another thread,
-    //  or from inside a job) throws std::logic_error instead of corrupting the one in flight
+    // the calling thread's range (WorkersScope)
+    static WorkerRange& range()
+    {
+        static thread_local WorkerRange current{};
+        return current;
+    }
+
+    // job(context, w) for every worker w of the calling thread's range, the calling thread w = 0;
+    //  returns once all have. A run over a thread another run holds, or from inside a job, throws
+    //  std::logic_error instead of corrupting the one in flight
     void operator()(Job_t job, void* context);
 
 private:
+    struct Batch // a run's: its threads count down
+    {
+        std::size_t remaining = 0;
+    };
+    struct Slot // a thread's
+    {
+        std::uint64_t generation = 0;
+        Job_t job                = nullptr;
+        void* context            = nullptr;
+        Batch* batch             = nullptr;
+        std::size_t worker       = 0; // its index in the run
+        bool busy                = false;
+    };
+
     void stop();
+    WorkerRange clipped_(WorkerRange const r) const
+    {
+        auto const n     = threads_.size();
+        auto const first = (std::max)(r.first, std::size_t{1});
+        if (first > n)
+            return {first, 0};
+        return {first, (std::min)(r.count, n - first + 1)};
+    }
+    static bool& in_run_() // the calling thread runs a job (a worker's, or a run's caller)
+    {
+        static thread_local bool running = false;
+        return running;
+    }
 
     std::mutex mutex_;
     std::condition_variable work_, done_;
-    std::uint64_t generation_ = 0;
-    std::size_t remaining_    = 0;
-    bool stopping_            = false;
-    bool running_             = false;
-    Job_t job_                = nullptr;
-    void* context_            = nullptr;
+    bool stopping_    = false;
+    std::size_t runs_ = 0;    // in flight
+    std::vector<Slot> slots_; // slots_[t - 1]: thread t's
     std::vector<std::thread> threads_;
+};
+
+// the graph threads runs from this thread take while it lives (the previous range after)
+struct WorkersScope
+{
+    explicit WorkersScope(WorkerRange const r)
+        : was{GraphWorkers::range()}
+    {
+        GraphWorkers::range() = r;
+    }
+    ~WorkersScope() { GraphWorkers::range() = was; }
+    WorkersScope(WorkersScope const&)            = delete;
+    WorkersScope& operator=(WorkersScope const&) = delete;
+
+    WorkerRange was;
 };
 
 inline void init_graph(std::size_t const threads)
@@ -244,31 +302,33 @@ inline void GraphWorkers::start(std::size_t const threads)
 {
     {
         std::lock_guard<std::mutex> lock{mutex_};
-        if (running_)
+        if (runs_ > 0)
             throw std::logic_error{"GraphWorkers: start during a run"};
     }
     stop();
-    stopping_ = false, remaining_ = 0, job_ = nullptr, context_ = nullptr;
+    stopping_ = false;
+    slots_.assign(threads, Slot{});
     threads_.reserve(threads);
-    // a new thread has seen every run before it: generation_ outlives the threads, a restart
-    //  starting from 0 would run the last (finished) job again
     for (std::size_t t = 1; t <= threads; ++t)
-        threads_.emplace_back([this, t, seen = generation_]() mutable {
+        threads_.emplace_back([this, t] {
+            in_run_()          = true; // a job's own runs would wait on threads held: they throw
+            std::uint64_t seen = 0;
             while (true)
             {
-                Job_t job     = nullptr;
-                void* context = nullptr;
+                Slot slot;
                 {
                     std::unique_lock<std::mutex> lock{mutex_};
-                    work_.wait(lock, [&] { return stopping_ or generation_ != seen; });
+                    work_.wait(lock, [&] { return stopping_ or slots_[t - 1].generation != seen; });
                     if (stopping_)
                         return;
-                    seen = generation_, job = job_, context = context_;
+                    slot = slots_[t - 1];
+                    seen = slot.generation;
                 }
-                job(context, t);
+                slot.job(slot.context, slot.worker);
                 std::lock_guard<std::mutex> lock{mutex_};
-                if (--remaining_ == 0)
-                    done_.notify_one();
+                slots_[t - 1].busy = false;
+                if (--slot.batch->remaining == 0)
+                    done_.notify_all();
             }
         });
 }
@@ -287,19 +347,38 @@ inline void GraphWorkers::stop()
 
 inline void GraphWorkers::operator()(Job_t const job, void* const context)
 {
+    if (in_run_())
+        throw std::logic_error{"GraphWorkers: a run from inside a job, runs do not nest"};
+    auto const r = clipped_(range());
+    Batch batch{r.count};
     {
         std::lock_guard<std::mutex> lock{mutex_};
-        if (running_)
-            throw std::logic_error{"GraphWorkers: a run is in flight, runs do not overlap or nest"};
-        running_ = true;
-        if (!threads_.empty())
-            job_ = job, context_ = context, remaining_ = threads_.size(), ++generation_;
+        for (std::size_t t = r.first; t < r.first + r.count; ++t)
+            if (slots_[t - 1].busy)
+                throw std::logic_error{"GraphWorkers: a thread of this run is another's, runs "
+                                       "from different threads take disjoint ranges"};
+        for (std::size_t t = r.first, w = 1; t < r.first + r.count; ++t, ++w)
+        {
+            auto& slot = slots_[t - 1];
+            slot       = {slot.generation + 1, job, context, &batch, w, true};
+        }
+        ++runs_;
     }
     work_.notify_all();
+    in_run_() = true;
+    struct Done // the caller's flag back, and every thread's countdown waited for, on any exit
+    {
+        GraphWorkers& self;
+        Batch& batch;
+        ~Done()
+        {
+            in_run_() = false;
+            std::unique_lock<std::mutex> lock{self.mutex_};
+            self.done_.wait(lock, [&] { return batch.remaining == 0; });
+            --self.runs_;
+        }
+    } done{*this, batch};
     job(context, 0);
-    std::unique_lock<std::mutex> lock{mutex_};
-    done_.wait(lock, [&] { return remaining_ == 0; });
-    running_ = false;
 }
 
 

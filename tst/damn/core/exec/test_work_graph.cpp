@@ -390,6 +390,78 @@ TEST_F(WorkGraphTest, runsDoNotOverlapOrNest)
     EXPECT_EQ(ran.load(), outer.pieces.size());
 }
 
+// runs from two threads over disjoint ranges (WorkersScope) go at once, each on its caller and
+//  its own threads: both in flight together (each waits in a piece for the other to start); a
+//  range over a thread another run holds throws, that run finishing
+TEST_F(WorkGraphTest, disjointRangesRunAtOnce)
+{
+    TestBoxes<1> const work{{{{0}, {1023}}}};
+    WorkGraph<1> a, b;
+    {
+        WorkersScope const scope{{1, 1}};
+        EXPECT_EQ(GraphWorkers::INSTANCE().size(), 2u);
+        a.build(work.boxes, work.spans, {.extent = Extent::stencil(1, 1)});
+    }
+    EXPECT_EQ(GraphWorkers::INSTANCE().size(), 4u); // the range back: every thread
+    b.build(work.boxes, work.spans, {.extent = Extent::stencil(1, 1)}, 3);
+
+    std::atomic<int> started{0};
+    auto const meet = [&] { // the first piece of each run waits for the other run's
+        if (started.fetch_add(1) < 2)
+            while (started.load() < 2)
+                std::this_thread::yield();
+    };
+    std::atomic<std::size_t> ran_a{0}, ran_b{0};
+    std::exception_ptr error;
+    std::thread other{[&] {
+        try
+        {
+            WorkersScope const scope{{2, 2}};
+            b.run([&](std::size_t, auto const& c) {
+                if (c.lower[0] == 0)
+                    meet();
+                ++ran_b;
+            });
+        }
+        catch (...)
+        {
+            error = std::current_exception();
+        }
+    }};
+    {
+        WorkersScope const scope{{1, 1}};
+        a.run([&](std::size_t, auto const& c) {
+            if (c.lower[0] == 0)
+                meet();
+            ++ran_a;
+        });
+    }
+    other.join();
+    EXPECT_FALSE(error);
+    EXPECT_EQ(ran_a.load(), a.pieces.size());
+    EXPECT_EQ(ran_b.load(), b.pieces.size());
+
+    std::exception_ptr overlap;
+    {
+        WorkersScope const scope{{1, 2}};
+        a.run([&](std::size_t, auto const& c) {
+            if (c.lower[0] == 0)
+                std::thread{[&] {
+                    try
+                    {
+                        WorkersScope const scope{{2, 2}};
+                        b.run([](std::size_t, auto const&) {});
+                    }
+                    catch (...)
+                    {
+                        overlap = std::current_exception();
+                    }
+                }}.join();
+        });
+    }
+    EXPECT_THROW(std::rethrow_exception(overlap), std::logic_error);
+}
+
 // one thread: the last item releases two remainders, one run straight after it, the other queued
 //  behind the heavier one cell box, so a remainder runs last
 TEST(WorkGraph, releasedPiecesQueueByWeight)
@@ -417,13 +489,13 @@ TEST(Reset, joinsThreadsAndSetupStartsThemAgain)
     init_graph(3);
     ThreadPool::INSTANCE().configure(1, 1);
     reset<Reset::graph_threads>();
-    EXPECT_EQ(GraphWorkers::INSTANCE().size(), 1u);
+    EXPECT_EQ(GraphWorkers::INSTANCE().all(), 1u);
     EXPECT_TRUE(ThreadPool::INSTANCE().running());
 
     init_graph(3);
     ThreadPool::INSTANCE().configure(2, 2);
     reset();
-    EXPECT_EQ(GraphWorkers::INSTANCE().size(), 1u);
+    EXPECT_EQ(GraphWorkers::INSTANCE().all(), 1u);
     EXPECT_FALSE(ThreadPool::INSTANCE().running());
     g.build(work.boxes, work.spans, {.extent = Extent::stencil(1, 1)});
     std::atomic<std::size_t> ran{0};
@@ -432,7 +504,7 @@ TEST(Reset, joinsThreadsAndSetupStartsThemAgain)
 
     init_graph(3);
     ThreadPool::INSTANCE().configure(1, 1);
-    EXPECT_EQ(GraphWorkers::INSTANCE().size(), 4u);
+    EXPECT_EQ(GraphWorkers::INSTANCE().all(), 4u);
     EXPECT_TRUE(ThreadPool::INSTANCE().running());
     reset();
 }
