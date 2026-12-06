@@ -1,5 +1,7 @@
+#include "damn/core/exec/thread_pool.hpp"
 #include "damn/core/exec/work_graph.hpp"
 #include "damn/core/geometry/box.hpp"
+#include "damn/core/reset.hpp"
 #include "damn/core/sys/monitoring.hpp"
 
 #include "mkn/kul/span.hpp"
@@ -403,6 +405,36 @@ TEST(WorkGraph, releasedPiecesQueueByWeight)
     g.run([&](std::size_t const b, auto const&) { order.push_back(b); });
     ASSERT_EQ(order.size(), g.pieces.size());
     EXPECT_EQ(order.back(), 0u);
+}
+
+
+// a reset joins every thread (a leaf: its context's, the node: every context's), graphs run on
+//  the calling thread after it, setup starts them again
+TEST(Reset, joinsThreadsAndSetupStartsThemAgain)
+{
+    TestBoxes<1> const work{{{{0}, {1023}}}};
+    WorkGraph<1> g;
+    init_graph(3);
+    ThreadPool::INSTANCE().configure(1, 1);
+    reset<Reset::graph_threads>();
+    EXPECT_EQ(GraphWorkers::INSTANCE().size(), 1u);
+    EXPECT_TRUE(ThreadPool::INSTANCE().running());
+
+    init_graph(3);
+    ThreadPool::INSTANCE().configure(2, 2);
+    reset();
+    EXPECT_EQ(GraphWorkers::INSTANCE().size(), 1u);
+    EXPECT_FALSE(ThreadPool::INSTANCE().running());
+    g.build(work.boxes, work.spans, {.extent = Extent::stencil(1, 1)});
+    std::atomic<std::size_t> ran{0};
+    g.run([&](std::size_t, auto const&) { ++ran; });
+    EXPECT_EQ(ran.load(), g.pieces.size());
+
+    init_graph(3);
+    ThreadPool::INSTANCE().configure(1, 1);
+    EXPECT_EQ(GraphWorkers::INSTANCE().size(), 4u);
+    EXPECT_TRUE(ThreadPool::INSTANCE().running());
+    reset();
 }
 
 } // namespace damn::core::work_graph_test
