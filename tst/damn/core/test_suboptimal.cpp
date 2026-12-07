@@ -47,7 +47,7 @@ TEST(Suboptimal, aSiteLogsOnceElseThrowsEachTime)
         testing::internal::CaptureStdout();
         slow_step();
         slow_step();
-        EXPECT_EQ(count(testing::internal::GetCapturedStdout(), "suboptimal: a slow step"), 1u);
+        EXPECT_EQ(count(testing::internal::GetCapturedStdout(), "suboptimal: a slow step ("), 1u);
     }
 }
 
