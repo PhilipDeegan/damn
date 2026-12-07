@@ -27,7 +27,7 @@ mkn build -p test_damn_hdf5 -dKO -t "$J" "${W[@]}" -x res/mkn/mpi
 # as CI: tst/.phlop.exec.yaml, each test once, most MPI ones also on 2, 3 and 8 ranks (-c 8: an 8
 #  rank job, oversubscribed, runs alone); phlop from tpp/phlop (the checkout mkn's sub: made)
 step "tests (phlop)"
-PYTHONPATH=tpp/phlop${PYTHONPATH:+:$PYTHONPATH} python3 -m phlop.run.test_cases -i tst -c 8 --tags mpi
+PYTHONPATH=tpp/phlop${PYTHONPATH:+:$PYTHONPATH} python3 -m phlop.run.test_cases -i tst -c 8 --tags mpi,@
 
 step "clang-format (changed lines)"
 # git clang-format --diff exits 1 on a diff: under pipefail a pipe into grep would not fail the

@@ -40,7 +40,7 @@ jobs:
     - run: |
         for venv in /.venv /root/.venv; do [ -x $venv/bin/python3 ] && export PATH=$venv/bin:$PATH && break; done
         python3 -m pip install "phlop[psutil]>=0.1.1"
-        python3 -m phlop.run.test_cases -i tst -c 8 --tags mpi
+        python3 -m phlop.run.test_cases -i tst -c 8 --tags mpi,@
     - if: failure()
       uses: actions/upload-artifact@v4
       with:

@@ -1,4 +1,4 @@
-# python3 -m phlop.run.test_cases -i tst --tags mpi; 8 ranks leave some without patches. A
+# python3 -m phlop.run.test_cases -i tst --tags mpi,@ (@: the untagged); 8 ranks leave some without patches. A
 # failing run's output is kept under .phlop/ (CI uploads it)
 env: {PHLOP_STALL_TIMEOUT: 60, PHLOP_STALL_BUSY_TIMEOUT: 60}
 phases:
