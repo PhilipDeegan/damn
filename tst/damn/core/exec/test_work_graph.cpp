@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <exception>
 #include <memory>
@@ -460,6 +461,44 @@ TEST_F(WorkGraphTest, disjointRangesRunAtOnce)
         });
     }
     EXPECT_THROW(std::rethrow_exception(overlap), std::logic_error);
+}
+
+// a run holds its threads until it ends: its workers done, the caller still working, a run from
+//  another thread over a range overlapping it throws
+TEST_F(WorkGraphTest, aRunHoldsItsThreadsUntilItEnds)
+{
+    struct Context
+    {
+        std::atomic<std::size_t> workers_done{0};
+        std::exception_ptr other;
+    } context;
+    WorkersScope const scope{{1, 2}};
+    GraphWorkers::INSTANCE()(
+        [](void* const c, std::size_t const w) {
+            auto& ctx = *static_cast<Context*>(c);
+            if (w > 0)
+            {
+                ++ctx.workers_done;
+                return;
+            }
+            while (ctx.workers_done.load() < 2)
+                std::this_thread::yield();
+            std::this_thread::sleep_for(std::chrono::milliseconds{10}); // their jobs returned
+            std::thread{[&] {
+                try
+                {
+                    WorkersScope const overlapping{{2, 2}};
+                    GraphWorkers::INSTANCE()([](void*, std::size_t) {}, nullptr);
+                }
+                catch (...)
+                {
+                    ctx.other = std::current_exception();
+                }
+            }}.join();
+        },
+        &context);
+    ASSERT_TRUE(context.other) << "the overlapping run went ahead";
+    EXPECT_THROW(std::rethrow_exception(context.other), std::logic_error);
 }
 
 // one thread: the last item releases two remainders, one run straight after it, the other queued

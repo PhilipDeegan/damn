@@ -30,10 +30,10 @@ running from two threads over disjoint ranges: their runs go at once, each on it
 How many threads a job should get, in a given context, is a measurement: the ranges are the
 control.
 
-A thread belongs to one run at a time. A run over a thread another run holds (a range overlapping
-one in flight, from another thread) throws `std::logic_error`, as does a run nested in a piece and
-`init_graph` during a run; the run in flight finishes, and a nested one's error is rethrown from
-it.
+A thread belongs to one run at a time, from the run's start to its end (the caller's work
+included). A run over a thread another run holds (a range overlapping one in flight, from another
+thread) throws `std::logic_error`, as does a run nested in a piece and `init_graph` during a run;
+the run in flight finishes, and a nested one's error is rethrown from it.
 
 ## Building
 

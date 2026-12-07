@@ -325,8 +325,7 @@ inline void GraphWorkers::start(std::size_t const threads)
                     seen = slot.generation;
                 }
                 slot.job(slot.context, slot.worker);
-                std::lock_guard<std::mutex> lock{mutex_};
-                slots_[t - 1].busy = false;
+                std::lock_guard<std::mutex> lock{mutex_}; // its slot the run's until it ends
                 if (--slot.batch->remaining == 0)
                     done_.notify_all();
             }
@@ -366,18 +365,23 @@ inline void GraphWorkers::operator()(Job_t const job, void* const context)
     }
     work_.notify_all();
     in_run_() = true;
-    struct Done // the caller's flag back, and every thread's countdown waited for, on any exit
+    // on any exit: the caller's flag back, every thread's countdown waited for, then the run's
+    //  threads free together (a range overlapping a run throws until that run ends)
+    struct Done
     {
         GraphWorkers& self;
         Batch& batch;
+        WorkerRange r;
         ~Done()
         {
             in_run_() = false;
             std::unique_lock<std::mutex> lock{self.mutex_};
             self.done_.wait(lock, [&] { return batch.remaining == 0; });
+            for (std::size_t t = r.first; t < r.first + r.count; ++t)
+                self.slots_[t - 1].busy = false;
             --self.runs_;
         }
-    } done{*this, batch};
+    } done{*this, batch, r};
     job(context, 0);
 }
 
