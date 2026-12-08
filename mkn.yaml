@@ -20,7 +20,7 @@ profile:
        tpp/bto/include
        tpp/phlop/inc
   sub: bto&tpp/bto(https://github.com/bshoshany/thread-pool)
-       phlop#next&tpp/phlop(https://github.com/PhilipDeegan/phlop)
+       phlop#master&tpp/phlop(https://github.com/PhilipDeegan/phlop)
        cccl#v3.5.0&tpp/cccl(https://github.com/NVIDIA/cccl)
   dep: mkn.kul#${mkn.kul.version} mkn.gpu#${mkn.gpu.version}
   # nothing reads errno: sqrt, pow ... stay inline, their loops vectorise (results unchanged);
