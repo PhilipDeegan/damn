@@ -42,21 +42,21 @@ namespace damn::amr
 template<std::size_t dim>
 struct Patch;
 
-// values on the points of a box, flat (x fastest), not owned
+// values on the points of a box, flat in memory order (the last direction fastest), not owned
 template<typename T, std::size_t dim>
 struct BoxValues
 {
     core::Box<int, dim> box{};
     T* data = nullptr;
 
+    // memory order, the last direction contiguous (core::for_each_span's spans): a span of the box
+    //  is a run of values, from &(*this)(its start)
     MKN_KUL_FN_SIG_RET std::size_t index(core::Point<int, dim> const& p) const
     {
-        std::size_t i = 0, stride = 1;
+        std::size_t i = 0;
         for (std::size_t d = 0; d < dim; ++d)
-        {
-            i += static_cast<std::size_t>(p[d] - box.lower[d]) * stride;
-            stride *= static_cast<std::size_t>(box.upper[d] - box.lower[d] + 1);
-        }
+            i = i * static_cast<std::size_t>(box.upper[d] - box.lower[d] + 1)
+                + static_cast<std::size_t>(p[d] - box.lower[d]);
         return i;
     }
 
