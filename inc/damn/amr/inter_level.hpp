@@ -169,9 +169,13 @@ void pack_coarse_piece(LevelPlan<dim> const& plan, LevelPiece<dim> const& piece,
         = detail::with_side<Side::coarse>(access, coarse_data, pair, pi, [&](auto const& src) {
               using R = std::decay_t<decltype(src)>;
               if constexpr (CellItemData<R, dim>)
+              {
+                  DAMN_LOG_SCOPE(3, "damn::amr::refine::pack::items");
                   cell_items::pack(src, piece.box, shift, out);
+              }
               else if constexpr (BoxData<R, dim>)
               {
+                  DAMN_LOG_SCOPE(3, "damn::amr::refine::pack::values");
                   using T = box_data_value_t<R, dim>;
                   out.reserve(out.size() + piece.bytes);
                   if (pair.coarse_new.empty() or alpha == 0)
@@ -232,8 +236,11 @@ void unpack_coarse_piece(LevelPlan<dim>& plan, LevelPiece<dim> const& piece, Acc
             if constexpr (std::invocable<decltype(op)&, R&, core::Box<int, dim> const&,
                                          core::Box<int, dim> const&, std::span<Item const>,
                                          core::Point<int, dim> const&>)
+            {
+                DAMN_LOG_SCOPE(3, "damn::amr::refine::split");
                 op(dst, target.fine.box, target.box, std::span<Item const>{items},
                    piece.coarse.shift);
+            }
             else
                 throw std::runtime_error("damn::amr::refine: the operator does not refine "
                                          + pair.fine);
@@ -276,6 +283,24 @@ void clear_scratch(LevelPlan<dim>& plan, Access const& access, FineLD& fine_ld)
                         reinterpret_cast<std::byte*>(plan.scratch.data()) + target.offset);
                     std::fill(at, at + target.coarse_box.size(), fill);
                 }
+            });
+    }
+}
+
+// refine: after every piece, each local fine item target once (cell_items::appended): what the
+//  operator gave it per piece settled together, not per piece
+template<std::size_t dim, typename Access, typename FineLD>
+void refined_items(LevelPlan<dim> const& plan, Access const& access, FineLD& fine_ld)
+{
+    for (auto const& target : plan.targets)
+    {
+        if (target.fine_local == not_local)
+            continue;
+        detail::with_side<detail::Side::fine>(
+            access, fine_ld.data[target.fine_local], plan.pairs[target.pair], target.pair,
+            [&](auto& dst) {
+                if constexpr (CellItemData<std::decay_t<decltype(dst)>, dim>)
+                    cell_items::appended(dst);
             });
     }
 }
@@ -402,6 +427,11 @@ void refine(auto op, LevelRegion const region, LevelMap<dim>& map,
         std::byte const* at = plan.local.data();
         unpack_coarse_piece(plan, piece, access, fine_ld, op, at);
     }
+    {
+        DAMN_LOG_SCOPE(2, "damn::amr::refine::items");
+        refined_items(plan, access, fine_ld);
+    }
+    DAMN_LOG_SCOPE(2, "damn::amr::refine::fields");
     refine_fields(plan, access, fine_ld, op);
 }
 

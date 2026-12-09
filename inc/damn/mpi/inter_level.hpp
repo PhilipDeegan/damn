@@ -116,6 +116,7 @@ void refine(auto op, amr::LevelRegion const region, amr::LevelMap<dim>& map,
         unpack_coarse_piece(plan, piece, access, fine_ld, op, at);
     });
 
+    refined_items(plan, access, fine_ld);
     refine_fields(plan, access, fine_ld, op);
     MPI_Waitall(static_cast<int>(sends.size()), sends.data(), MPI_STATUSES_IGNORE);
 }
