@@ -76,7 +76,7 @@ def add_arguments(a):
 
 def sh(*cmd, env=None):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env, check=False)
         return r.stdout.strip() if r.returncode == 0 else None
     except (OSError, subprocess.SubprocessError):
         return None
@@ -199,7 +199,7 @@ def find_hdf5(args, mpi):
         candidates += [(up / "hdf5" / "include", up / "hdf5" / "lib")]
         candidates += [(Path(mpi["home"]) / "include", Path(mpi["home"]) / "lib")]
     candidates += SYSTEM_HDF5
-    found = [h for h in (hdf5_at(i, l) for i, l in candidates) if h]
+    found = [h for h in (hdf5_at(inc, lib) for inc, lib in candidates) if h]
     if not found:
         return dict(found=False, why="no HDF5 found (--hdf5-root)")
     h = next((h for h in found if matches(h)), found[0])
@@ -396,7 +396,7 @@ def settings(found, args, command, incs=()):
         raise SystemExit(f"bootstrap: --compiler {cc['family']}: {cc['why']}")
     cxx = cc["cxx"]
     driver = m["cxx"]  # what mkn runs: the MPI wrapper, or nvcc over it (-ccbin)
-    system = lambda d: str(d).startswith(("/usr/", "/lib"))  # noqa: E731
+    system = lambda d: str(d).startswith(("/usr/", "/lib"))
     runpath = [d for d in [*m["lib"], h.get("lib", "")] if d and not system(d)]
     rpath = " ".join(f"-Wl,-rpath,{d}" for d in runpath)
     common = "-std=c++20 -fPIC -DOMPI_SKIP_MPICXX -DMPICH_SKIP_MPICXX"
