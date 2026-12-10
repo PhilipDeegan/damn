@@ -55,7 +55,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import discover  # noqa: E402
+import discover
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -135,7 +135,7 @@ def build(project, p, args, log):
         "-x",
         args.settings,
     ]
-    r = subprocess.run(cmd, cwd=project.probes, capture_output=True, text=True)
+    r = subprocess.run(cmd, cwd=project.probes, capture_output=True, text=True, check=False)
     log.write(f"$ {' '.join(cmd)}\n{r.stdout}{r.stderr}\n")
     exes = [f for f in out.glob("*") if f.is_file() and f.stat().st_mode & 0o111]
     if r.returncode or not exes:
@@ -162,7 +162,8 @@ def run(project, p, exe, args, log, env):
     cmd = [args.mpirun, *p["mpirun"], "-n", str(p["ranks"]), str(exe)]
     try:
         r = subprocess.run(
-            cmd, cwd=work, capture_output=True, text=True, timeout=args.timeout, env=env
+            cmd, cwd=work, capture_output=True, text=True, timeout=args.timeout, env=env,
+            check=False,
         )
     except subprocess.TimeoutExpired as e:
         log.write(

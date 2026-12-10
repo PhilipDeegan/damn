@@ -53,7 +53,7 @@ def show(order, phases, lengths, m=1, ghosts=4, c=LINE):
     starts = [sum(lengths[:i]) for i in range(len(lengths))]
     vals = n + 1 + 2 * ghosts  # nodes 0..n and the ghosts
     # a column a node, as wide as the widest item or thread label
-    w = max(max(len(label(k)) for k in range(len(lengths))), len(str(len(lengths) - 1)))
+    w = max(*(len(label(k)) for k in range(len(lengths))), len(str(len(lengths) - 1)))
     out = [
         f"{n} cells, items {' + '.join(map(str, lengths))}, {phases} phases, order {order}"
         f" (reach {lo} before, {hi} after), moved {m}: same phase windows share no line when the"

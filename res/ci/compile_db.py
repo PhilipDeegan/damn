@@ -27,7 +27,7 @@ def unwrapped(args):
 
     def show(what):
         out = subprocess.run(
-            [wrapper, f"--showme:{what}"], capture_output=True, text=True
+            [wrapper, f"--showme:{what}"], capture_output=True, text=True, check=False
         )
         return shlex.split(out.stdout) if out.returncode == 0 else []
 

@@ -76,7 +76,7 @@ def add_arguments(a):
 
 def sh(*cmd, env=None):
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env)
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env, check=False)
         return r.stdout.strip() if r.returncode == 0 else None
     except (OSError, subprocess.SubprocessError):
         return None
@@ -396,7 +396,7 @@ def settings(found, args, command, incs=()):
         raise SystemExit(f"bootstrap: --compiler {cc['family']}: {cc['why']}")
     cxx = cc["cxx"]
     driver = m["cxx"]  # what mkn runs: the MPI wrapper, or nvcc over it (-ccbin)
-    system = lambda d: str(d).startswith(("/usr/", "/lib"))  # noqa: E731
+    system = lambda d: str(d).startswith(("/usr/", "/lib"))
     runpath = [d for d in [*m["lib"], h.get("lib", "")] if d and not system(d)]
     rpath = " ".join(f"-Wl,-rpath,{d}" for d in runpath)
     common = "-std=c++20 -fPIC -DOMPI_SKIP_MPICXX -DMPICH_SKIP_MPICXX"
