@@ -1,0 +1,9 @@
+# the rules that fail CI: ruff.toml's without the ones below, which only warn (bugs and
+#  misreadable code, l/I/O names included, fail; style, simplifications and the like warn):
+#  ruff check --config ruff-errors.toml .
+extend = "ruff.toml"
+
+[lint]
+extend-ignore = [
+    "I", "UP", "C4", "SIM", "PERF", "PIE", "RUF", "PLW", "EXE", "TRY004", "BLE001", "PLR0402",
+]

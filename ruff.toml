@@ -26,7 +26,6 @@ ignore = [
     "EXE001",  # scripts have shebangs but are run via python3
     "C408",    # dict(a=1) is fine
     "B905",    # zip() without strict=, lengths are matched by construction
-    "E741",    # l/I/O names, used in physics formulas
     "E731",    # lambda assignment
     "PLW2901", # loop variable reassigned in the loop body
     "SIM108",  # if/else instead of ternary

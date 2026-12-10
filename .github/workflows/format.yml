@@ -2,6 +2,7 @@ name: format
 
 # changed C++ lines follow .clang-format (one clang-format version for everyone: results differ
 # between versions)
+# Python: ruff, ruff.toml's findings warn and ruff-errors.toml's fail
 
 on:
   pull_request: # not drafts (each job's if): a draft's pushes cost no Actions minutes, being
@@ -44,6 +45,28 @@ jobs:
           echo "run: git clang-format $mb -- inc src tst"
           exit 1
         fi
+
+  ruff:
+    if: ${{ !github.event.pull_request.draft }}
+    # ruff.toml's findings as warnings on the PR; ruff-errors.toml's (bugs, misreadable code such
+    #  as l/I/O names) fail the job. The whole tree: both are clean, so any finding is the PR's
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@v4
+
+    - uses: actions/setup-python@v5
+      with:
+        python-version: "3.13"
+
+    - run: python -m pip install ruff==0.17.3 # results differ between versions
+
+    - run: |
+        ruff check --exit-zero --config ruff-errors.toml --output-format=github . > ruff-errors.txt
+        ruff check --exit-zero --output-format=github . | grep -vxFf ruff-errors.txt \
+          | sed 's/^::error/::warning/'
+        cat ruff-errors.txt
+        [ ! -s ruff-errors.txt ] || { echo "run: ruff check --config ruff-errors.toml ."; exit 1; }
 
   iwyu:
     if: ${{ !github.event.pull_request.draft }}

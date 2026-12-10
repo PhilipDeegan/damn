@@ -199,7 +199,7 @@ def find_hdf5(args, mpi):
         candidates += [(up / "hdf5" / "include", up / "hdf5" / "lib")]
         candidates += [(Path(mpi["home"]) / "include", Path(mpi["home"]) / "lib")]
     candidates += SYSTEM_HDF5
-    found = [h for h in (hdf5_at(i, l) for i, l in candidates) if h]
+    found = [h for h in (hdf5_at(inc, lib) for inc, lib in candidates) if h]
     if not found:
         return dict(found=False, why="no HDF5 found (--hdf5-root)")
     h = next((h for h in found if matches(h)), found[0])
