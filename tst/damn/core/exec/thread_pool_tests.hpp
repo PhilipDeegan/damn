@@ -10,9 +10,11 @@
 #include "gtest/gtest.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace damn::core
@@ -45,6 +47,30 @@ TEST(ThreadPool, patchExecRunsEveryPatchOnce)
         [&](View const& v) { ++runs[v.patch]; });
     for (auto const& r : runs)
         EXPECT_EQ(r, 1);
+}
+
+// a patch a free thread, of any pool: 4 pools of 1 thread or 1 pool of 4 run 4 patches at once
+//  (each waits, a while at most, until all 4 run)
+TEST(ThreadPool, patchExecUsesEveryThreadOfEveryPool)
+{
+    if constexpr (ThreadPool::synchronous)
+        GTEST_SKIP() << "synchronous pools: no threads";
+    for (auto const& [pools_n, threads] : {std::pair{4u, 1u}, std::pair{1u, 4u}, std::pair{2u, 2u}})
+    {
+        Pools pools{pools_n, threads};
+        std::atomic<std::size_t> running{0}, peak{0};
+        ThreadPool::INSTANCE().patch_exec(
+            4, [](std::size_t const i) { return View{i}; },
+            [&](View const&) {
+                auto const now = ++running;
+                for (auto p = peak.load(); p < now and !peak.compare_exchange_weak(p, now);)
+                    ;
+                auto const until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+                while (peak < 4 and std::chrono::steady_clock::now() < until)
+                    std::this_thread::yield();
+            });
+        EXPECT_EQ(peak, 4u) << pools_n << " pools of " << threads;
+    }
 }
 
 TEST(ThreadPool, tileExecRunsEveryTileOnce)
