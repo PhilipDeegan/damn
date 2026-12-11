@@ -163,10 +163,10 @@ Box(Point<T, s> lower, Point<T, s> upper) -> Box<T, s>;
 
 
 
-template<template<typename, std::size_t> typename Point, typename Type, std::size_t SIZE>
-MKN_KUL_FN_SIG_RET bool isIn(Point<Type, SIZE> const& point, Box<Type, SIZE> const& box) DAMN_ALL
+template<template<typename, std::size_t> typename Point, typename Type, std::size_t dim>
+MKN_KUL_FN_SIG_RET bool isIn(Point<Type, dim> const& point, Box<Type, dim> const& box) DAMN_ALL
 {
-    for (std::size_t iDim = 0; iDim < SIZE; ++iDim)
+    for (std::size_t iDim = 0; iDim < dim; ++iDim)
         if (point[iDim] < box.lower[iDim] || point[iDim] > box.upper[iDim])
             return false;
     return true;
@@ -481,33 +481,33 @@ auto distinct_overlaps(Boxes const& boxes, Box const& box)
 }
 
 
-template<template<typename, std::size_t> typename Point_t, typename Type, std::size_t SIZE>
-auto box_from_zero_to_upper(Point_t<Type, SIZE> const& upper)
+template<template<typename, std::size_t> typename Point_t, typename Type, std::size_t dim>
+auto box_from_zero_to_upper(Point_t<Type, dim> const& upper)
 {
-    return core::Box<std::uint32_t, SIZE>{
-        core::Point<std::uint32_t, SIZE>{mkn::kul::ConstArray<std::uint32_t, SIZE>()},
-        core::Point<std::uint32_t, SIZE>{upper}};
+    return core::Box<std::uint32_t, dim>{
+        core::Point<std::uint32_t, dim>{mkn::kul::ConstArray<std::uint32_t, dim>()},
+        core::Point<std::uint32_t, dim>{upper}};
 }
 
-template<template<typename, std::size_t> typename Point_t, typename Type, std::size_t SIZE>
-auto box_from_zero_to_upper_minus_one(Point_t<Type, SIZE> const& upper) DAMN_ALL
+template<template<typename, std::size_t> typename Point_t, typename Type, std::size_t dim>
+auto box_from_zero_to_upper_minus_one(Point_t<Type, dim> const& upper) DAMN_ALL
 {
-    return core::Box<std::uint32_t, SIZE>{
-        core::Point<std::uint32_t, SIZE>{mkn::kul::ConstArray<std::uint32_t, SIZE>()},
-        core::Point<std::uint32_t, SIZE>{
+    return core::Box<std::uint32_t, dim>{
+        core::Point<std::uint32_t, dim>{mkn::kul::ConstArray<std::uint32_t, dim>()},
+        core::Point<std::uint32_t, dim>{
             mkn::kul::generate_from([](auto& u) { return u - 1; }, upper)}};
 }
 
-template<std::size_t SIZE>
-MKN_KUL_FN_SIG_RET auto as_unsigned(Box<int, SIZE> const& box) DAMN_ALL
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET auto as_unsigned(Box<int, dim> const& box) DAMN_ALL
 {
-    return Box<std::uint32_t, SIZE>{box.lower.as_unsigned(), box.upper.as_unsigned()};
+    return Box<std::uint32_t, dim>{box.lower.as_unsigned(), box.upper.as_unsigned()};
 }
 
-template<template<typename, std::size_t> typename Point_t, typename Type, std::size_t SIZE>
-MKN_KUL_FN_SIG_RET auto asBox(Point_t<Type, SIZE> const& point) DAMN_ALL
+template<template<typename, std::size_t> typename Point_t, typename Type, std::size_t dim>
+MKN_KUL_FN_SIG_RET auto asBox(Point_t<Type, dim> const& point) DAMN_ALL
 {
-    return Box<Type, SIZE>{point, point};
+    return Box<Type, dim>{point, point};
 }
 
 

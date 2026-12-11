@@ -76,13 +76,13 @@ auto flatten(std::vector<std::array<T, size>>& data)
 }
 
 
-template<typename V, typename T, typename SIZE = default_span_size_t>
+template<typename V, typename T, typename Size_t = default_span_size_t>
 struct ViewSpan // represent vector of T as Span of V
 {
     auto constexpr static real_size = sizeof(T);
     using value_type                = std::decay_t<V>;
 
-    ViewSpan(V* ptr_ = nullptr, SIZE s_ = 0)
+    ViewSpan(V* ptr_ = nullptr, Size_t s_ = 0)
         : ptr{ptr_}
         , s{s_}
     {
@@ -114,14 +114,14 @@ struct ViewSpan // represent vector of T as Span of V
         = std::is_pointer_v<V> and std::is_pointer_v<T>
           and std::is_base_of_v<std::remove_pointer_t<V>, std::remove_pointer_t<T>>;
 
-    MKN_KUL_FN_SIG_RET decltype(auto) operator[](SIZE const i) DAMN_ALL
+    MKN_KUL_FN_SIG_RET decltype(auto) operator[](Size_t const i) DAMN_ALL
     {
         if constexpr (upcast_ptr)
             return static_cast<V>(as<T*>(ptr)[i]);
         else
             return *hax(i);
     }
-    MKN_KUL_FN_SIG_RET decltype(auto) operator[](SIZE const i) const DAMN_ALL
+    MKN_KUL_FN_SIG_RET decltype(auto) operator[](Size_t const i) const DAMN_ALL
     {
         if constexpr (upcast_ptr)
             return static_cast<V>(as<T const*>(ptr)[i]);
@@ -130,7 +130,7 @@ struct ViewSpan // represent vector of T as Span of V
     }
     MKN_KUL_FN_SIG_RET auto data() const DAMN_ALL { return ptr; }
     MKN_KUL_FN_SIG_RET auto data() DAMN_ALL { return ptr; }
-    MKN_KUL_FN_SIG_RET SIZE const& size() const DAMN_ALL { return s; }
+    MKN_KUL_FN_SIG_RET Size_t const& size() const DAMN_ALL { return s; }
 
     // host only: on the GPU use operator[]
     MKN_KUL_FN_SIG_RET auto begin() DAMN_HST { return as<T*>(ptr); }
@@ -139,7 +139,7 @@ struct ViewSpan // represent vector of T as Span of V
     MKN_KUL_FN_SIG_RET auto end() const DAMN_HST { return as<T const*>(ptr) + s; }
 
     V* ptr = nullptr;
-    SIZE s = 0;
+    Size_t s = 0;
 };
 
 } // namespace damn::core
