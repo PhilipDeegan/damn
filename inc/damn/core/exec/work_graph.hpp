@@ -202,9 +202,9 @@ struct WorkGraph
     // the same over boxes in groups sharing storage (a patch's tiles over its fields): weights'
     //  level 0 the groups, level 1 a leaf a box (boxes in leaf order), its weights a cell. Pieces
     //  of a group's boxes are ordered where they meet, as one box's are
-    template<typename SIZE>
+    template<typename Size_t>
     void build(std::span<Box_t const> boxes,
-               mkn::kul::NestedSpanSet<double const, 2, SIZE> const& weights,
+               mkn::kul::NestedSpanSet<double const, 2, Size_t> const& weights,
                WorkGraphSetup const& setup, std::size_t workers = GraphWorkers::INSTANCE().size());
 
     // fn(box, cells) for every piece, on the graph workers; rethrows the first exception after
@@ -399,10 +399,10 @@ void WorkGraph<dim, Allocator_t>::build(std::span<Box_t const> const boxes,
 }
 
 template<std::size_t dim, typename Allocator_t>
-template<typename SIZE>
+template<typename Size_t>
 void WorkGraph<dim, Allocator_t>::build(
     std::span<Box_t const> const boxes,
-    mkn::kul::NestedSpanSet<double const, 2, SIZE> const& weights, WorkGraphSetup const& setup,
+    mkn::kul::NestedSpanSet<double const, 2, Size_t> const& weights, WorkGraphSetup const& setup,
     std::size_t const workers)
 {
     auto const& layout = weights.layout();

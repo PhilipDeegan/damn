@@ -117,7 +117,7 @@ class BoxCellNLauncher : public DeviceLauncher<mkn::gpu::Fixed, sync>
     using Super                       = DeviceLauncher<mkn::gpu::Fixed, sync>;
     static constexpr std::size_t warp = 32; // 32 for nvidia. todo?
 public:
-    BoxCellNLauncher(Box_t const& box, std::size_t const _n, size_t const& /*dev*/ = 0)
+    BoxCellNLauncher(Box_t const& box, std::size_t const _n, std::size_t const& /*dev*/ = 0)
         : Super{dim3{}, dim3{}}
         , n{_n}
     {
@@ -243,7 +243,7 @@ class ChunkLauncher : public DeviceLauncher<mkn::gpu::Fixed, sync>
     // static constexpr std::size_t warp = 64;
 
 public:
-    ChunkLauncher(std::size_t const _n, std::size_t const ds = 0, size_t const& /*dev*/ = 0)
+    ChunkLauncher(std::size_t const _n, std::size_t const ds = 0, std::size_t const& /*dev*/ = 0)
         : Super{dim3{}, dim3{}}
         , n{_n}
     {
@@ -596,7 +596,7 @@ class BoxCellLauncher : public DeviceLauncher<mkn::gpu::Guess, sync>
     using Super = DeviceLauncher<mkn::gpu::Guess, sync>;
 
 public:
-    BoxCellLauncher(Box_t box, size_t dev = 0)
+    BoxCellLauncher(Box_t box, std::size_t dev = 0)
         : Super{box.size(), dev}
     {
     }
