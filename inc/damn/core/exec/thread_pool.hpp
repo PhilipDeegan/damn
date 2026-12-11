@@ -1,8 +1,9 @@
 #ifndef DAMN_CORE_EXEC_THREAD_POOL_HPP
 #define DAMN_CORE_EXEC_THREAD_POOL_HPP
 
-// ThreadPool: n_pools BS thread pools of threads_per_pool threads, patches to pools, tiles to a
-// pool's threads (patch_exec, tile_exec)
+// ThreadPool: n_pools BS thread pools of threads_per_pool threads. patch_exec: a patch a task on
+// the first free thread of any pool (4 pools of 1 thread or 1 pool of 4 alike); tile_exec: a
+// patch to an idle pool, its tiles to that pool's threads
 //
 // -DDAMN_THREAD_POOL_SYNC=1: every pool is synchronous, a task runs on the calling thread when
 // it is submitted, in submission order. The same calls and results, no threads: serial numbers
@@ -12,6 +13,7 @@
 
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
 
+#include <atomic>
 #include <cassert>
 #include <chrono>
 #include <cstddef>
@@ -20,6 +22,7 @@
 #include <mutex>
 #include <optional>
 #include <stdexcept>
+#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -37,6 +40,7 @@ struct SynchronousPool
     explicit SynchronousPool(std::size_t const /*threads*/) {}
 
     void detach_task(auto&& task) { task(); }
+    MKN_KUL_FN_SIG_RET std::size_t get_tasks_total() const { return 0; } // all done when submitted
     void wait() {}
     bool wait_for(auto const&) const { return true; } // never anything left to wait for
 };
@@ -136,27 +140,58 @@ struct ThreadPool
         rethrow_();
     }
 
-    // patch_exec / tile_exec: view = make_view(i) is built once per patch into the slot of the
-    // idle pool the patch goes to (a pool works one patch at a time, so its slot is free again
-    // once it is idle). Views are only ever built and destroyed on this (calling) thread: they
-    // may copy python callables whose copy/destruction takes the GIL, which this thread holds
-    // while waiting in sync() -> deadlock if done in a task
+    // patch_exec / tile_exec: view = make_view(i) is built once per patch into a free slot (a
+    //  thread's: patch_exec's free again when its task ends; tile_exec's a pool's, free once it
+    //  is idle). Views are only ever built and destroyed on this (calling) thread: they may copy
+    //  python callables whose copy/destruction takes the GIL, which this thread holds while
+    //  waiting in sync() -> deadlock if done in a task
 
-    // fn(view) for every patch i in [0, n_patches) has run on return, a task per patch
+    // fn(view) for every patch i in [0, n_patches) has run on return, a task per patch on the
+    //  first free thread of any pool
     void patch_exec(std::size_t const n_patches, auto const& make_view, auto const& fn)
     {
         using View  = std::remove_cvref_t<decltype(make_view(std::size_t{0}))>;
-        auto& slots = view_slots_<View>();
+        auto& slots = view_slots_<View>(n_pools * threads_per_pool);
+        auto& used  = slots_used_(slots.size()); // none: calls don't nest, each ends joined
 
-        for (std::size_t i = 0; i < n_patches; ++i)
+        // the tasks joined (they hold fn and their views), then the views destroyed here: on
+        //  return, and before a make_view or submission exception leaves
+        auto const finish = [&]() {
+            join_();
+            for (auto& slot : slots) // don't keep views of patch data past this call
+                slot.reset();
+        };
+        try
         {
-            auto const pool_idx = first_ready_idx();
-            auto& view          = slots[pool_idx].emplace(make_view(i));
-            get_pool(pool_idx).detach_task(guard([&fn, &view] { fn(view); }));
+            for (std::size_t i = 0; i < n_patches; ++i)
+            {
+                auto const pool_idx = first_free_idx();
+                std::size_t slot
+                    = 0; // a free one: a free thread's task ended, its slot freed first
+                while (used[slot].load(std::memory_order_acquire))
+                    slot = (slot + 1) % slots.size();
+                used[slot].store(true, std::memory_order_relaxed);
+                try
+                {
+                    auto& view = slots[slot].emplace(make_view(i));
+                    get_pool(pool_idx).detach_task(guard([&fn, &view, flag = &used[slot]] {
+                        SlotRelease const release{flag}; // fn's exception too: guard() keeps it
+                        fn(view);
+                    }));
+                }
+                catch (...)
+                { // no task took it
+                    used[slot].store(false, std::memory_order_relaxed);
+                    throw;
+                }
+            }
         }
-        join_();
-        for (auto& slot : slots) // don't keep views of patch data past this call
-            slot.reset();
+        catch (...)
+        {
+            finish();
+            throw;
+        }
+        finish();
         rethrow_();
     }
 
@@ -166,7 +201,7 @@ struct ThreadPool
                    auto const& fn)
     {
         using View  = std::remove_cvref_t<decltype(make_view(std::size_t{0}))>;
-        auto& slots = view_slots_<View>();
+        auto& slots = view_slots_<View>(n_pools);
 
         for (std::size_t i = 0; i < n_patches; ++i)
         {
@@ -213,21 +248,52 @@ struct ThreadPool
         }
     }
 
+    // round robin from the last pool taken, the first with a thread free (fewer unfinished tasks
+    //  than threads), yielding until one is
+    std::size_t first_free_idx()
+    {
+        pool_idx %= n_pools; // first_ready_idx leaves it at n_pools
+        while (true)
+        {
+            for (std::size_t k = 0; k < n_pools; ++k, pool_idx = (pool_idx + 1) % n_pools)
+                if (thread_pools[pool_idx]->get_tasks_total() < threads_per_pool)
+                    return std::exchange(pool_idx, (pool_idx + 1) % n_pools);
+            std::this_thread::yield();
+        }
+    }
+
     auto& operator()() { return thread_pools[first_ready_idx()]; }
 
     std::vector<std::mutex> mutices;
     std::vector<std::shared_ptr<Pool>> thread_pools;
 
 private:
-    // per View type, not per call site: calls don't nest, each empties its slots before returning
+    // per View type, not per call site: calls don't nest, each empties its slots before
+    //  returning (n: a slot a thread, patch_exec, or a pool, tile_exec)
     template<typename View>
-    auto& view_slots_()
+    auto& view_slots_(std::size_t const n)
     {
         static std::vector<std::optional<View>> slots;
-        if (slots.size() != thread_pools.size()) // pools were reconfigured, slots are empty
-            slots.resize(thread_pools.size());
+        if (slots.size() != n) // reconfigured, or the other call's count: the slots are empty
+            slots.resize(n);
         return slots;
     }
+    // patch_exec's slots in use: none on entry (set there, cleared by the task that used it)
+    std::vector<std::atomic<bool>>& slots_used_(std::size_t const n)
+    {
+        if (slots_used.size() != n)
+            slots_used = std::vector<std::atomic<bool>>(n);
+        for (auto& used : slots_used)
+            used.store(false, std::memory_order_relaxed);
+        return slots_used;
+    }
+    // a patch_exec task's slot freed as it ends, by return or exception
+    struct SlotRelease
+    {
+        std::atomic<bool>* flag;
+        ~SlotRelease() { flag->store(false, std::memory_order_release); }
+    };
+    std::vector<std::atomic<bool>> slots_used;
 
     void join_()
     {
