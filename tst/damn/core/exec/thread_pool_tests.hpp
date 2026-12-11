@@ -68,8 +68,36 @@ TEST(ThreadPool, patchExecUsesEveryThreadOfEveryPool)
                 auto const until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
                 while (peak < 4 and std::chrono::steady_clock::now() < until)
                     std::this_thread::yield();
+                --running; // peak: tasks running together, not started
             });
         EXPECT_EQ(peak, 4u) << pools_n << " pools of " << threads;
+    }
+}
+
+// a throwing task or view frees its slot: the call rethrows, the next runs (same layout)
+TEST(ThreadPool, patchExecRecoversFromAThrowingTaskOrView)
+{
+    for (auto const& [pools_n, threads] : {std::pair{1u, 1u}, std::pair{1u, 2u}})
+    {
+        Pools pools{pools_n, threads};
+        auto& tp       = ThreadPool::INSTANCE();
+        auto const any = [](std::size_t const i) { return View{i}; };
+        EXPECT_THROW(tp.patch_exec(2, any, [](View const&) { throw std::runtime_error("fn"); }),
+                     std::runtime_error);
+        EXPECT_THROW(tp.patch_exec(
+                         2,
+                         [](std::size_t const i) {
+                             if (i == 1)
+                                 throw std::runtime_error("view");
+                             return View{i};
+                         },
+                         [](View const&) {}),
+                     std::runtime_error);
+        tp.sync(); // nothing left from the failed calls
+        std::vector<std::atomic<int>> runs(3);
+        tp.patch_exec(runs.size(), any, [&](View const& v) { ++runs[v.patch]; });
+        for (auto const& r : runs)
+            EXPECT_EQ(r, 1);
     }
 }
 
