@@ -19,6 +19,7 @@
 #include "damn/amr/neighbours.hpp"
 
 #include "mkn/gpu/scan.hpp"
+#include "mkn/kul/span/nested.hpp"
 
 #include <array>
 #include <concepts>
@@ -45,17 +46,35 @@ struct ItemColumns
     bool operator==(ItemColumns const&) const = default;
 };
 
-// a source's items, grouped by cell: cell c's (C order over cells) are [starts[c], starts[c] +
-//  sizes[c]) in every column
+// a source's items, grouped by cell: per column its leaves over cells (C order), cell c's items
+//  a run of layout.bytes[k] byte items in column k (columns[k][c]), in one block per column or
+//  in a block per group of cells (e.g. a tile's own arrays)
 template<std::size_t dim>
 struct DeviceItems
 {
+    using Leaves = mkn::kul::NestedSpanLeaves<std::byte const, std::uint32_t>;
+
     core::Box<int, dim> cells{};
-    std::uint32_t const* starts = nullptr;
-    std::uint32_t const* sizes  = nullptr;
-    std::array<std::byte const*, max_item_columns> columns{};
+    std::array<Leaves, max_item_columns> columns{};
     ItemColumns layout{};
 };
+
+// items in one block per column: cell c's are [starts[c], starts[c] + sizes[c]) in each
+template<std::size_t dim>
+DeviceItems<dim> one_block_items(core::Box<int, dim> const& cells, std::uint32_t const* starts,
+                                 std::uint32_t const* sizes,
+                                 std::array<std::byte const*, max_item_columns> const& columns,
+                                 ItemColumns const& layout)
+{
+    DeviceItems<dim> items{cells, {}, layout};
+    for (std::size_t k = 0; k < layout.n; ++k)
+        items.columns[k] = {.base    = columns[k],
+                            .offsets = starts,
+                            .sizes   = sizes,
+                            .leaves  = cells.size(),
+                            .scale   = layout.bytes[k]};
+    return items;
+}
 
 // a destination's new items, from the first: their columns, and their cell (a column per
 //  direction), written from their cell's place in the copy
@@ -131,14 +150,12 @@ namespace detail
     template<std::size_t dim>
     struct PackPiece
     {
-        std::uint32_t const* starts;
-        std::uint32_t const* sizes;
         core::Box<int, dim> src_cells;
         core::Box<int, dim> box; // destination cells
         core::Point<int, dim> shift;
         std::size_t first_cell; // in the launch's cells
         std::size_t first;      // its first item in the launch's items
-        std::array<std::byte const*, max_item_columns> src;
+        std::array<typename DeviceItems<dim>::Leaves, max_item_columns> src; // per column
         std::array<std::byte*, max_item_columns> dst;
         ItemColumns layout;
         std::uint32_t* offsets;
@@ -355,9 +372,9 @@ void pack_items_on_device(Plan<dim> const& plan, Access const& access,
     auto const add    = [&](Piece<dim> const& piece) {
         src_of<dim, true>(access, ld.data[piece.src.local], piece, [&](auto const& src) {
             auto const items = items_of<dim>(src);
-            pack.push_back({items.starts,
-                            items.sizes,
-                            items.cells,
+            if (items.layout.n == 0)
+                throw std::logic_error("damn::amr::copy: device items without columns");
+            pack.push_back({items.cells,
                             piece.box,
                             piece.src.shift,
                             cells,
@@ -394,7 +411,7 @@ void pack_items_on_device(Plan<dim> const& plan, Access const& access,
             core::Point<int, dim> q;
             for (std::size_t d = 0; d < dim; ++d)
                 q[d] = p[d] - pc.shift[d];
-            counts[i] = contains(pc.src_cells, q) ? pc.sizes[flat_in(pc.src_cells, q)] : 0;
+            counts[i] = contains(pc.src_cells, q) ? pc.src[0].sizes[flat_in(pc.src_cells, q)] : 0;
         });
         (void)mkn::gpu::exclusive_scan(counts, table.scan.data(), cells);
         auto const* const scan = table.scan.data();
@@ -492,10 +509,11 @@ void pack_items_on_device(Plan<dim> const& plan, Access const& access,
         core::Point<int, dim> q;
         for (std::size_t d = 0; d < dim; ++d)
             q[d] = p[d] - pc.shift[d];
-        auto const from = pc.starts[flat_in(pc.src_cells, q)] + (j - (scan[g] - scan[fc]));
+        auto const cell = flat_in(pc.src_cells, q);
+        auto const nth  = j - (scan[g] - scan[fc]); // its place in its cell's run
         for (std::size_t c = 0; c < pc.layout.n; ++c)
-            copy_value(pc.dst[c] + j * pc.layout.bytes[c], pc.src[c] + from * pc.layout.bytes[c],
-                       pc.layout.bytes[c]);
+            copy_value(pc.dst[c] + j * pc.layout.bytes[c],
+                       pc.src[c][cell].data() + nth * pc.layout.bytes[c], pc.layout.bytes[c]);
     });
 }
 

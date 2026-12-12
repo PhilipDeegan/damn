@@ -15,7 +15,7 @@ DeviceItemsOut<dim> device_items_appended(dst&, std::size_t n); // dst grown by 
 
 | Type | Holds |
 |---|---|
-| `DeviceItems` | `cells`, and over them in C order per cell its first item (`starts`) and number (`sizes`): a cell's items are a run in every column; the columns, and their `layout` (an item's bytes per column) |
+| `DeviceItems` | `cells`, per column its leaves over them in C order (`mkn::kul::NestedSpanLeaves`, items of `layout.bytes[k]` bytes): a cell's items are a run in every column, in one block per column (`one_block_items(cells, starts, sizes, columns, layout)`) or a block per group of cells (`bases`, per cell its `groups` entry, its first item in its group's block and its number), e.g. a tile's own arrays; and the `layout` (an item's bytes per column) |
 | `DeviceItemsOut` | the new items' columns (from the first new item), their `layout`, and per direction an `int` column for their cell |
 
 The cell columns are left out of `layout`: an item's cell is its run's cell, so messages do not
