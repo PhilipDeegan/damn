@@ -524,13 +524,13 @@ namespace
         core::gpu::Vec_t<std::uint32_t> starts, sizes;
         core::gpu::Vec_t<int> cx, cy, ox, oy; // cell, origin
         core::gpu::Vec_t<std::uint32_t> from;
-        // split: the second half of its cells' items read from a second block (a tile's own),
-        //  junk left in the first's
+        // split: each cell's items two runs, the first half in place, the rest read from a second
+        //  block (another tile's), junk left in the first's
         bool split = false;
         core::gpu::Vec_t<int> ox2, oy2;
         core::gpu::Vec_t<std::uint32_t> from2;
         core::gpu::Vec_t<std::size_t> groups;
-        core::gpu::Vec_t<std::uint32_t> in_group;
+        core::gpu::Vec_t<std::uint32_t> in_group, run_sizes, runs;
         std::array<core::gpu::Vec_t<std::byte const*>, 3> bases;
 
         std::size_t size() const { return cx.size(); }
@@ -590,30 +590,42 @@ namespace
             split(p);
     }
 
-    // the second half of the cells' items into a block of their own, the first's overwritten
+    // each cell's items in two runs: the first half (rounded up) in place, the rest copied into a
+    //  second block, the first's overwritten there
     void split(DeviceParticles& p)
     {
-        auto const half  = p.cells.size() / 2;
-        auto const first = half < p.cells.size() ? p.starts[half] : 0u;
-        auto const n     = static_cast<std::uint32_t>(p.size()) - first;
-        p.ox2.assign(n, 0);
-        p.oy2.assign(n, 0);
-        p.from2.assign(n, 0);
-        for (std::uint32_t i = 0; i < n; ++i)
+        auto const nc    = p.cells.size();
+        std::uint32_t n2 = 0;
+        for (std::size_t c = 0; c < nc; ++c)
+            n2 += p.sizes[c] / 2;
+        p.ox2.assign(n2, 0);
+        p.oy2.assign(n2, 0);
+        p.from2.assign(n2, 0);
+        p.groups.assign(2 * nc, 0);
+        p.in_group.assign(2 * nc, 0);
+        p.run_sizes.assign(2 * nc, 0);
+        p.runs.assign(nc + 1, 0);
+        std::uint32_t at = 0;
+        for (std::size_t c = 0; c < nc; ++c)
         {
-            p.ox2[i]        = p.ox[first + i];
-            p.oy2[i]        = p.oy[first + i];
-            p.from2[i]      = p.from[first + i];
-            p.ox[first + i] = p.oy[first + i] = -1;
-            p.from[first + i]                 = 999;
+            auto const rest = p.sizes[c] / 2, keep = p.sizes[c] - rest;
+            p.runs[c]              = static_cast<std::uint32_t>(2 * c);
+            p.in_group[2 * c]      = p.starts[c];
+            p.run_sizes[2 * c]     = keep;
+            p.groups[2 * c + 1]    = 1;
+            p.in_group[2 * c + 1]  = at;
+            p.run_sizes[2 * c + 1] = rest;
+            for (std::uint32_t i = 0; i < rest; ++i, ++at)
+            {
+                auto const from = p.starts[c] + keep + i;
+                p.ox2[at]       = p.ox[from];
+                p.oy2[at]       = p.oy[from];
+                p.from2[at]     = p.from[from];
+                p.ox[from] = p.oy[from] = -1;
+                p.from[from]            = 999;
+            }
         }
-        p.groups.assign(p.cells.size(), 0);
-        p.in_group.assign(p.cells.size(), 0);
-        for (std::size_t c = 0; c < p.cells.size(); ++c)
-        {
-            p.groups[c]   = c >= half;
-            p.in_group[c] = p.starts[c] - (c >= half ? first : 0u);
-        }
+        p.runs[nc] = static_cast<std::uint32_t>(2 * nc);
         auto const bytes
             = [](auto const& v) { return reinterpret_cast<std::byte const*>(v.data()); };
         p.bases[0].assign({bytes(p.ox), bytes(p.ox2)});
@@ -627,13 +639,13 @@ namespace
             throw std::runtime_error("device items not grouped by cell");
         if (p.split)
         {
-            DeviceItems<2> items{p.cells, {}, layout_of(p)};
+            DeviceItems<2> items{p.cells, {}, layout_of(p), p.runs.data()};
             for (std::size_t k = 0; k < 3; ++k)
                 items.columns[k] = {.bases   = p.bases[k].data(),
                                     .groups  = p.groups.data(),
                                     .offsets = p.in_group.data(),
-                                    .sizes   = p.sizes.data(),
-                                    .leaves  = p.cells.size(),
+                                    .sizes   = p.run_sizes.data(),
+                                    .leaves  = 2 * p.cells.size(),
                                     .scale   = 4};
             return items;
         }
@@ -715,7 +727,7 @@ TEST(MpiDeviceCopy, leavingItemsOnTheDeviceAreTheHosts)
         auto const h    = make_hierarchy({periodic, periodic}, mpi_size());
         auto const make = [split](Patch<2> const& patch) {
             ItemsPatchData d;
-            d.device_ghost.split = split; // the sources' items in two blocks
+            d.device_ghost.split = split; // the sources' cells two runs each, in two blocks
             for (auto* p : {&d.device_ghost, &d.device_domain})
             {
                 p->cells = ghost_box(*p, patch.box);
