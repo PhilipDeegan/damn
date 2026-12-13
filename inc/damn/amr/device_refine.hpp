@@ -192,11 +192,11 @@ detail::RefineItemTable<dim>& detail::refine_item_table(LevelPlan<dim>& plan, Ac
         with_side<Side::coarse>(
             access, coarse_ld.data[piece.coarse.local], pair, target.pair,
             [&](auto const& r) { src = DeviceItemSource<std::decay_t<decltype(r)>, dim>; });
-        with_side<Side::fine>(
-            access, fine_ld.data[target.fine_local], pair, target.pair, [&](auto& r) {
-                using R = std::decay_t<decltype(r)>;
-                dst     = RefinedOnDevice<Op, R, dim>;
-            });
+        with_side<Side::fine>(access, fine_ld.data[target.fine_local], pair, target.pair,
+                              [&](auto& r) {
+                                  using R = std::decay_t<decltype(r)>;
+                                  dst     = RefinedOnDevice<Op, R, dim>;
+                              });
         if (src and dst)
         {
             table->on_device[i] = true;
