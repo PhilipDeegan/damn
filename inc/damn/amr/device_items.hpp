@@ -410,9 +410,7 @@ namespace detail
                 auto const& pc = pieces[last_at_most(
                     0, n, i, [&](auto const k) { return pieces[k].first_cell; })];
                 auto const p   = point_in(pc.box, i - pc.first_cell);
-                core::Point<int, dim> q;
-                for (std::size_t d = 0; d < dim; ++d)
-                    q[d] = p[d] - pc.shift[d];
+                auto const q   = p - pc.shift;
                 counts_[i] = contains(pc.src_cells, q) ? items_in(pc, flat_in(pc.src_cells, q)) : 0;
             });
             (void)mkn::gpu::exclusive_scan(counts_, scan.data(), cells);
@@ -469,9 +467,7 @@ namespace detail
             auto const g = last_at_most(fc, fc + pc.box.size(), j,
                                         [&](auto const c) { return scan_[c] - scan_[fc]; });
             auto const p = point_in(pc.box, g - fc);
-            core::Point<int, dim> q;
-            for (std::size_t d = 0; d < dim; ++d)
-                q[d] = p[d] - pc.shift[d];
+            auto const q = p - pc.shift;
             auto const [run, nth] = run_of( // its place in its cell's items
                 pc, flat_in(pc.src_cells, q),
                 static_cast<std::uint32_t>(j - (scan_[g] - scan_[fc])));
