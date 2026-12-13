@@ -17,6 +17,19 @@
 #define DAMN_HAVE_PHLOP 1
 #define DAMN_WITH_PHLOP(...) __VA_ARGS__
 
+namespace damn::detail
+{
+// the timer DAMN_LOG_SCOPE records into (a static of phlop's): what must outlive damn's threads
+inline auto& scope_timer_man()
+{
+#if __has_include("mpi.h")
+    return phlop::mpi::para::scope_timer();
+#else
+    return phlop::scope_timer();
+#endif
+}
+} // namespace damn::detail
+
 #define DAMN_SCOPE_TIMER PHLOP_SCOPE_TIMER
 #define DAMN_SCOPE(str, ...) PHLOP_SCOPE(str, __VA_ARGS__)
 

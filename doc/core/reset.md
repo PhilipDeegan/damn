@@ -25,3 +25,24 @@ statics in headers: a shared library loaded on its own (a python module, `RTLD_L
 copy where they bind as global symbols (`nm -D`: `B`), and shares one where they bind as
 `STB_GNU_UNIQUE` (`u`). A reset is idempotent, so a host resets every library it loaded
 (plamn: each simulator module), and either way every copy is reset.
+
+## Session (`damn/session.hpp`)
+
+A program that never calls `damn::reset()` leaves its threads to static destruction, which runs
+in the reverse of the order the statics were made. A thread pool made before phlop's scope timer
+is then destroyed after it, and each of its threads, as it exits, hands its timings to a timer
+already gone (a use after free).
+
+`damn::Session` is the reset left to that order, safely. One per binary at file scope (a python
+module's source, a test's), it makes phlop's scope timer, the thread pools and the graph workers
+in its constructor, so it is destroyed before them, and its destructor calls `damn::reset()`:
+
+```cpp
+namespace
+{
+damn::Session const session; // after any static that configures the pools
+} // namespace
+```
+
+An explicit reset before then (between runs, before `MPI_Finalize`) is unchanged; the session's
+is then a no op, a reset being idempotent.
