@@ -305,8 +305,9 @@ void refined_items(LevelPlan<dim> const& plan, Access const& access, FineLD& fin
             continue;
         detail::with_side<detail::Side::fine>(
             access, fine_ld.data[target.fine_local], plan.pairs[target.pair], target.pair,
-            [&](auto& dst) {
-                if constexpr (CellItemData<std::decay_t<decltype(dst)>, dim>)
+            [&](auto& dst) { // device item destinations too: their hook, host path or not
+                if constexpr (CellItemData<std::decay_t<decltype(dst)>, dim>
+                              or requires { items_appended(dst); })
                     cell_items::appended(dst);
             });
     }
