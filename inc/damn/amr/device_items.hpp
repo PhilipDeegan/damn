@@ -386,6 +386,98 @@ namespace detail
     }
 } // namespace detail
 
+namespace detail
+{
+    // per source cell its items (counts), their scan, per piece its items (totals, also on the
+    //  host) and its first item (pack[k].first): the pieces' items in all
+    template<std::size_t dim>
+    std::size_t
+    count_items(core::gpu::Vec_t<PackPiece<dim>>& pack, std::size_t const cells,
+                core::gpu::Vec_t<std::uint64_t>& counts, core::gpu::Vec_t<std::uint64_t>& scan,
+                core::gpu::Vec_t<std::uint64_t>& totals, std::vector<std::uint64_t>& totals_host)
+    {
+        counts.resize(cells);
+        scan.resize(cells);
+        totals.resize(pack.size());
+        totals_host.resize(pack.size());
+        if (cells)
+        {
+            auto const* const pieces = pack.data();
+            auto const n             = pack.size();
+            auto* const counts_      = counts.data();
+            kernel::launch(cells, [=] DAMN_ALL() {
+                auto const i   = kernel::idx();
+                auto const& pc = pieces[last_at_most(
+                    0, n, i, [&](auto const k) { return pieces[k].first_cell; })];
+                auto const p   = point_in(pc.box, i - pc.first_cell);
+                auto const q   = p - pc.shift;
+                counts_[i] = contains(pc.src_cells, q) ? items_in(pc, flat_in(pc.src_cells, q)) : 0;
+            });
+            (void)mkn::gpu::exclusive_scan(counts_, scan.data(), cells);
+            auto const* const scan_ = scan.data();
+            auto* const totals_     = totals.data();
+            kernel::launch(n, [=] DAMN_ALL() {
+                auto const k    = kernel::idx();
+                auto const last = pieces[k].first_cell + pieces[k].box.size() - 1;
+                totals_[k]      = scan_[last] + counts_[last] - scan_[pieces[k].first_cell];
+            });
+            mkn::gpu::take(totals.data(), totals_host.data(), pack.size());
+        }
+        std::size_t items = 0;
+        for (std::size_t k = 0; k < pack.size(); ++k)
+        {
+            pack[k].first = items;
+            items += totals_host[k];
+        }
+        return items;
+    }
+
+    // each piece's offsets and items into its block (pack[k].offsets, pack[k].dst), from
+    //  count_items' counts and scan
+    template<std::size_t dim>
+    void pack_pieces(core::gpu::Vec_t<PackPiece<dim>> const& pack, std::size_t const cells,
+                     std::size_t const items, core::gpu::Vec_t<std::uint64_t> const& counts,
+                     core::gpu::Vec_t<std::uint64_t> const& scan)
+    {
+        if (cells == 0)
+            return;
+        auto const* const pieces  = pack.data();
+        auto const n              = pack.size();
+        auto const* const counts_ = counts.data();
+        auto const* const scan_   = scan.data();
+        kernel::launch(cells, [=] DAMN_ALL() { // the blocks' offsets
+            auto const i = kernel::idx();
+            auto const& pc
+                = pieces[last_at_most(0, n, i, [&](auto const k) { return pieces[k].first_cell; })];
+            auto const c  = i - pc.first_cell;
+            pc.offsets[c] = static_cast<std::uint32_t>(scan_[i] - scan_[pc.first_cell]);
+            if (c + 1 == pc.box.size())
+                pc.offsets[c + 1]
+                    = static_cast<std::uint32_t>(scan_[i] + counts_[i] - scan_[pc.first_cell]);
+        });
+        if (items == 0)
+            return;
+        kernel::launch(items, [=] DAMN_ALL() { // a thread per item
+            auto const i = kernel::idx();
+            auto const& pc
+                = pieces[last_at_most(0, n, i, [&](auto const k) { return pieces[k].first; })];
+            auto const j  = i - pc.first;
+            auto const fc = pc.first_cell;
+            // its cell: the last with an offset <= j (the first of equal offsets is empty)
+            auto const g = last_at_most(fc, fc + pc.box.size(), j,
+                                        [&](auto const c) { return scan_[c] - scan_[fc]; });
+            auto const p = point_in(pc.box, g - fc);
+            auto const q = p - pc.shift;
+            auto const [run, nth] = run_of( // its place in its cell's items
+                pc, flat_in(pc.src_cells, q),
+                static_cast<std::uint32_t>(j - (scan_[g] - scan_[fc])));
+            for (std::size_t c = 0; c < pc.layout.n; ++c)
+                copy_value(pc.dst[c] + j * pc.layout.bytes[c],
+                           pc.src[c][run].data() + nth * pc.layout.bytes[c], pc.layout.bytes[c]);
+        });
+    }
+} // namespace detail
+
 // the leaving items of the plan's local and outgoing pieces packed into the table's send
 //  buffer: the local pieces' blocks first, then per peer (rank order) a counts message (host)
 //  and its blocks
@@ -423,47 +515,13 @@ void pack_items_on_device(Plan<dim> const& plan, Access const& access,
     for (auto const& piece : plan.outgoing)
         add(piece);
     auto const n_local = table.n_local;
-
-    // per source cell its items, their scan, per piece its items
-    table.counts.resize(cells);
-    table.scan.resize(cells);
-    table.totals.resize(pack.size());
-    table.totals_host.resize(pack.size());
-    if (cells)
-    {
-        auto const* const pieces = pack.data();
-        auto const n             = pack.size();
-        auto* const counts       = table.counts.data();
-        kernel::launch(cells, [=] DAMN_ALL() {
-            auto const i = kernel::idx();
-            auto const& pc
-                = pieces[last_at_most(0, n, i, [&](auto const k) { return pieces[k].first_cell; })];
-            auto const p = point_in(pc.box, i - pc.first_cell);
-            core::Point<int, dim> q;
-            for (std::size_t d = 0; d < dim; ++d)
-                q[d] = p[d] - pc.shift[d];
-            counts[i] = contains(pc.src_cells, q) ? items_in(pc, flat_in(pc.src_cells, q)) : 0;
-        });
-        (void)mkn::gpu::exclusive_scan(counts, table.scan.data(), cells);
-        auto const* const scan = table.scan.data();
-        auto* const totals     = table.totals.data();
-        kernel::launch(n, [=] DAMN_ALL() {
-            auto const k    = kernel::idx();
-            auto const last = pieces[k].first_cell + pieces[k].box.size() - 1;
-            totals[k]       = scan[last] + counts[last] - scan[pieces[k].first_cell];
-        });
-        mkn::gpu::take(table.totals.data(), table.totals_host.data(), pack.size());
-    }
+    auto const items
+        = count_items(pack, cells, table.counts, table.scan, table.totals, table.totals_host);
 
     // blocks: local ones, then per peer
     auto& at = table.at;
     at.resize(pack.size());
-    std::size_t bytes = 0, items = 0;
-    for (std::size_t k = 0; k < pack.size(); ++k)
-    {
-        pack[k].first = items;
-        items += table.totals_host[k];
-    }
+    std::size_t bytes = 0;
     for (std::size_t k = 0; k < n_local; ++k)
     {
         at[k] = bytes;
@@ -509,43 +567,7 @@ void pack_items_on_device(Plan<dim> const& plan, Access const& access,
             ++k;
         }
 
-    if (cells == 0)
-        return;
-    auto const* const pieces = pack.data();
-    auto const n             = pack.size();
-    auto const* const counts = table.counts.data();
-    auto const* const scan   = table.scan.data();
-    kernel::launch(cells, [=] DAMN_ALL() { // the blocks' offsets
-        auto const i = kernel::idx();
-        auto const& pc
-            = pieces[last_at_most(0, n, i, [&](auto const k) { return pieces[k].first_cell; })];
-        auto const c  = i - pc.first_cell;
-        pc.offsets[c] = static_cast<std::uint32_t>(scan[i] - scan[pc.first_cell]);
-        if (c + 1 == pc.box.size())
-            pc.offsets[c + 1]
-                = static_cast<std::uint32_t>(scan[i] + counts[i] - scan[pc.first_cell]);
-    });
-    if (items == 0)
-        return;
-    kernel::launch(items, [=] DAMN_ALL() { // a thread per item
-        auto const i = kernel::idx();
-        auto const& pc
-            = pieces[last_at_most(0, n, i, [&](auto const k) { return pieces[k].first; })];
-        auto const j  = i - pc.first;
-        auto const fc = pc.first_cell;
-        // its cell: the last with an offset <= j (the first of equal offsets is empty)
-        auto const g = last_at_most(fc, fc + pc.box.size(), j,
-                                    [&](auto const c) { return scan[c] - scan[fc]; });
-        auto const p = point_in(pc.box, g - fc);
-        core::Point<int, dim> q;
-        for (std::size_t d = 0; d < dim; ++d)
-            q[d] = p[d] - pc.shift[d];
-        auto const [run, nth] = run_of( // its place in its cell's items
-            pc, flat_in(pc.src_cells, q), static_cast<std::uint32_t>(j - (scan[g] - scan[fc])));
-        for (std::size_t c = 0; c < pc.layout.n; ++c)
-            copy_value(pc.dst[c] + j * pc.layout.bytes[c],
-                       pc.src[c][run].data() + nth * pc.layout.bytes[c], pc.layout.bytes[c]);
-    });
+    pack_pieces(pack, cells, items, table.counts, table.scan);
 }
 
 namespace detail

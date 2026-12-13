@@ -49,3 +49,15 @@ every source is read.
 Per peer two messages: a counts message (host), per piece its items and layout (3 words, its
 size the plan's), then the peer's blocks (device). A receiver posts the counts' receives first,
 then the blocks' at the place the counts give, and checks each message's size against them.
+
+## Refine
+
+A refine's local item pieces (coarse and fine patch on this rank) go to the device when the coarse
+resource is a device item source, the fine one a device item destination, and the operator
+refines from a block (`RefinesFromDevice`: `op(dst, fine patch box, fine cells, block)`). Each such
+piece is packed as above (counts, scan, offsets, pack; the coarse cells in the fine patch's frame,
+shifted), into a buffer the plan keeps, then the operator gets its `DeviceItemBlock<dim>`: the
+piece's box, offsets, columns, layout and items, with `cell(j)` and `value<T>(c, j)` for the
+device. The operator writes its items through `device_items_appended`; `cell_items::appended`
+follows once per destination, as for the host pieces. Pieces across ranks, and pieces whose sides
+or operator do not qualify, take the host path.
