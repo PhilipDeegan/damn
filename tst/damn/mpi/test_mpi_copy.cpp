@@ -524,6 +524,14 @@ namespace
         core::gpu::Vec_t<std::uint32_t> starts, sizes;
         core::gpu::Vec_t<int> cx, cy, ox, oy; // cell, origin
         core::gpu::Vec_t<std::uint32_t> from;
+        // split: each cell's items two runs, the first half in place, the rest read from a second
+        //  block (another tile's), junk left in the first's
+        bool split = false;
+        core::gpu::Vec_t<int> ox2, oy2;
+        core::gpu::Vec_t<std::uint32_t> from2;
+        core::gpu::Vec_t<std::size_t> groups;
+        core::gpu::Vec_t<std::uint32_t> in_group, run_sizes, runs;
+        std::array<core::gpu::Vec_t<std::byte const*>, 3> bases;
 
         std::size_t size() const { return cx.size(); }
     };
@@ -549,6 +557,8 @@ namespace
     {
         return {{4, 4, 4}, 3};
     }
+
+    void split(DeviceParticles& p);
 
     // the test's own grouping, on the host: counting sort by cell
     void group(DeviceParticles& p)
@@ -576,17 +586,74 @@ namespace
             p.from[i]    = item.from_patch;
         }
         p.grouped = true;
+        if (p.split)
+            split(p);
+    }
+
+    // each cell's items in two runs: the first half (rounded up) in place, the rest copied into a
+    //  second block, the first's overwritten there
+    void split(DeviceParticles& p)
+    {
+        auto const nc    = p.cells.size();
+        std::uint32_t n2 = 0;
+        for (std::size_t c = 0; c < nc; ++c)
+            n2 += p.sizes[c] / 2;
+        p.ox2.assign(n2, 0);
+        p.oy2.assign(n2, 0);
+        p.from2.assign(n2, 0);
+        p.groups.assign(2 * nc, 0);
+        p.in_group.assign(2 * nc, 0);
+        p.run_sizes.assign(2 * nc, 0);
+        p.runs.assign(nc + 1, 0);
+        std::uint32_t at = 0;
+        for (std::size_t c = 0; c < nc; ++c)
+        {
+            auto const rest = p.sizes[c] / 2, keep = p.sizes[c] - rest;
+            p.runs[c]              = static_cast<std::uint32_t>(2 * c);
+            p.in_group[2 * c]      = p.starts[c];
+            p.run_sizes[2 * c]     = keep;
+            p.groups[2 * c + 1]    = 1;
+            p.in_group[2 * c + 1]  = at;
+            p.run_sizes[2 * c + 1] = rest;
+            for (std::uint32_t i = 0; i < rest; ++i, ++at)
+            {
+                auto const from = p.starts[c] + keep + i;
+                p.ox2[at]       = p.ox[from];
+                p.oy2[at]       = p.oy[from];
+                p.from2[at]     = p.from[from];
+                p.ox[from] = p.oy[from] = -1;
+                p.from[from]            = 999;
+            }
+        }
+        p.runs[nc] = static_cast<std::uint32_t>(2 * nc);
+        auto const bytes
+            = [](auto const& v) { return reinterpret_cast<std::byte const*>(v.data()); };
+        p.bases[0].assign({bytes(p.ox), bytes(p.ox2)});
+        p.bases[1].assign({bytes(p.oy), bytes(p.oy2)});
+        p.bases[2].assign({bytes(p.from), bytes(p.from2)});
     }
 
     DeviceItems<2> device_items(DeviceParticles const& p)
     {
         if (!p.grouped)
             throw std::runtime_error("device items not grouped by cell");
-        DeviceItems<2> items{p.cells, p.starts.data(), p.sizes.data(), {}, layout_of(p)};
-        items.columns[0] = reinterpret_cast<std::byte const*>(p.ox.data());
-        items.columns[1] = reinterpret_cast<std::byte const*>(p.oy.data());
-        items.columns[2] = reinterpret_cast<std::byte const*>(p.from.data());
-        return items;
+        if (p.split)
+        {
+            DeviceItems<2> items{p.cells, {}, layout_of(p), p.runs.data()};
+            for (std::size_t k = 0; k < 3; ++k)
+                items.columns[k] = {.bases   = p.bases[k].data(),
+                                    .groups  = p.groups.data(),
+                                    .offsets = p.in_group.data(),
+                                    .sizes   = p.run_sizes.data(),
+                                    .leaves  = 2 * p.cells.size(),
+                                    .scale   = 4};
+            return items;
+        }
+        return one_block_items<2>(p.cells, p.starts.data(), p.sizes.data(),
+                                  {reinterpret_cast<std::byte const*>(p.ox.data()),
+                                   reinterpret_cast<std::byte const*>(p.oy.data()),
+                                   reinterpret_cast<std::byte const*>(p.from.data())},
+                                  layout_of(p));
     }
 
     DeviceItemsOut<2> device_items_appended(DeviceParticles& p, std::size_t const n)
@@ -654,11 +721,13 @@ TEST(MpiDeviceCopy, leavingItemsOnTheDeviceAreTheHosts)
 {
     static_assert(DeviceItemSource<DeviceParticles, 2>
                   and DeviceItemDestination<DeviceParticles, 2>);
-    for (auto const periodic : {false, true})
+    for (auto const [periodic, split] : {std::pair{false, false}, std::pair{true, false},
+                                         std::pair{false, true}, std::pair{true, true}})
     {
         auto const h    = make_hierarchy({periodic, periodic}, mpi_size());
-        auto const make = [](Patch<2> const& patch) {
+        auto const make = [split](Patch<2> const& patch) {
             ItemsPatchData d;
+            d.device_ghost.split = split; // the sources' cells two runs each, in two blocks
             for (auto* p : {&d.device_ghost, &d.device_domain})
             {
                 p->cells = ghost_box(*p, patch.box);
@@ -702,7 +771,8 @@ TEST(MpiDeviceCopy, leavingItemsOnTheDeviceAreTheHosts)
         std::size_t arrived = 0;
         for_each_patch(ld, [&](auto const& patch, auto& d) {
             auto const host = sorted_items(d.host_domain);
-            EXPECT_EQ(sorted_items(d.device_domain), host) << periodic << " patch " << patch.id;
+            EXPECT_EQ(sorted_items(d.device_domain), host)
+                << periodic << " split " << split << " patch " << patch.id;
             arrived += host.size();
         });
         EXPECT_GT(sum_over_ranks(arrived), 0u);
