@@ -929,8 +929,8 @@ TEST(MpiDeviceRefine, splitOnTheDeviceIsTheHosts)
         });
 
         std::size_t blocks = 0;
-        auto run           = [&]<bool device>() {
-            auto map = make_level_map(h, 0, mpi_rank(), mpi::topology(), 6);
+        auto map           = make_level_map(h, 0, mpi_rank(), mpi::topology(), 6);
+        auto run           = [&]<bool device>() { // one plan: its pieces chosen per call
             mpi::refine(SplitItems{.blocks = &blocks}, region, map, {{"domain", "domain", ""}},
                         std::array{Splits<device>{}}, coarse, fine);
         };

@@ -23,7 +23,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace damn::amr
@@ -62,9 +64,15 @@ template<typename Op, typename R, std::size_t dim>
 concept RefinesFromDevice = std::invocable<Op&, R&, core::Box<int, dim> const&,
                                            core::Box<int, dim> const&, DeviceItemBlock<dim> const&>;
 
+// a destination refined on the device: an item destination first (a field operator is not asked
+//  about blocks: a deduced return type would instantiate its body)
+template<typename Op, typename R, std::size_t dim>
+concept RefinedOnDevice = DeviceItemDestination<R, dim> and RefinesFromDevice<Op, R, dim>;
+
 namespace detail
 {
-    // per plan (made on first use, kept in it): its pieces refined on the device, their pack
+    // per plan (made on first use, kept in it): its pieces refined on the device (chosen per
+    //  call: a plan's accessors and operators may change), their pack
     template<std::size_t dim>
     struct RefineItemTable
     {
@@ -78,7 +86,7 @@ namespace detail
 
     template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD, typename Op>
     RefineItemTable<dim>& refine_item_table(LevelPlan<dim>& plan, Access const& access,
-                                            CoarseLD& coarse_ld, FineLD& fine_ld, Op& op);
+                                            CoarseLD& coarse_ld, FineLD& fine_ld, Op const& op);
 } // namespace detail
 
 
@@ -105,6 +113,9 @@ std::vector<bool> const& detail::refine_items_on_device(LevelPlan<dim>& plan, Ac
                                     if constexpr (DeviceItemSource<R, dim>)
                                     {
                                         auto const items = items_of<dim>(src);
+                                        if (items.layout.n == 0)
+                                            throw std::logic_error(
+                                                "damn::amr::refine: device items without columns");
                                         pack.push_back({items.cells,
                                                         piece.box,
                                                         piece.coarse.shift,
@@ -150,10 +161,10 @@ std::vector<bool> const& detail::refine_items_on_device(LevelPlan<dim>& plan, Ac
         with_side<Side::fine>(access, fine_ld.data[target.fine_local], plan.pairs[target.pair],
                               target.pair, [&](auto& dst) {
                                   using R = std::decay_t<decltype(dst)>;
-                                  if constexpr (RefinesFromDevice<Op, R, dim>)
+                                  if constexpr (RefinedOnDevice<Op, R, dim>)
                                   {
                                       DAMN_LOG_SCOPE(3, "damn::amr::refine::split::device");
-                                      op(dst, target.fine.box, target.box, block);
+                                      op(dst, target.fine.box, target.box, std::as_const(block));
                                   }
                               });
     }
@@ -163,12 +174,13 @@ std::vector<bool> const& detail::refine_items_on_device(LevelPlan<dim>& plan, Ac
 template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD, typename Op>
 detail::RefineItemTable<dim>& detail::refine_item_table(LevelPlan<dim>& plan, Access const& access,
                                                         CoarseLD& coarse_ld, FineLD& fine_ld,
-                                                        Op& /*op*/)
+                                                        Op const& /*op*/)
 {
-    if (plan.device)
-        return *static_cast<RefineItemTable<dim>*>(plan.device.get());
-    auto table = std::make_shared<RefineItemTable<dim>>();
-    table->on_device.assign(plan.pieces.size(), false);
+    if (!plan.device)
+        plan.device = std::make_shared<RefineItemTable<dim>>();
+    auto* const table = static_cast<RefineItemTable<dim>*>(plan.device.get());
+    table->on_device.assign(plan.pieces.size(), false); // kept: no allocation once grown
+    table->pieces.clear();
     for (std::size_t i = 0; i < plan.pieces.size(); ++i)
     {
         auto const& piece = plan.pieces[i];
@@ -183,7 +195,7 @@ detail::RefineItemTable<dim>& detail::refine_item_table(LevelPlan<dim>& plan, Ac
         with_side<Side::fine>(
             access, fine_ld.data[target.fine_local], pair, target.pair, [&](auto& r) {
                 using R = std::decay_t<decltype(r)>;
-                dst     = DeviceItemDestination<R, dim> and RefinesFromDevice<Op, R, dim>;
+                dst     = RefinedOnDevice<Op, R, dim>;
             });
         if (src and dst)
         {
@@ -191,7 +203,6 @@ detail::RefineItemTable<dim>& detail::refine_item_table(LevelPlan<dim>& plan, Ac
             table->pieces.push_back(i);
         }
     }
-    plan.device = table;
     return *table;
 }
 

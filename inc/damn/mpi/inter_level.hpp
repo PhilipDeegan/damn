@@ -92,6 +92,10 @@ void refine(auto op, amr::LevelRegion const region, amr::LevelMap<dim>& map,
 
     auto const fine_rank = [&](auto const& piece) { return plan.targets[piece.target].fine.rank; };
 
+    // local items on the device where both sides are, first: nothing sent yet
+    auto const& on_device
+        = amr::detail::refine_items_on_device(plan, access, coarse_ld, fine_ld, op);
+
     // coarse data to other ranks' fine patches
     for (auto& [_, buffer] : plan.sent)
         buffer.clear();
@@ -101,9 +105,7 @@ void refine(auto op, amr::LevelRegion const region, amr::LevelMap<dim>& map,
     core::Scratch<MPI_Request> sends{plan.sent.size()}; // until the sends are waited for
     detail::send_all(plan.sent, comm, sends);
 
-    // local: items on the device where both sides are, the rest here
-    auto const& on_device
-        = amr::detail::refine_items_on_device(plan, access, coarse_ld, fine_ld, op);
+    // local, but those done on the device
     for (std::size_t i = 0; i < plan.pieces.size(); ++i)
     {
         auto const& piece = plan.pieces[i];
