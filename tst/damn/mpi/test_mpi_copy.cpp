@@ -7,6 +7,7 @@
 
 #include "damn/mpi/copy.hpp"
 #include "damn/mpi/damn_mpi.hpp"
+#include "damn/mpi/inter_level.hpp"
 #include "damn/mpi/topology.hpp"
 
 #include "tst/damn/amr/toy.hpp"
@@ -19,6 +20,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -773,6 +775,177 @@ TEST(MpiDeviceCopy, leavingItemsOnTheDeviceAreTheHosts)
             auto const host = sorted_items(d.host_domain);
             EXPECT_EQ(sorted_items(d.device_domain), host)
                 << periodic << " split " << split << " patch " << patch.id;
+            arrived += host.size();
+        });
+        EXPECT_GT(sum_over_ranks(arrived), 0u);
+    }
+}
+
+// a refine of device items: the coarse items packed on the device and split there (an operator
+//  refining from a DeviceItemBlock) give the host refine's items, remote pieces on the host
+namespace
+{
+    int constexpr refine_ratio = 2;
+
+    // coarse level make_hierarchy's, fine patches of whole coarse cells, not on their coarse
+    //  patches' ranks
+    Hierarchy<2> two_levels(std::array<bool, 2> const periodic)
+    {
+        auto h       = make_hierarchy(periodic, mpi_size());
+        h.max_levels = 2;
+        h.ratio      = refine_ratio;
+        auto const r = refine_ratio;
+        std::vector<Box2> const boxes{
+            Box2{std::array{0, 0}, std::array{3 * r - 1, 2 * r - 1}},
+            Box2{std::array{3 * r, 0}, std::array{6 * r - 1, 2 * r - 1}},
+            Box2{std::array{5 * r, 3 * r}, std::array{8 * r - 1, 6 * r - 1}}};
+        std::vector<int> ranks;
+        for (std::size_t i = 0; i < boxes.size(); ++i)
+            ranks.push_back(static_cast<int>(i + 1) % mpi_size());
+        set_level(h, make_level(1, boxes, ranks));
+        return h;
+    }
+
+    // a child per fine cell of its parent's coarse cell, those in box kept
+    struct SplitItems
+    {
+        int stencil = 0;
+
+        void operator()(toy::Particles& particles, Box2 const&, Box2 const& box,
+                        std::span<toy::Item const> const coarse, Point2 const& shift) const
+        {
+            for_each_child(coarse, shift, box,
+                           [&](auto const& child) { particles.items.push_back(child); });
+        }
+        // remote pieces: on the host
+        void operator()(DeviceParticles& p, Box2 const&, Box2 const& box,
+                        std::span<toy::Item const> const coarse, Point2 const& shift) const
+        {
+            for_each_child(coarse, shift, box, [&](auto const& child) {
+                p.cx.push_back(child.cell[0]);
+                p.cy.push_back(child.cell[1]);
+                p.ox.push_back(child.origin[0]);
+                p.oy.push_back(child.origin[1]);
+                p.from.push_back(child.from_patch);
+            });
+            p.grouped = false;
+        }
+        // local pieces: a thread per parent, its children counted then written
+        void operator()(DeviceParticles& p, Box2 const&, Box2 const& box,
+                        DeviceItemBlock<2> const& block) const
+        {
+            ++*blocks;
+            if (block.items == 0)
+                return;
+            core::gpu::Vec_t<std::uint32_t> counts(block.items), scan(block.items);
+            auto* const counts_ = counts.data();
+            auto* const scan_   = scan.data();
+            kernel::launch(block.items, [=] DAMN_ALL() {
+                auto const j     = kernel::idx();
+                std::uint32_t in = 0;
+                children(block.cell(j), box, [&](auto const&) { ++in; });
+                counts_[j] = in;
+            });
+            auto const n = mkn::gpu::exclusive_scan(counts_, scan_, block.items);
+            if (n == 0)
+                return;
+            auto const out = device_items_appended(p, n);
+            kernel::launch(block.items, [=] DAMN_ALL() {
+                auto const j = kernel::idx();
+                auto at      = scan_[j];
+                children(block.cell(j), box, [&](auto const& c) {
+                    out.cell[0][at] = c[0];
+                    out.cell[1][at] = c[1];
+                    for (std::size_t k = 0; k < block.layout.n; ++k)
+                        for (std::size_t b = 0; b < 4; ++b)
+                            out.columns[k][at * 4 + b] = block.columns[k][j * 4 + b];
+                    ++at;
+                });
+            });
+        }
+
+        std::size_t* blocks; // the device's pieces
+
+    private:
+        static void children(Point2 const& coarse, Box2 const& box, auto&& fn) DAMN_ALL
+        {
+            for (int x = 0; x < refine_ratio; ++x)
+                for (int y = 0; y < refine_ratio; ++y)
+                    if (Point2 const c{
+                            std::array{refine_ratio * coarse[0] + x, refine_ratio * coarse[1] + y}};
+                        core::isIn(c, box))
+                        fn(c);
+        }
+        static void for_each_child(std::span<toy::Item const> const coarse, Point2 const& shift,
+                                   Box2 const& box, auto&& fn)
+        {
+            for (auto const& item : coarse)
+                children(cell(item) + shift, box, [&](auto const& c) {
+                    auto child = item;
+                    child.cell = {c[0], c[1]};
+                    fn(child);
+                });
+        }
+    };
+
+    template<bool device>
+    struct Splits
+    {
+        auto& coarse(ItemsPatchData& d) const { return Leaving<device>{}.dst(d); }
+        auto& coarse_new(ItemsPatchData& d) const { return coarse(d); }
+        auto& fine(ItemsPatchData& d) const { return Leaving<device>{}.dst(d); }
+    };
+} // namespace
+
+TEST(MpiDeviceRefine, splitOnTheDeviceIsTheHosts)
+{
+    static_assert(RefinesFromDevice<SplitItems, DeviceParticles, 2>);
+    for (auto const region : {LevelRegion::Interior, LevelRegion::LevelGhosts})
+    {
+        auto const h    = two_levels({true, true});
+        auto const make = [](Patch<2> const& patch) {
+            ItemsPatchData d;
+            d.device_domain.cells = ghost_box(d.device_domain, patch.box);
+            group(d.device_domain);
+            return d;
+        };
+        auto coarse = allocate(h.levels[0], mpi_rank(), make);
+        auto fine   = allocate(h.levels[1], mpi_rank(), make);
+        // two items per coarse cell (one in a row's every third), on both sides
+        for_each_patch(coarse, [&](auto const& patch, auto& d) {
+            core::for_each_point(patch.box, [&](auto const& c) {
+                for (int k = 0; k < 2 - (mod(c[1], 3) == 0); ++k)
+                {
+                    toy::Item const item{{c[0], c[1]}, {c[0] + 100 * k, c[1]}, patch.id};
+                    d.host_domain.items.push_back(item);
+                    d.device_domain.cx.push_back(item.cell[0]);
+                    d.device_domain.cy.push_back(item.cell[1]);
+                    d.device_domain.ox.push_back(item.origin[0]);
+                    d.device_domain.oy.push_back(item.origin[1]);
+                    d.device_domain.from.push_back(item.from_patch);
+                }
+            });
+            group(d.device_domain);
+        });
+
+        std::size_t blocks = 0;
+        auto run           = [&]<bool device>() {
+            auto map = make_level_map(h, 0, mpi_rank(), mpi::topology(), 6);
+            mpi::refine(SplitItems{.blocks = &blocks}, region, map, {{"domain", "domain", ""}},
+                        std::array{Splits<device>{}}, coarse, fine);
+        };
+        run.template operator()<true>();
+        auto const on_device = sum_over_ranks(blocks);
+        run.template operator()<false>();
+        EXPECT_EQ(sum_over_ranks(blocks), on_device); // the host's: none
+        if (mpi_size() == 1)
+            EXPECT_GT(on_device, 0u);
+
+        std::size_t arrived = 0;
+        for_each_patch(fine, [&](auto const& patch, auto& d) {
+            auto const host = sorted_items(d.host_domain);
+            EXPECT_EQ(sorted_items(d.device_domain), host)
+                << static_cast<int>(region) << " patch " << patch.id;
             arrived += host.size();
         });
         EXPECT_GT(sum_over_ranks(arrived), 0u);

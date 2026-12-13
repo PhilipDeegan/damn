@@ -6,6 +6,7 @@
 // sources are never modified; an operator without a call for a resource's kind throws
 
 #include "damn/core/def.hpp"
+#include "damn/core/def/damn_config.hpp"
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/box_spans.hpp"
 #include "damn/core/geometry/point.hpp"
@@ -122,6 +123,12 @@ namespace detail
     //  coarse patches' pieces of other ranks' fine patches
     template<std::size_t dim>
     void plan_from(LevelPlan<dim>& plan);
+
+    // refine: the plan's item pieces done on the device (device_refine.hpp, GPU builds; none
+    //  otherwise), per plan piece whether it was
+    template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD, typename Op>
+    std::vector<bool> const& refine_items_on_device(LevelPlan<dim>& plan, Access const& access,
+                                                    CoarseLD& coarse_ld, FineLD& fine_ld, Op& op);
 
 } // namespace detail
 
@@ -420,8 +427,12 @@ void refine(auto op, LevelRegion const region, LevelMap<dim>& map,
     detail::check_local(plan);
     clear_scratch(plan, access, fine_ld);
 
-    for (auto const& piece : plan.pieces)
+    auto const& on_device = detail::refine_items_on_device(plan, access, coarse_ld, fine_ld, op);
+    for (std::size_t i = 0; i < plan.pieces.size(); ++i)
     {
+        if (i < on_device.size() and on_device[i])
+            continue;
+        auto const& piece = plan.pieces[i];
         plan.local.clear();
         pack_coarse_piece(plan, piece, access, coarse_ld, alpha, plan.local);
         std::byte const* at = plan.local.data();
@@ -802,6 +813,16 @@ void detail::check_local(LevelPlan<dim> const& plan)
                 "damn::amr::inter_level: patches of other ranks, damn::mpi's refine/coarsen");
 }
 
+#if !DAMN_HAVE_GPU
+template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD, typename Op>
+std::vector<bool> const& detail::refine_items_on_device(LevelPlan<dim>&, Access const&, CoarseLD&,
+                                                        FineLD&, Op&)
+{
+    static std::vector<bool> const none;
+    return none;
+}
+#endif
+
 template<typename T>
 T detail::interpolate(T const& a, T const& b, double const alpha)
 {
@@ -819,5 +840,7 @@ std::array<T, N> detail::interpolate(std::array<T, N> const& a, std::array<T, N>
 }
 
 } // namespace damn::amr
+
+#include "damn/amr/device_refine.hpp" // IWYU pragma: export
 
 #endif // DAMN_AMR_INTER_LEVEL_HPP

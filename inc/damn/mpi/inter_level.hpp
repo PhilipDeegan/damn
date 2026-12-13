@@ -101,11 +101,16 @@ void refine(auto op, amr::LevelRegion const region, amr::LevelMap<dim>& map,
     core::Scratch<MPI_Request> sends{plan.sent.size()}; // until the sends are waited for
     detail::send_all(plan.sent, comm, sends);
 
-    // local
-    for (auto const& piece : plan.pieces)
+    // local: items on the device where both sides are, the rest here
+    auto const& on_device
+        = amr::detail::refine_items_on_device(plan, access, coarse_ld, fine_ld, op);
+    for (std::size_t i = 0; i < plan.pieces.size(); ++i)
     {
+        auto const& piece = plan.pieces[i];
         if (!amr::detail::fine_is_local(plan, piece) or !amr::detail::coarse_is_local(piece))
             continue; // the latter received below (plan.from)
+        if (i < on_device.size() and on_device[i])
+            continue;
         plan.local.clear();
         pack_coarse_piece(plan, piece, access, coarse_ld, alpha, plan.local);
         std::byte const* at = plan.local.data();

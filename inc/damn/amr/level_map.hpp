@@ -106,6 +106,7 @@ struct LevelPlan
     std::vector<std::byte> local{}; // a local piece's bytes, kept: a plan is one copy's at a time
     // per other rank sending me pieces (rank order): their indices in pieces, in plan order
     std::vector<std::pair<int, std::vector<std::size_t>>> from{};
+    std::shared_ptr<void> device{}; // device_refine.hpp's item pieces table (GPU builds), kept
 };
 
 template<std::size_t dim>
