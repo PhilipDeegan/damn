@@ -40,9 +40,12 @@ in its constructor, so it is destroyed before them, and its destructor calls `da
 ```cpp
 namespace
 {
-damn::Session const session; // after any static that configures the pools
+auto const session = damn::make_session(); // after any static that configures the pools
 } // namespace
 ```
+
+`make_session()` returns it in a `std::unique_ptr`; one that cannot be made, at import, is said and
+the process aborts there.
 
 An explicit reset before then (between runs, before `MPI_Finalize`) is unchanged; the session's
 is then a no op, a reset being idempotent.

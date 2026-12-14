@@ -7,6 +7,8 @@
 #include "damn/core/exec/thread_pool.hpp"
 #include "damn/core/reset_ids.hpp"
 
+#include "damn/session.hpp"
+
 #include "gtest/gtest.h"
 
 #include <atomic>
@@ -160,6 +162,18 @@ TEST(ThreadPool, whereTasksRun)
     }
     else
         EXPECT_EQ(on_caller, 0); // the pools' threads
+}
+
+namespace
+{
+    // the binary's session (its threads joined at exit, before phlop's timer goes)
+    auto const session = damn::make_session();
+} // namespace
+
+TEST(Session, madeAtFileScopeWithThePools)
+{
+    ASSERT_TRUE(session);
+    EXPECT_TRUE(ThreadPool::INSTANCE().running());
 }
 
 } // namespace damn::core

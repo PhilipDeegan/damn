@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <memory>
 
 namespace damn
 {
@@ -27,6 +28,10 @@ struct Session
     Session& operator=(Session const&) = delete;
 };
 
+// a binary's session at file scope: `auto const session = damn::make_session();`. One that cannot
+//  be made (at import, in static initialisation) is said, then the process ends there
+std::unique_ptr<Session> make_session();
+
 
 
 inline Session::Session()
@@ -34,6 +39,23 @@ inline Session::Session()
     DAMN_WITH_PHLOP((void)detail::scope_timer_man();)
     (void)core::ThreadPool::INSTANCE();
     (void)core::GraphWorkers::INSTANCE();
+}
+
+inline std::unique_ptr<Session> make_session()
+{
+    try
+    {
+        return std::make_unique<Session>();
+    }
+    catch (std::exception const& e)
+    {
+        std::cerr << "damn::make_session: " << e.what() << std::endl;
+    }
+    catch (...)
+    {
+        std::cerr << "damn::make_session: an unknown exception" << std::endl;
+    }
+    std::abort();
 }
 
 // a reset that throws at exit (e.g. a graph still running) is a bug: said, then abort
