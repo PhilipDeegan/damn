@@ -109,12 +109,14 @@ public:
     }
 
     // the same memory as a constructing vector (emplace_back / push_back of defaulted values on a
-    //  non constructing spec): the allocators are stateless and differ only in construct()
+    //  non constructing spec): the allocators are stateless and differ only in construct(), both
+    //  damn's Allocator so its bytes are counted alike (AllocatedBytes)
     auto& constructing()
     {
-        using Constructing
-            = std::vector<T, typename detail::VectorAllocator<T, AllocationSpec{spec.type}>::type>;
-        return reinterpret_cast<Constructing&>(v);
+        if constexpr (spec.construct)
+            return v;
+        else
+            return reinterpret_cast<std::vector<T, Allocator<T, AllocationSpec{spec.type}>>&>(v);
     }
 
     std_vector& vec() { return v; }

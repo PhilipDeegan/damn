@@ -141,6 +141,33 @@ TEST(DamnCore, vector_specs)
 #endif
 }
 
+// AllocatedBytes counts a buffer's bytes while it lives, also one grown through constructing()
+template<damn::AllocationSpec spec>
+void check_allocated_bytes()
+{
+    using Bytes       = damn::AllocatedBytes<spec.type>;
+    auto const before = Bytes::get();
+    {
+        damn::Vector<double, spec> v;
+        v.constructing().push_back(1);
+        EXPECT_GE(Bytes::get(), before + sizeof(double));
+        v.resize(1000);
+        EXPECT_GE(Bytes::get(), before + 1000 * sizeof(double));
+    }
+    EXPECT_EQ(Bytes::get(), before);
+}
+
+TEST(DamnCore, allocated_bytes)
+{
+    check_allocated_bytes<damn::AllocationSpec{damn::Allocators::cpu, false}>();
+    check_allocated_bytes<damn::AllocationSpec{damn::Allocators::aligned}>();
+    check_allocated_bytes<damn::AllocationSpec{damn::Allocators::aligned, false}>();
+#if DAMN_HAVE_MKN_GPU
+    check_allocated_bytes<damn::AllocationSpec{damn::Allocators::device}>();
+    check_allocated_bytes<damn::AllocationSpec{damn::Allocators::device, false}>();
+#endif
+}
+
 // regrows (past the capacity: a new buffer, a device copy for managed memory) keep the values,
 //  every column at once with resize_columns
 template<typename V>
