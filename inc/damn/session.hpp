@@ -12,6 +12,10 @@
 
 #include "damn/reset.hpp"
 
+#include <cstdlib>
+#include <exception>
+#include <iostream>
+
 namespace damn
 {
 struct Session
@@ -32,9 +36,18 @@ inline Session::Session()
     (void)core::GraphWorkers::INSTANCE();
 }
 
+// a reset that throws at exit (e.g. a graph still running) is a bug: said, then abort
 inline Session::~Session()
 {
-    reset();
+    try
+    {
+        reset();
+    }
+    catch (std::exception const& e)
+    {
+        std::cerr << "damn::Session: reset failed at exit: " << e.what() << std::endl;
+        std::abort();
+    }
 }
 
 } // namespace damn
