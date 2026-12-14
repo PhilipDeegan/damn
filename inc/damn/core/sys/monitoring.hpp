@@ -3,11 +3,13 @@
 
 #include "damn/core/logger.hpp"
 
+#include <atomic>
 #include <cstddef>
 #include <initializer_list>
 #include <memory>
 #include <ostream>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 
@@ -76,10 +78,23 @@ struct MemoryMonitor
 
 
 
-// Super_t (an allocator of T) that logs every allocation as "MonitoredAllocator::allocate": tests
-//  count a container's allocations (MemoryMonitoring::COUNT) whatever allocator it uses, without
-//  replacing the global operator new
-template<typename T, typename Super_t = std::allocator<T>>
+// bytes allocated and not yet freed, one count per Tag (MonitoredAllocator's Live): thread safe
+template<typename Tag>
+struct LiveBytes
+{
+    static std::atomic<std::size_t>& live()
+    {
+        static std::atomic<std::size_t> bytes{0};
+        return bytes;
+    }
+    static std::size_t get() { return live().load(std::memory_order_relaxed); }
+};
+
+// Super_t (an allocator of T) monitored. Live a LiveBytes: the bytes it holds counted there (thread
+//  safe, memory reports). Live void: every allocation logged as "MonitoredAllocator::allocate",
+//  tests counting a container's allocations (MemoryMonitoring::COUNT, not thread safe) whatever
+//  allocator it uses, without replacing the global operator new
+template<typename T, typename Super_t = std::allocator<T>, typename Live = void>
 struct MonitoredAllocator : Super_t
 {
     using value_type = T;
@@ -87,9 +102,8 @@ struct MonitoredAllocator : Super_t
     template<typename U>
     struct rebind
     {
-        using other
-            = MonitoredAllocator<U,
-                                 typename std::allocator_traits<Super_t>::template rebind_alloc<U>>;
+        using other = MonitoredAllocator<
+            U, typename std::allocator_traits<Super_t>::template rebind_alloc<U>, Live>;
     };
 
     MonitoredAllocator() = default;
@@ -98,19 +112,29 @@ struct MonitoredAllocator : Super_t
     {
     }
     template<typename U, typename USuper_t>
-    MonitoredAllocator(MonitoredAllocator<U, USuper_t> const& that) noexcept
+    MonitoredAllocator(MonitoredAllocator<U, USuper_t, Live> const& that) noexcept
         : Super_t{static_cast<USuper_t const&>(that)}
     {
     }
 
     T* allocate(std::size_t const n)
     {
-        MemoryMonitoring::LOG("MonitoredAllocator::allocate");
-        return std::allocator_traits<Super_t>::allocate(*this, n);
+        auto* const p = std::allocator_traits<Super_t>::allocate(*this, n);
+        if constexpr (std::is_void_v<Live>)
+            MemoryMonitoring::LOG("MonitoredAllocator::allocate");
+        else
+            Live::live().fetch_add(n * sizeof(T), std::memory_order_relaxed);
+        return p;
+    }
+    void deallocate(T* const p, std::size_t const n) noexcept
+    {
+        if constexpr (!std::is_void_v<Live>)
+            Live::live().fetch_sub(n * sizeof(T), std::memory_order_relaxed);
+        std::allocator_traits<Super_t>::deallocate(*this, p, n);
     }
 
     template<typename U, typename USuper_t>
-    bool operator==(MonitoredAllocator<U, USuper_t> const& that) const noexcept
+    bool operator==(MonitoredAllocator<U, USuper_t, Live> const& that) const noexcept
     {
         return static_cast<Super_t const&>(*this) == static_cast<USuper_t const&>(that);
     }

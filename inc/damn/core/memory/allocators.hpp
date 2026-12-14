@@ -4,6 +4,7 @@
 #include "damn/core/def/damn_config.hpp"
 #include "damn/core/def/detail/mkn_avx.hpp"
 #include "damn/core/def/detail/mkn_gpu.hpp"
+#include "damn/core/sys/monitoring.hpp"
 
 #include "mkn/gpu.hpp"
 #include "mkn/kul/alloc.hpp"
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <memory>
 #include <new>
+#include <type_traits>
 #include <utility>
 
 namespace damn
@@ -109,9 +111,17 @@ namespace detail
 } // namespace detail
 
 
-// a spec's allocator: the type's memory, construction per spec.construct
+// the bytes Allocator holds of an allocation type (core::LiveBytes): what the data structures
+//  hold, the rest scratch, in memory reports. The default spec's std::allocator is not counted
+template<Allocators type>
+using AllocatedBytes = core::LiveBytes<std::integral_constant<Allocators, type>>;
+
+// a spec's allocator: the type's memory, construction per spec.construct, its bytes counted
+//  (AllocatedBytes)
 template<typename T, AllocationSpec spec>
-class Allocator : public detail::AllocatorBase<T, spec.type>::type
+class Allocator
+    : public core::MonitoredAllocator<T, typename detail::AllocatorBase<T, spec.type>::type,
+                                      AllocatedBytes<spec.type>>
 {
 public:
     using value_type                 = T;
