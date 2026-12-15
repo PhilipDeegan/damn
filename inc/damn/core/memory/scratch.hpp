@@ -51,15 +51,21 @@ class Scratch
     using Kept  = MinimizingVector<T, alloc_mode>;
     using Slots = detail::ScratchSlots<Kept>;
 
-public:
-    explicit Scratch(std::size_t const n)
-        : kept{Slots::mine().take()}
+    // the slot taken, given back when it goes: also when the constructor throws (a member's
+    //  destructor runs, the class's does not)
+    struct Slot
     {
-        kept.template get<false>(n);
-    }
+        Kept& kept                   = Slots::mine().take();
+        Slot()                       = default;
+        Slot(Slot const&)            = delete;
+        Slot& operator=(Slot const&) = delete;
+        ~Slot() { Slots::mine().give(); }
+    };
+
+public:
+    explicit Scratch(std::size_t const n) { kept.template get<false>(n); }
     Scratch(Scratch const&)            = delete;
     Scratch& operator=(Scratch const&) = delete;
-    ~Scratch() { Slots::mine().give(); }
 
     auto data() { return kept().data(); }
     auto size() const { return kept.size(); }
@@ -69,7 +75,8 @@ public:
     std::span<T> span() { return {kept().data(), kept.size()}; }
 
 private:
-    Kept& kept;
+    Slot slot{};
+    Kept& kept = slot.kept;
 };
 
 template<typename T, auto alloc_mode = AllocatorMode::CPU>
