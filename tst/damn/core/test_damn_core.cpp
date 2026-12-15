@@ -1,5 +1,7 @@
 // damn builds and works on its own, without plamn
 
+#include "damn/core/memory/scratch.hpp"
+#include "damn/core/vector.hpp"
 #include "damn/damn_core.hpp"
 
 #include "tst/damn/core/geometry/test_box_fixtures.hpp"
@@ -8,6 +10,7 @@
 
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <type_traits>
 
 namespace damn::core
@@ -127,6 +130,19 @@ TEST(DamnCore, minimizing_vector_shrinks)
         m.get(10);
     EXPECT_LT(m.capacity(), big);
     EXPECT_EQ(m.size(), 10u);
+}
+
+TEST(DamnCore, scratch_gives_its_slot_back_when_it_cannot_grow)
+{
+    using Slots      = damn::core::detail::ScratchSlots<damn::MinimizingVector<double>>;
+    auto const depth = Slots::mine().depth;
+    EXPECT_ANY_THROW(damn::core::Scratch<double>{std::numeric_limits<std::size_t>::max()});
+    EXPECT_EQ(Slots::mine().depth, depth);
+    {
+        damn::core::Scratch<double> s{8};
+        EXPECT_EQ(Slots::mine().depth, depth + 1);
+    }
+    EXPECT_EQ(Slots::mine().depth, depth);
 }
 
 TEST(DamnCore, vector_specs)
