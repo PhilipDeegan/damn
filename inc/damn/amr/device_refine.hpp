@@ -13,6 +13,8 @@
 #include "damn/core/def/detail/mkn_gpu.hpp"
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/point.hpp"
+#include "damn/core/memory/allocators.hpp"
+#include "damn/core/memory/scratch.hpp"
 
 #include "damn/amr/device_items.hpp"
 #include "damn/amr/inter_level.hpp"
@@ -79,7 +81,7 @@ namespace detail
         std::vector<bool> on_device{};   // per plan piece
         std::vector<std::size_t> pieces; // those on the device, plan order
         core::gpu::Vec_t<PackPiece<dim>> pack;
-        core::gpu::Vec_t<std::uint64_t> counts, scan, totals, blocks; // blocks: 8 byte words
+        core::gpu::Vec_t<std::uint64_t> counts, scan, totals;
         std::vector<std::uint64_t> totals_host{};
         std::vector<std::size_t> at{}; // per pack piece its block in blocks (bytes)
     };
@@ -139,8 +141,9 @@ std::vector<bool> const& detail::refine_items_on_device(LevelPlan<dim>& plan, Ac
         t.at[k] = bytes;
         bytes += item_block(pack[k].box.size(), t.totals_host[k], pack[k].layout).bytes;
     }
-    t.blocks.resize(bytes / 8);
-    auto* const base = reinterpret_cast<std::byte*>(t.blocks.data());
+    // the pack (8 byte words): the thread's scratch, not the plan's (one refine's at a time)
+    core::Scratch<std::uint64_t, AllocationSpec{Allocators::device, false}> blocks{bytes / 8};
+    auto* const base = reinterpret_cast<std::byte*>(blocks.data());
     for (std::size_t k = 0; k < pack.size(); ++k)
     {
         auto const block = item_block(pack[k].box.size(), t.totals_host[k], pack[k].layout);
@@ -168,6 +171,7 @@ std::vector<bool> const& detail::refine_items_on_device(LevelPlan<dim>& plan, Ac
                                   }
                               });
     }
+    DAMN_WITH_MKN_GPU(mkn::gpu::sync()); // the operators' kernels read blocks: done before it goes
     return t.on_device;
 }
 
