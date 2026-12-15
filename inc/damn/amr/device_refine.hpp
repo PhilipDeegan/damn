@@ -103,6 +103,7 @@ std::vector<bool> const& detail::refine_items_on_device(LevelPlan<dim>& plan, Ac
     auto& pack = t.pack;
     pack.clear();
     std::size_t cells = 0;
+    SourceItems<dim> sources;
     for (auto const i : t.pieces)
     {
         auto const& piece  = plan.pieces[i];
@@ -112,10 +113,8 @@ std::vector<bool> const& detail::refine_items_on_device(LevelPlan<dim>& plan, Ac
                                     using R = std::decay_t<decltype(src)>;
                                     if constexpr (DeviceItemSource<R, dim>)
                                     {
-                                        auto const items = items_of<dim>(src);
-                                        if (items.layout.n == 0)
-                                            throw std::logic_error(
-                                                "damn::amr::refine: device items without columns");
+                                        auto const& items
+                                            = sources(piece.coarse.local, target.pair, src);
                                         pack.push_back({items.cells,
                                                         piece.box,
                                                         piece.coarse.shift,
