@@ -80,14 +80,21 @@ jobs:
     - run: |  # git before checkout, so the checkout is a repository
         apt-get update
         apt-get install -y --no-install-recommends ca-certificates curl git \
-          g++ ccache openmpi-bin libopenmpi-dev iwyu
+          g++ ccache openmpi-bin libopenmpi-dev libhdf5-openmpi-dev iwyu # HDF5: the hdf5 headers parse
 
     - uses: actions/checkout@v4
 
     - uses: ./.github/actions/mkn
 
     - run: |
-        KLOG=3 mkn build -dtKOqp iwyu_fix -Wx res/mkn/mpi # build: the module must link
+        KLOG=3 mkn build -dtKOqp iwyu_fix -Wx res/mkn/mpi > iwyu.log 2>&1 \
+          || { cat iwyu.log; exit 1; } # build: the module must link
+        cat iwyu.log
+        # a header iwyu cannot compile gets no suggestions: it is checked only if it compiles
+        if grep -q " error:" iwyu.log; then
+          echo "iwyu could not compile:"; grep " error:" iwyu.log | sort -u
+          exit 1
+        fi
         git config --global --add safe.directory "$PWD"
         if ! git diff --exit-code -- inc src tst; then
           echo "run: mkn build -p iwyu_fix -x res/mkn/mpi, and commit the result"
