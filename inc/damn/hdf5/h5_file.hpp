@@ -7,8 +7,9 @@
 
 #include "damn/core/def.hpp"
 
-#include "damn/mpi/damn_mpi.hpp"
-#include "damn/mpi/mpi_utils.hpp"
+#include "damn/comm/comm.hpp"
+#include "damn/comm/gather.hpp"
+#include "damn/comm/mpi/mpi_header.hpp"
 
 #include "highfive/H5Easy.hpp"
 #include "highfive/H5File.hpp"
@@ -16,6 +17,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -55,11 +57,12 @@ MKN_KUL_FN_SIG_RET inline bool mpi_thread_multiple_required()
 
 #if defined(H5_HAVE_SUBFILING_VFD) && H5_HAVE_SUBFILING_VFD
 #include "H5FDsubfiling.h" // not in hdf5.h
+
 // HighFive's FileAccessProps::add takes anything with apply(fapl)
 struct SubfilingFileAccess
 {
     int subfiles  = sub_files();
-    MPI_Comm comm = MPI_COMM_WORLD;
+    MPI_Comm comm = damn::comm::world().mpi(); // HDF5 is an MPI client
     void apply(hid_t const fapl) const
     {
         H5FD_subfiling_config_t config{};
@@ -85,9 +88,7 @@ public:
         if (para and sub_files() > 0)
         {
 #if defined(H5_HAVE_SUBFILING_VFD) && H5_HAVE_SUBFILING_VFD
-            int level = 0;
-            MPI_Query_thread(&level);
-            if (level < MPI_THREAD_MULTIPLE)
+            if (comm::thread_level() != comm::Threads::multiple)
                 throw std::runtime_error("damn::hdf5: DAMN_H5_SUB_FILES needs MPI at "
                                          "MPI_THREAD_MULTIPLE ("
                                          + path + ")");
@@ -102,10 +103,10 @@ public:
         if (para)
         {
 #if defined(H5_HAVE_PARALLEL)
-            fapl.add(HighFive::MPIOFileAccess{MPI_COMM_WORLD, MPI_INFO_NULL});
+            fapl.add(HighFive::MPIOFileAccess{comm::world().mpi(), MPI_INFO_NULL});
 #else
             std::cout << "WARNING: PARALLEL HDF5 not available" << std::endl;
-            if (mpi::size() > 1)
+            if (comm::size() > 1)
                 throw std::runtime_error("HDF5 NOT PARALLEL!");
 #endif
         }
@@ -200,9 +201,9 @@ public:
     template<typename Type, typename Size>
     void create_data_set_per_mpi(std::string const& path, Size const& dataSetSize)
     {
-        auto const mpi_size = mpi::size();
-        auto const sizes    = mpi::collect(dataSetSize, mpi_size);
-        auto const paths    = mpi::collect(path, mpi_size);
+        auto const mpi_size = comm::size();
+        auto const sizes    = comm::all_gather(dataSetSize);
+        auto const paths    = comm::all_gather(path);
         for (int i = 0; i < mpi_size; i++)
         { // in the case an mpi node lacks something to write
             if (is_zero(sizes[i]) || paths[i] == "")
@@ -219,7 +220,7 @@ public:
     {
         // assumes all keyPaths and values are identical, and no null patches
         DAMN_DEBUG_DO({
-            auto const paths = mpi::collect(keyPath, mpi::size());
+            auto const paths = comm::all_gather(keyPath);
             if (!std::all_of(paths.begin(), paths.end(),
                              [&](auto const& path) { return path == paths[0]; }))
                 throw std::runtime_error("Function does not support different paths per mpi core");
@@ -273,21 +274,21 @@ public:
                     .write(value);
         };
 
-        int const mpi_size = mpi::size();
+        int const mpi_size = comm::size();
         auto const values  = [&]() {
             if constexpr (data_is_vector)
-                return mpi::collect_raw(data, mpi_size);
+                return comm::all_gather_spans(std::span<typename Data::value_type const>{data});
             else
-                return mpi::collect(data, mpi_size);
+                return comm::all_gather(data);
         }();
-        // collect_raw: a span set behind a shared_ptr, collect: a vector
+        // all_gather_spans: a span set behind a shared_ptr, all_gather: a vector
         auto const value_of = [&](int const i) -> decltype(auto) {
             if constexpr (data_is_vector)
                 return (*values)[i];
             else
                 return values[i];
         };
-        auto const paths = mpi::collect(path, mpi_size);
+        auto const paths = comm::all_gather(path);
 
         for (int i = 0; i < mpi_size; ++i)
         {

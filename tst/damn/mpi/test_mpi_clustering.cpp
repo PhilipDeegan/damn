@@ -7,8 +7,8 @@
 #include "damn/amr/clustering.hpp"
 #include "damn/amr/hierarchy.hpp"
 
+#include "damn/comm/comm.hpp"
 #include "damn/mpi/clustering.hpp"
-#include "damn/mpi/damn_mpi.hpp"
 
 #include "gtest/gtest.h"
 
@@ -35,9 +35,7 @@ namespace
 
 TEST(MpiClustering, everyRankGetsTheClusteringOfEveryRanksTags)
 {
-    int rank = 0, ranks = 1;
-    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-    MPI_Comm_size(MPI_COMM_WORLD, &ranks);
+    int const rank = damn::comm::rank(), ranks = damn::comm::size();
 
     Hierarchy<2> h;
     h.domain     = Box2{std::array{0, 0}, std::array{63, 63}};
@@ -63,8 +61,8 @@ TEST(MpiClustering, everyRankGetsTheClusteringOfEveryRanksTags)
 int main(int argc, char** argv)
 {
     ::testing::InitGoogleTest(&argc, argv);
-    MPI_Init(&argc, &argv);
+    damn::comm::init(argc, argv);
     auto const result = RUN_ALL_TESTS();
-    MPI_Finalize();
+    damn::comm::finalize();
     return result;
 }

@@ -3,7 +3,6 @@
 
 // damn::amr::refine and coarsen between patches of any rank, collective: doc/mpi/inter_level.md
 
-#include "damn/core/def.hpp"
 #include "damn/core/logger.hpp"
 #include "damn/core/memory/scratch.hpp"
 
@@ -12,12 +11,14 @@
 #include "damn/amr/level_map.hpp"
 #include "damn/amr/neighbours.hpp"
 
-#include "damn/mpi/damn_mpi.hpp"
+#include "damn/comm/comm.hpp"
+#include "damn/comm/exchange.hpp"
+#include "damn/comm/mpi/exchange.hpp"
 
 #include <cstddef>
-#include <limits>
 #include <map>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -28,41 +29,27 @@ inline constexpr int inter_level_tag = 0xdc; // copy_tag, regrid_tag: each trans
 
 namespace detail
 {
-    MKN_KUL_FN_SIG_RET inline int as_int(std::size_t const bytes)
-    {
-        if (bytes > static_cast<std::size_t>(std::numeric_limits<int>::max()))
-            throw std::runtime_error("damn::mpi::inter_level: a message over 2GB");
-        return static_cast<int>(bytes);
-    }
-
     // the plan's per peer buffers sent, into sends (one request per peer)
-    inline void send_all(std::map<int, std::vector<std::byte>>& sent, MPI_Comm const comm,
-                         core::Scratch<MPI_Request>& sends)
+    inline void send_all(std::map<int, std::vector<std::byte>>& sent, comm::Comm const& comm,
+                         core::Scratch<comm::Request>& sends)
     {
         std::size_t at = 0;
         for (auto& [peer, buffer] : sent)
-            MPI_Isend(buffer.data(), as_int(buffer.size()), MPI_BYTE, peer, inter_level_tag, comm,
-                      &sends[at++]);
+            sends[at++] = comm::send(buffer, peer, inter_level_tag, comm);
     }
 
     // per peer (the plan's from): its message received, then unpack(piece, at) for its pieces in
     //  plan order
     template<std::size_t dim>
-    void receive_all(amr::LevelPlan<dim>& plan, MPI_Comm const comm, auto&& unpack)
+    void receive_all(amr::LevelPlan<dim>& plan, comm::Comm const& comm, auto&& unpack)
     {
         for (auto const& [peer, indices] : plan.from)
         {
-            MPI_Status status;
+            auto& buffer = plan.received[peer];
             {
                 DAMN_LOG_SCOPE(2, "damn::mpi::inter_level::wait"); // for the peer's message
-                MPI_Probe(peer, inter_level_tag, comm, &status);
+                comm::receive_message(peer, inter_level_tag, buffer, comm);
             }
-            int bytes = 0;
-            MPI_Get_count(&status, MPI_BYTE, &bytes);
-            auto& buffer = plan.received[peer];
-            buffer.resize(static_cast<std::size_t>(bytes));
-            MPI_Recv(buffer.data(), bytes, MPI_BYTE, peer, inter_level_tag, comm,
-                     MPI_STATUS_IGNORE);
 
             std::byte const* at = buffer.data();
             for (auto const i : indices)
@@ -80,7 +67,7 @@ template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD>
     requires amr::LevelDataLike<FineLD>
 void refine(auto op, amr::LevelRegion const region, amr::LevelMap<dim>& map,
             std::vector<amr::LevelPair> const& pairs, Access const& access, CoarseLD& coarse_ld,
-            FineLD& fine_ld, double const alpha = 0, MPI_Comm const comm = MPI_COMM_WORLD)
+            FineLD& fine_ld, double const alpha = 0, comm::Comm const& comm = comm::world())
 {
     using namespace amr;
     DAMN_LOG_SCOPE(2, "damn::mpi::refine");
@@ -102,7 +89,7 @@ void refine(auto op, amr::LevelRegion const region, amr::LevelMap<dim>& map,
     for (auto const& piece : plan.pieces)
         if (amr::detail::coarse_is_local(piece) and !amr::detail::fine_is_local(plan, piece))
             pack_coarse_piece(plan, piece, access, coarse_ld, alpha, plan.sent[fine_rank(piece)]);
-    core::Scratch<MPI_Request> sends{plan.sent.size()}; // until the sends are waited for
+    core::Scratch<comm::Request> sends{plan.sent.size()}; // until the sends are waited for
     detail::send_all(plan.sent, comm, sends);
 
     // local, but those done on the device
@@ -125,14 +112,14 @@ void refine(auto op, amr::LevelRegion const region, amr::LevelMap<dim>& map,
 
     refined_items(plan, access, fine_ld);
     refine_fields(plan, access, fine_ld, op);
-    MPI_Waitall(static_cast<int>(sends.size()), sends.data(), MPI_STATUSES_IGNORE);
+    comm::wait_all(sends);
 }
 
 template<std::size_t dim, typename CoarseLD, typename FineLD>
     requires amr::LevelDataLike<FineLD>
 void refine(auto op, amr::LevelRegion const region, amr::LevelMap<dim>& map,
             std::vector<amr::LevelPair> const& pairs, CoarseLD& coarse_ld, FineLD& fine_ld,
-            double const alpha = 0, MPI_Comm const comm = MPI_COMM_WORLD)
+            double const alpha = 0, comm::Comm const& comm = comm::world())
 {
     refine(op, region, map, pairs, amr::by_name, coarse_ld, fine_ld, alpha, comm);
 }
@@ -141,7 +128,7 @@ template<std::size_t dim, typename Access, typename FineLD, typename CoarseLD>
     requires amr::LevelDataLike<CoarseLD>
 void coarsen(auto op, amr::LevelMap<dim>& map, std::vector<amr::LevelPair> const& pairs,
              Access const& access, FineLD& fine_ld, CoarseLD& coarse_ld,
-             MPI_Comm const comm = MPI_COMM_WORLD)
+             comm::Comm const& comm = comm::world())
 {
     using namespace amr;
     DAMN_LOG_SCOPE(2, "damn::mpi::coarsen");
@@ -166,19 +153,19 @@ void coarsen(auto op, amr::LevelMap<dim>& map, std::vector<amr::LevelPair> const
         std::byte const* at = plan.local.data();
         unpack_coarsened(plan, piece, access, coarse_ld, at);
     }
-    core::Scratch<MPI_Request> sends{plan.sent.size()}; // until the sends are waited for
+    core::Scratch<comm::Request> sends{plan.sent.size()}; // until the sends are waited for
     detail::send_all(plan.sent, comm, sends);
 
     detail::receive_all(plan, comm, [&](auto const& piece, auto& at) {
         unpack_coarsened(plan, piece, access, coarse_ld, at);
     });
-    MPI_Waitall(static_cast<int>(sends.size()), sends.data(), MPI_STATUSES_IGNORE);
+    comm::wait_all(sends);
 }
 
 template<std::size_t dim, typename FineLD, typename CoarseLD>
     requires amr::LevelDataLike<CoarseLD>
 void coarsen(auto op, amr::LevelMap<dim>& map, std::vector<amr::LevelPair> const& pairs,
-             FineLD& fine_ld, CoarseLD& coarse_ld, MPI_Comm const comm = MPI_COMM_WORLD)
+             FineLD& fine_ld, CoarseLD& coarse_ld, comm::Comm const& comm = comm::world())
 {
     coarsen(op, map, pairs, amr::by_name, fine_ld, coarse_ld, comm);
 }

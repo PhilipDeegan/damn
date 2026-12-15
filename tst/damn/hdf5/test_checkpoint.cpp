@@ -10,8 +10,7 @@
 #include "damn/amr/hierarchy.hpp"
 #include "damn/amr/level_data.hpp"
 
-#include "damn/mpi/damn_mpi.hpp"
-#include "damn/mpi/mpi_utils.hpp"
+#include "damn/comm/comm.hpp"
 
 #include "damn/hdf5/checkpoint.hpp"
 #include "damn/hdf5/h5_file.hpp"
@@ -144,7 +143,7 @@ namespace
 
     void round_trip(int const n_patches)
     {
-        int const rank = mpi::rank(), size = mpi::size();
+        int const rank = damn::comm::rank(), size = damn::comm::size();
         std::string const name = "test_damn_checkpoint_n" + std::to_string(size) + ".h5";
 
         std::vector<Box2> boxes;
@@ -164,7 +163,7 @@ namespace
             h5::HighFiveFile file{name, h5::HiFile::Create | h5::HiFile::Truncate};
             write_checkpoint(file, "/t", level, ld, names);
         }
-        MPI_Barrier(MPI_COMM_WORLD);
+        damn::comm::barrier();
 
         auto ld = amr::allocate(level, rank, allocate_one); // fresh: NaN, no items
         {
@@ -204,7 +203,7 @@ namespace
             h5::HighFiveFile file{name, h5::HiFile::ReadOnly};
             EXPECT_THROW(read_checkpoint(file, "/t", other, other_ld, names), std::runtime_error);
         }
-        MPI_Barrier(MPI_COMM_WORLD);
+        damn::comm::barrier();
         if (rank == 0)
             std::filesystem::remove(name);
     }
@@ -225,9 +224,9 @@ TEST(Checkpoint, ranksWithoutPatchesTakePart)
 
 int main(int argc, char** argv)
 {
-    MPI_Init(&argc, &argv);
+    damn::comm::init(argc, argv);
     ::testing::InitGoogleTest(&argc, argv);
     auto const ret = RUN_ALL_TESTS();
-    MPI_Finalize();
+    damn::comm::finalize();
     return ret;
 }

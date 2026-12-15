@@ -20,7 +20,7 @@ does not match the receiver's plan is an error.
 
 | Step | What |
 |---|---|
-| 1. send | outgoing pieces packed per peer and sent (`MPI_Isend`) |
+| 1. send | outgoing pieces packed per peer and sent (`comm::send`) |
 | 2. local | local pieces: ghosts and leaving items copied, sums and maxes read into the buffer |
 | 3. receive | per peer with pieces for this rank: probed (item messages vary in size), received, unpacked; sums kept in the received buffers |
 | 4. finish | local maxes written, sums folded with the received ones in a fixed order (`damn::amr::detail::fold_sums`), sends waited for |

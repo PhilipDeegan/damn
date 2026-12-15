@@ -1,12 +1,12 @@
 #ifndef DAMN_MPI_EXECUTION_MODEL_HPP
 #define DAMN_MPI_EXECUTION_MODEL_HPP
 
-// damn::core::ExecutionModel's mpi_ranks from MPI: the size of MPI_COMM_WORLD if MPI is
+// damn::core::ExecutionModel's mpi_ranks from damn::comm: the world's size if MPI is
 // initialised, else 0
 
 #include "damn/core/exec/execution_model.hpp"
 
-#include "damn/mpi/mpi_utils.hpp"
+#include "damn/comm/comm.hpp"
 
 #include <stdexcept>
 #include <string>
@@ -26,13 +26,13 @@ namespace damn::mpi
 {
 inline void set_ranks(core::ExecutionModel& model)
 {
-    model.mpi_ranks = is_init() ? size() : 0;
+    model.mpi_ranks = comm::initialized() ? comm::size() : 0;
 }
 
 inline void check(core::ExecutionModel const& model)
 {
     model.check();
-    if (auto const ranks = is_init() ? size() : 0; model.mpi_ranks != ranks)
+    if (auto const ranks = comm::initialized() ? comm::size() : 0; model.mpi_ranks != ranks)
         throw std::runtime_error("damn::mpi::check: mpi_ranks " + std::to_string(model.mpi_ranks)
                                  + ", MPI has " + std::to_string(ranks));
 }

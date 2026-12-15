@@ -9,7 +9,7 @@ phases:
     prefix: mpirun --oversubscribe
     "../bin/test_damn_mpi/test/*":
       - {prefix: "${prefix} -n 1"}
-    "../bin/test_damn_mpi/test/*_test_mpi_utils.cpp":
+    "../bin/test_damn_mpi/test/*_test_comm.cpp":
       - {prefix: "${prefix} -n 2"}
     "../bin/test_damn_mpi/test/*_test_mpi_{copy,regrid,inter_level,clustering,scope_timing,kelvin}.cpp":
       - {prefix: "${prefix} -n 2"}

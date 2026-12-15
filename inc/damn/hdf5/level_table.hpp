@@ -10,7 +10,8 @@
 
 #include "damn/amr/hierarchy.hpp"
 
-#include "damn/mpi/mpi_utils.hpp"
+#include "damn/comm/comm.hpp"
+#include "damn/comm/gather.hpp"
 
 #include "damn/hdf5/h5_file.hpp"
 
@@ -175,7 +176,7 @@ namespace detail
                          std::vector<T> const& values)
     {
         auto const ds = file.create_data_set<T>(path, values.size());
-        if (mpi::rank() == 0)
+        if (comm::rank() == 0)
             write_span(ds, 0,
                        mkn::kul::StridedSpan<T const>{values.data(), values.size(), sizeof(T)});
     }
@@ -205,7 +206,7 @@ template<std::size_t dim>
 MKN_KUL_FN_SIG_RET LevelRows<dim> level_rows(amr::Level<dim> const& level, int const rank,
                                              std::vector<std::uint64_t> const& local_rows)
 {
-    auto const all = mpi::collect(local_rows); // per rank, in its level order
+    auto const all = comm::all_gather(local_rows); // per rank, in its level order
     std::vector<std::size_t> next(all.size(), 0);
 
     LevelTable table;

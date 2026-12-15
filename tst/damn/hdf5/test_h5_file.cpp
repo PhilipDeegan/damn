@@ -1,5 +1,7 @@
 // any number of ranks
 
+#include "damn/comm/comm.hpp"
+
 #include "damn/hdf5/damn_hdf5.hpp"
 
 #include "gtest/gtest.h"
@@ -21,7 +23,7 @@ namespace
 // per number of ranks: runs on 1 and 2 ranks may be concurrent (tst/.phlop.exec.yaml)
 std::string file_name()
 {
-    return "test_damn_h5_file_n" + std::to_string(mpi::size()) + ".h5";
+    return "test_damn_h5_file_n" + std::to_string(damn::comm::size()) + ".h5";
 }
 
 std::vector<double> values_for(int const rank) // rank r writes r + 1 values
@@ -40,8 +42,8 @@ std::string path_for(int const rank)
 
 TEST(HighFiveFile, serialRoundTripOfFlatAndNestedDatasets)
 {
-    auto const name
-        = "serial_n" + std::to_string(mpi::size()) + "_r" + std::to_string(mpi::rank()) + ".h5";
+    auto const name = "serial_n" + std::to_string(damn::comm::size()) + "_r"
+                      + std::to_string(damn::comm::rank()) + ".h5";
     std::vector<double> const flat{1.5, 2.5, 3.5, 4.5};
     std::vector<std::vector<int>> const nested{{1, 2, 3}, {4, 5, 6}};
     {
@@ -71,7 +73,7 @@ TEST(HighFiveFile, serialRoundTripOfFlatAndNestedDatasets)
 
 TEST(HighFiveFile, eachRankWritesItsOwnDatasetAndAttribute)
 {
-    auto const rank = mpi::rank();
+    auto const rank = damn::comm::rank();
     {
         HighFiveFile h5{file_name(), HiFile::Truncate};
         auto const values = values_for(rank);
@@ -79,27 +81,27 @@ TEST(HighFiveFile, eachRankWritesItsOwnDatasetAndAttribute)
         h5.create_data_set_per_mpi<double>(path_for(rank) + "/v", values.size());
         h5.write_data_set_flat(path_for(rank) + "/v", values.data());
         h5.write_attributes_per_mpi(path_for(rank), "rank", rank);
-        h5.write_attribute("/", "n_ranks", mpi::size());
+        h5.write_attribute("/", "n_ranks", damn::comm::size());
     }
-    mpi::barrier();
+    damn::comm::barrier();
     {
         HighFiveFile h5{file_name(), HiFile::ReadOnly};
-        EXPECT_EQ(h5.read_attribute<int>("/", "n_ranks"), mpi::size());
-        for (int r = 0; r < mpi::size(); ++r)
+        EXPECT_EQ(h5.read_attribute<int>("/", "n_ranks"), damn::comm::size());
+        for (int r = 0; r < damn::comm::size(); ++r)
         {
             EXPECT_EQ(h5.read_data_set_flat<double>(path_for(r) + "/v"), values_for(r));
             EXPECT_EQ(h5.read_attribute<int>(path_for(r), "rank"), r);
         }
     }
-    mpi::barrier();
+    damn::comm::barrier();
     if (rank == 0)
         std::remove(file_name().c_str());
 }
 
 TEST(HighFiveFile, resizableDatasetsStartEmpty)
 {
-    auto const name
-        = "resizable_n" + std::to_string(mpi::size()) + "_r" + std::to_string(mpi::rank()) + ".h5";
+    auto const name = "resizable_n" + std::to_string(damn::comm::size()) + "_r"
+                      + std::to_string(damn::comm::rank()) + ".h5";
     {
         HighFiveFile h5{name, HiFile::Truncate, /*para=*/false};
         auto one = h5.create_resizable_1d_data_set<double>("/g/one", 8);
@@ -121,8 +123,8 @@ TEST(HighFiveFile, resizableDatasetsStartEmpty)
 int main(int argc, char** argv)
 {
     ::testing::InitGoogleTest(&argc, argv);
-    MPI_Init(&argc, &argv);
+    damn::comm::init(argc, argv);
     auto const ret = RUN_ALL_TESTS();
-    MPI_Finalize();
+    damn::comm::finalize();
     return ret;
 }

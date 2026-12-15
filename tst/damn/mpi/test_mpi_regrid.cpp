@@ -6,7 +6,8 @@
 #include "damn/amr/partition.hpp"
 #include "damn/amr/regrid.hpp"
 
-#include "damn/mpi/damn_mpi.hpp"
+#include "damn/comm/comm.hpp"
+#include "damn/comm/reduce.hpp"
 #include "damn/mpi/regrid.hpp"
 
 #include "tst/damn/amr/toy.hpp"
@@ -27,23 +28,17 @@ namespace
 {
     int mpi_rank()
     {
-        int r = 0;
-        MPI_Comm_rank(MPI_COMM_WORLD, &r);
-        return r;
+        return damn::comm::rank();
     }
 
     int mpi_size()
     {
-        int s = 0;
-        MPI_Comm_size(MPI_COMM_WORLD, &s);
-        return s;
+        return damn::comm::size();
     }
 
     std::size_t sum_over_ranks(std::size_t const local)
     {
-        unsigned long long l = local, total = 0;
-        MPI_Allreduce(&l, &total, 1, MPI_UNSIGNED_LONG_LONG, MPI_SUM, MPI_COMM_WORLD);
-        return static_cast<std::size_t>(total);
+        return damn::comm::sum(local);
     }
 
     struct World
@@ -193,9 +188,9 @@ TEST(MpiRegrid, aMismatchedMapThrows)
 
 int main(int argc, char** argv)
 {
-    MPI_Init(&argc, &argv);
+    damn::comm::init(argc, argv);
     ::testing::InitGoogleTest(&argc, argv);
     auto const result = RUN_ALL_TESTS();
-    MPI_Finalize();
+    damn::comm::finalize();
     return result;
 }

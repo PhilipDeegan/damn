@@ -36,19 +36,17 @@ profile:
   src: tpp/phlop/src/phlop/timing/scope_timer.cpp
   out: damn_core
 
-# needs an MPI compiler, e.g. -x res/mkn/mpi
+# damn::comm and the MPI algorithms (headers): needs an MPI compiler, e.g. -x res/mkn/mpi
 - name: damn_mpi
   parent: base
   self: damn_core # phlop's scope timer instances, for the scopes in damn's MPI headers
-  src: src/damn/mpi
-  out: damn_mpi
 
 - name: test_damn_mpi
   inc: .
   self: damn_mpi
   dep: google.test
   mode: none
-  test: tst/damn/mpi/test_mpi_utils.cpp
+  test: tst/damn/comm/test_comm.cpp
         tst/damn/mpi/test_mpi_copy.cpp
         tst/damn/mpi/test_mpi_kelvin.cpp
         tst/damn/mpi/test_mpi_kelvin_inter_level.cpp

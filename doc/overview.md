@@ -18,7 +18,8 @@ page.
 | `inc/damn/core/exec` | kernels (CPU loops, or mkn.gpu launches), the thread pools |
 | `inc/damn/core/def` | build configuration, GPU/AVX/thrust detection, phlop scopes |
 | `inc/damn/amr` | the hierarchy and everything done on it, single process |
-| `inc/damn/mpi` | the same operations over MPI ranks |
+| `inc/damn/comm` | communication between ranks, whatever the transport (`doc/comm/comm.md`) |
+| `inc/damn/mpi` | the same operations over ranks, through `damn::comm` |
 | `inc/damn/hdf5` | HDF5 through HighFive: checkpoints, level tables, VTKHDF |
 | `etc/bootstrap` | probes of the build's toolchain (MPI, HDF5, CUDA features) |
 | `res/mkn` | mkn settings files: compilers, MPI, GPU backends, sanitizers |
@@ -79,7 +80,7 @@ Profiles are in `mkn.yaml`:
 | Profile | What |
 |---------|------|
 | `damn_core` | the core library (header only but for phlop's scope timer) |
-| `damn_mpi` | MPI communication, needs an MPI compiler (`-x res/mkn/mpi`) |
+| `damn_mpi` | communication between ranks (headers), needs an MPI compiler (`-x res/mkn/mpi`) |
 | `damn_hdf5` | HDF5 over `damn_mpi`, needs a parallel HDF5 |
 | `test_damn_core`, `test_damn_mpi`, `test_damn_hdf5` | the tests of each |
 | `tidy`, `iwyu`, `iwyu_fix` | clang-tidy and include-what-you-use |
