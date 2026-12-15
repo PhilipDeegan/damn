@@ -3,7 +3,16 @@
 
 #include "damn/core/def/damn_config.hpp"
 
+#include "damn/amr/inter_level.hpp"
+
 #include "gtest/gtest.h"
+
+// the blend in time, alpha b fused with the rounded (1 - alpha) a on the host and the device:
+//  these operands round the plain sum (or the other product fused) to another last bit
+TEST(DeviceFieldRefine, theBlendInTimeRoundsOneWay)
+{
+    EXPECT_EQ(damn::amr::detail::interpolate(1. / 3, .1, .51), 0.21433333333333335);
+}
 
 #if DAMN_HAVE_GPU
 
@@ -11,7 +20,6 @@
 #include "damn/core/memory/box_span.hpp"
 
 #include "damn/amr/hierarchy.hpp"
-#include "damn/amr/inter_level.hpp"
 #include "damn/amr/level_data.hpp"
 #include "damn/amr/level_map.hpp"
 #include "damn/amr/topology.hpp"
@@ -90,18 +98,19 @@ namespace
         fn("rho_new", d.host[2]);
     }
 
-    // by name the device fields, Bx left out where without_bx
+    // by name the device fields, Bx or rho_new left out where without
     struct ByNamePatchData
     {
         DevicePatchData d;
-        bool without_bx = false;
+        bool without_bx = false, without_rho_new = false;
     };
     void for_each_resource(ByNamePatchData& b, auto&& fn)
     {
         if (!b.without_bx)
             fn("Bx", b.d.device[0]);
         fn("rho", b.d.device[1]);
-        fn("rho_new", b.d.device[2]);
+        if (!b.without_rho_new)
+            fn("rho_new", b.d.device[2]);
     }
 
     template<bool device>
@@ -209,7 +218,7 @@ TEST(DeviceFieldRefine, theDeviceGivesTheHostsBits)
     std::size_t compared = 0, waves = 0;
     for (auto const periodic : {false, true})
         for (auto const region : {LevelRegion::Interior, LevelRegion::LevelGhosts})
-            for (auto const alpha : {0., .5, .3, 1.}) // .3: not a power of two
+            for (auto const alpha : {0., .5, .3, .51, 1.}) // .3, .51: not powers of two
             {
                 auto const h = two_levels({periodic, periodic});
                 auto coarse  = allocate(h.levels[0], 0, make_data);
@@ -285,6 +294,30 @@ TEST(DeviceFieldRefine, aMissingFineResourceThrows)
                      std::runtime_error);
         fine.data[i].without_bx = false;
     }
+}
+
+// alpha 0 reads no coarse value at the step's end, as the host path: a plan made with one goes on
+//  without it, and takes it again after
+TEST(DeviceFieldRefine, alphaZeroReadsNoNewCoarse)
+{
+    std::vector<LevelPair> const pairs{{"rho", "rho", "rho_new"}};
+    auto const h       = two_levels({false, false});
+    auto const by_name = [](Patch<2> const& patch) { return ByNamePatchData{make_data(patch)}; };
+    auto coarse        = allocate(h.levels[0], 0, by_name);
+    auto fine          = allocate(h.levels[1], 0, by_name);
+    auto map           = make_level_map(h, 0, 0, single_node(), reach * 2);
+    refine(Average{}, LevelRegion::Interior, map, pairs, coarse, fine, .3);
+    ASSERT_EQ(map.plans.size(), 1u);
+    auto const* table = static_cast<detail::DeviceFieldTable<2> const*>(
+        map.plans.begin()->second->device_fields.get());
+    ASSERT_TRUE(table and table->usable);
+
+    for (std::size_t i = 0; i < size(coarse); ++i)
+        coarse.data[i].without_rho_new = true;
+    EXPECT_NO_THROW(refine(Average{}, LevelRegion::Interior, map, pairs, coarse, fine, 0.));
+    for (std::size_t i = 0; i < size(coarse); ++i)
+        coarse.data[i].without_rho_new = false;
+    EXPECT_NO_THROW(refine(Average{}, LevelRegion::Interior, map, pairs, coarse, fine, .3));
 }
 
 } // namespace damn::amr

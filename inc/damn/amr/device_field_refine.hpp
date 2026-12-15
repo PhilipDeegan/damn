@@ -138,7 +138,8 @@ namespace detail
     //  target not mine)
     template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD>
     bool device_field_pieces(LevelPlan<dim> const& plan, Access const& access, CoarseLD& coarse_ld,
-                             FineLD& fine_ld, std::vector<DeviceFieldPiece<dim>>& out)
+                             FineLD& fine_ld, double const alpha,
+                             std::vector<DeviceFieldPiece<dim>>& out)
     {
         out.clear();
         for (auto const& target : plan.targets)
@@ -179,7 +180,7 @@ namespace detail
                     p.src = s.ptr, p.src_box = s.box, ok = true;
                 }
             });
-            if (ok and !pair.coarse_new.empty())
+            if (ok and alpha != 0 and !pair.coarse_new.empty()) // alpha 0: the host reads no new
             {
                 ok = false;
                 with_side<Side::coarse_new>(access, coarse_data, pair, target.pair, [&](auto& src) {
@@ -232,9 +233,9 @@ namespace detail
                 v = pc.src[flat_in(pc.src_box, q)];
             else if (alpha == 1)
                 v = pc.src_new[flat_in(pc.new_box, q)];
-            else // interpolate's
-                v = (1 - alpha) * pc.src[flat_in(pc.src_box, q)]
-                    + alpha * pc.src_new[flat_in(pc.new_box, q)];
+            else
+                v = interpolate(pc.src[flat_in(pc.src_box, q)], pc.src_new[flat_in(pc.new_box, q)],
+                                alpha);
             scratch[pc.at + flat_in(pc.out_box, p)] = v;
         });
     }
@@ -332,7 +333,7 @@ bool detail::refine_fields_on_device(Op& op, LevelPlan<dim>& plan, Access const&
         return false;
     auto make = [&] {
         auto table    = std::make_shared<DeviceFieldTable<dim>>();
-        table->usable = device_field_pieces(plan, access, coarse_ld, fine_ld, table->host);
+        table->usable = device_field_pieces(plan, access, coarse_ld, fine_ld, alpha, table->host);
         if (table->usable)
         {
             table->pieces.assign(table->host.begin(), table->host.end());
@@ -351,7 +352,7 @@ bool detail::refine_fields_on_device(Op& op, LevelPlan<dim>& plan, Access const&
     if (!table.usable)
         return false;
     // the resources' data may have moved: the pieces given again if so
-    if (!device_field_pieces(plan, access, coarse_ld, fine_ld, table.now))
+    if (!device_field_pieces(plan, access, coarse_ld, fine_ld, alpha, table.now))
         throw std::logic_error("damn::amr::refine: a device plan's sides changed");
     if (table.now != table.host)
     {

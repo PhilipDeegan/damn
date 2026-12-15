@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -73,6 +74,8 @@ namespace detail
     // (1 - alpha) a + alpha b: arithmetic values, or arrays of them element by element
     template<typename T>
     MKN_KUL_FN_SIG_RET T interpolate(T const& a, T const& b, double alpha);
+    // doubles: the host's and the device's (device_field_refine.hpp), rounded alike
+    MKN_KUL_FN_SIG_RET double interpolate(double a, double b, double alpha) DAMN_ALL;
     template<typename T, std::size_t N>
     MKN_KUL_FN_SIG_RET std::array<T, N> interpolate(std::array<T, N> const& a,
                                                     std::array<T, N> const& b, double alpha);
@@ -846,6 +849,13 @@ template<typename T>
 T detail::interpolate(T const& a, T const& b, double const alpha)
 {
     return T((1 - alpha) * a + alpha * b);
+}
+
+// alpha b fused with the rounded (1 - alpha) a, explicitly: a compiler contracting the plain sum
+//  (clang's device code does by default, a host build may not) gives another last bit
+inline double detail::interpolate(double const a, double const b, double const alpha) DAMN_ALL
+{
+    return std::fma(alpha, b, (1 - alpha) * a);
 }
 
 template<typename T, std::size_t N>
