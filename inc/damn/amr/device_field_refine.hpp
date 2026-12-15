@@ -26,6 +26,7 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <typeinfo>
 #include <utility>
@@ -143,15 +144,17 @@ namespace detail
         for (auto const& target : plan.targets)
         {
             bool fine_ok = target.fine_local != not_local;
-            if (fine_ok)
-                with_side<Side::fine>(access, fine_ld.data[target.fine_local],
-                                      plan.pairs[target.pair], target.pair, [&](auto& dst) {
-                                          using R = std::decay_t<decltype(dst)>;
-                                          if constexpr (BoxData<R, dim>)
-                                              fine_ok = device_field_v<R, dim>;
-                                          else
-                                              fine_ok = false;
-                                      });
+            if (fine_ok
+                and !with_side<Side::fine>(access, fine_ld.data[target.fine_local],
+                                           plan.pairs[target.pair], target.pair, [&](auto& dst) {
+                                               using R = std::decay_t<decltype(dst)>;
+                                               if constexpr (BoxData<R, dim>)
+                                                   fine_ok = device_field_v<R, dim>;
+                                               else
+                                                   fine_ok = false;
+                                           }))
+                throw std::runtime_error("damn::amr::refine: no resource "
+                                         + plan.pairs[target.pair].fine); // as the host path
             if (!fine_ok)
                 return false;
         }

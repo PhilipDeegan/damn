@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <stdexcept>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -87,6 +88,20 @@ namespace
         fn("Bx", d.host[0]);
         fn("rho", d.host[1]);
         fn("rho_new", d.host[2]);
+    }
+
+    // by name the device fields, Bx left out where without_bx
+    struct ByNamePatchData
+    {
+        DevicePatchData d;
+        bool without_bx = false;
+    };
+    void for_each_resource(ByNamePatchData& b, auto&& fn)
+    {
+        if (!b.without_bx)
+            fn("Bx", b.d.device[0]);
+        fn("rho", b.d.device[1]);
+        fn("rho_new", b.d.device[2]);
     }
 
     template<bool device>
@@ -194,18 +209,21 @@ TEST(DeviceFieldRefine, theDeviceGivesTheHostsBits)
     std::size_t compared = 0, waves = 0;
     for (auto const periodic : {false, true})
         for (auto const region : {LevelRegion::Interior, LevelRegion::LevelGhosts})
-            for (auto const alpha : {0., .5, 1.})
+            for (auto const alpha : {0., .5, .3, 1.}) // .3: not a power of two
             {
                 auto const h = two_levels({periodic, periodic});
                 auto coarse  = allocate(h.levels[0], 0, make_data);
                 auto fine    = allocate(h.levels[1], 0, make_data);
-                for (std::size_t i = 0; i < size(coarse); ++i) // domain values, NaN ghosts
+                // domain values, NaN ghosts; each patch its own on shared points (Bx's faces):
+                //  the last piece written there shows
+                for (std::size_t i = 0; i < size(coarse); ++i)
                     for (std::size_t k = 0; k < 3; ++k)
                         core::for_each_point(
                             domain_box(coarse.data[i].host[k], coarse.patches[i].box),
                             [&](auto const& p) {
                                 auto const v = 0.1 + 1. / (3. + static_cast<double>(k))
-                                               + 1e-3 * f_of(h, p) / 7.;
+                                               + 1e-3 * f_of(h, p) / 7.
+                                               + 1e-5 * static_cast<double>(i);
                                 value(coarse.data[i].host[k], coarse.patches[i].box, p)   = v;
                                 value(coarse.data[i].device[k], coarse.patches[i].box, p) = v;
                             });
@@ -243,6 +261,30 @@ TEST(DeviceFieldRefine, theDeviceGivesTheHostsBits)
             }
     EXPECT_GT(compared, 0u);
     EXPECT_GT(waves, 1u); // overlapping pieces met (Bx's shared faces), written in order
+}
+
+// a fine patch without a pair's resource (by name) throws, as on the host
+TEST(DeviceFieldRefine, aMissingFineResourceThrows)
+{
+    std::vector<LevelPair> const pairs{{"Bx", "Bx", ""}};
+    auto const h       = two_levels({false, false});
+    auto const by_name = [](Patch<2> const& patch) { return ByNamePatchData{make_data(patch)}; };
+    auto coarse        = allocate(h.levels[0], 0, by_name);
+    auto fine          = allocate(h.levels[1], 0, by_name);
+    auto map           = make_level_map(h, 0, 0, single_node(), reach * 2);
+    refine(Average{}, LevelRegion::Interior, map, pairs, coarse, fine); // all there: the device's
+    ASSERT_EQ(map.plans.size(), 1u);
+    auto const* table = static_cast<detail::DeviceFieldTable<2> const*>(
+        map.plans.begin()->second->device_fields.get());
+    ASSERT_TRUE(table and table->usable);
+
+    for (std::size_t i = 0; i < size(fine); ++i)
+    {
+        fine.data[i].without_bx = true;
+        EXPECT_THROW(refine(Average{}, LevelRegion::Interior, map, pairs, coarse, fine),
+                     std::runtime_error);
+        fine.data[i].without_bx = false;
+    }
 }
 
 } // namespace damn::amr
