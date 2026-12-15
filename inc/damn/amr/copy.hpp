@@ -24,9 +24,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -793,12 +795,25 @@ void detail::append_items(Plan<dim> const& plan, Access const& access,
 template<std::size_t dim, typename Access, typename PatchData>
 void detail::appended(Plan<dim> const& plan, Access const& access, LevelData<dim, PatchData>& ld)
 {
-    for (auto const i : plan.appended)
-    {
-        auto const& piece = plan.pieces[i];
-        dst_of<dim, true>(access, ld.data[piece.dst], piece,
-                          [&](auto& dst) { cell_items::appended(dst); });
+    if constexpr (!std::is_same_v<Access, ByName>)
+    { // one accessor type: its destinations together (cell_items::appended_together)
+        using Got = decltype(access[0].dst(ld.data[0])); // a reference or a handle
+        using D   = std::conditional_t<std::is_lvalue_reference_v<Got>,
+                                       std::reference_wrapper<std::remove_reference_t<Got>>,
+                                       std::remove_cvref_t<Got>>;
+        std::vector<D> dsts;
+        dsts.reserve(plan.appended.size());
+        for (auto const i : plan.appended)
+            dsts.push_back(access[plan.pieces[i].pair].dst(ld.data[plan.pieces[i].dst]));
+        cell_items::appended_together(std::span<D>{dsts});
     }
+    else
+        for (auto const i : plan.appended)
+        {
+            auto const& piece = plan.pieces[i];
+            dst_of<dim, true>(access, ld.data[piece.dst], piece,
+                              [&](auto& dst) { cell_items::appended(dst); });
+        }
 }
 
 
