@@ -101,6 +101,7 @@ profile:
         tst/damn/amr/test_metrics.cpp
         tst/damn/amr/test_physical_boundary.cpp
         tst/damn/amr/test_time_refinement.cpp
+        tst/damn/amr/test_device_field_refine.cpp
         tst/damn/core/exec/test_thread_pool.cpp
         tst/damn/core/exec/test_thread_pool_sync.cpp
         tst/damn/core/exec/test_execution_model.cpp

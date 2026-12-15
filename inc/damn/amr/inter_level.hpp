@@ -130,6 +130,12 @@ namespace detail
     std::vector<bool> const& refine_items_on_device(LevelPlan<dim>& plan, Access const& access,
                                                     CoarseLD& coarse_ld, FineLD& fine_ld, Op& op);
 
+    // refine: the whole plan's fields done on the device (device_field_refine.hpp, GPU builds),
+    //  false (nothing done) if it cannot take them all
+    template<std::size_t dim, typename Op, typename Access, typename CoarseLD, typename FineLD>
+    bool refine_fields_on_device(Op& op, LevelPlan<dim>& plan, Access const& access,
+                                 CoarseLD& coarse_ld, FineLD& fine_ld, double alpha);
+
 } // namespace detail
 
 
@@ -426,6 +432,11 @@ void refine(auto op, LevelRegion const region, LevelMap<dim>& map,
     check_access(access, pairs.size());
     auto& plan = level_plan_for(region, op.stencil, map, pairs, coarse_ld, fine_ld);
     detail::check_local(plan);
+    {
+        DAMN_LOG_SCOPE(2, "damn::amr::refine::fields::device");
+        if (detail::refine_fields_on_device(op, plan, access, coarse_ld, fine_ld, alpha))
+            return;
+    }
     clear_scratch(plan, access, fine_ld);
 
     auto const& on_device = detail::refine_items_on_device(plan, access, coarse_ld, fine_ld, op);
@@ -822,6 +833,13 @@ std::vector<bool> const& detail::refine_items_on_device(LevelPlan<dim>&, Access 
     static std::vector<bool> const none;
     return none;
 }
+
+template<std::size_t dim, typename Op, typename Access, typename CoarseLD, typename FineLD>
+bool detail::refine_fields_on_device(Op&, LevelPlan<dim>&, Access const&, CoarseLD&, FineLD&,
+                                     double)
+{
+    return false;
+}
 #endif
 
 template<typename T>
@@ -842,6 +860,7 @@ std::array<T, N> detail::interpolate(std::array<T, N> const& a, std::array<T, N>
 
 } // namespace damn::amr
 
-#include "damn/amr/device_refine.hpp" // IWYU pragma: export
+#include "damn/amr/device_field_refine.hpp" // IWYU pragma: export
+#include "damn/amr/device_refine.hpp"       // IWYU pragma: export
 
 #endif // DAMN_AMR_INTER_LEVEL_HPP
