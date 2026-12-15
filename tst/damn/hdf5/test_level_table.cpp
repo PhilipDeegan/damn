@@ -9,8 +9,7 @@
 
 #include "damn/amr/hierarchy.hpp"
 
-#include "damn/mpi/damn_mpi.hpp"
-#include "damn/mpi/mpi_utils.hpp"
+#include "damn/comm/comm.hpp"
 
 #include "damn/hdf5/h5_file.hpp"
 #include "damn/hdf5/level_table.hpp"
@@ -64,7 +63,7 @@ namespace
 
 TEST(LevelTable, ownersWriteFromMemoryAnyRankReadsIntoMemory)
 {
-    int const rank = mpi::rank(), size = mpi::size();
+    int const rank = damn::comm::rank(), size = damn::comm::size();
     std::string const name = "test_damn_level_table_n" + std::to_string(size) + ".h5";
 
     // 7 patches round robin, patch k's id k, its rows 3k + 1
@@ -119,7 +118,7 @@ TEST(LevelTable, ownersWriteFromMemoryAnyRankReadsIntoMemory)
             columns.push_back(mkn::kul::strided_span(v.data(), v.size(), sizeof(double)));
         write_rows(file, "/level2/column", rows, columns);
     }
-    MPI_Barrier(MPI_COMM_WORLD);
+    damn::comm::barrier();
 
     {
         h5::HighFiveFile file{name, h5::HiFile::ReadOnly};
@@ -157,7 +156,7 @@ TEST(LevelTable, ownersWriteFromMemoryAnyRankReadsIntoMemory)
                                mkn::kul::strided_span(past.data(), 1, sizeof(double))),
                      std::runtime_error);
     }
-    MPI_Barrier(MPI_COMM_WORLD);
+    damn::comm::barrier();
     if (rank == 0)
         std::filesystem::remove(name);
 }
@@ -166,7 +165,7 @@ TEST(LevelTable, aFieldsDomainFromItsGhostBuffer)
 {
     // 2d "fields": a buffer over the ghost box (2 ghosts), the domain written as rows in C order,
     //  read back in place into a fresh buffer, its ghosts untouched
-    int const rank = mpi::rank(), size = mpi::size();
+    int const rank = damn::comm::rank(), size = damn::comm::size();
     std::string const name = "test_damn_level_table_fields_n" + std::to_string(size) + ".h5";
     using Box2             = core::Box<int, 2>;
 
@@ -201,7 +200,7 @@ TEST(LevelTable, aFieldsDomainFromItsGhostBuffer)
         write_level(file, "/level0", rows);
         write_rows(file, "/level0/f", rows, regions);
     }
-    MPI_Barrier(MPI_COMM_WORLD);
+    damn::comm::barrier();
 
     {
         h5::HighFiveFile file{name, h5::HiFile::ReadOnly};
@@ -225,7 +224,7 @@ TEST(LevelTable, aFieldsDomainFromItsGhostBuffer)
             core::for_each_point(p.box, [&](auto const& pt) { EXPECT_EQ(flat[i++], value(pt)); });
         }
     }
-    MPI_Barrier(MPI_COMM_WORLD);
+    damn::comm::barrier();
     if (rank == 0)
         std::filesystem::remove(name);
     EXPECT_THROW(std::ignore = core::region(core::BoxSpan<double, 2>{nullptr, boxes[0]},
@@ -235,7 +234,7 @@ TEST(LevelTable, aFieldsDomainFromItsGhostBuffer)
 
 TEST(LevelTable, rowsMustMatchThePatches)
 {
-    int const rank = mpi::rank(), size = mpi::size();
+    int const rank = damn::comm::rank(), size = damn::comm::size();
     std::vector<core::Box<int, 1>> boxes{{std::array{0}, std::array{9}}};
     auto const level = amr::make_level(0, boxes, std::vector<int>{0});
     std::vector<std::uint64_t> const none, two{1, 2};
@@ -253,9 +252,9 @@ TEST(LevelTable, rowsMustMatchThePatches)
 
 int main(int argc, char** argv)
 {
-    MPI_Init(&argc, &argv);
+    damn::comm::init(argc, argv);
     ::testing::InitGoogleTest(&argc, argv);
     auto const ret = RUN_ALL_TESTS();
-    MPI_Finalize();
+    damn::comm::finalize();
     return ret;
 }

@@ -1,5 +1,5 @@
-#ifndef DAMN_MPI_DAMN_MPI_HPP
-#define DAMN_MPI_DAMN_MPI_HPP
+#ifndef DAMN_COMM_MPI_MPI_HEADER_HPP
+#define DAMN_COMM_MPI_MPI_HEADER_HPP
 
 // include mpi.h through this file only: it silences mpi.h's own warnings, and skips the MPI C++
 //  bindings (MPICH's mpicxx.h, Open MPI 4's ompi/mpi/cxx): unused, deprecated, and they drag
@@ -28,4 +28,4 @@
 #pragma GCC diagnostic pop
 #endif
 
-#endif /* DAMN_MPI_DAMN_MPI_HPP */
+#endif /* DAMN_COMM_MPI_MPI_HEADER_HPP */

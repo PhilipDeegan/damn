@@ -3,9 +3,8 @@
 #include "damn/amr/level_map.hpp"
 #include "damn/amr/topology.hpp"
 
-#include "damn/mpi/damn_mpi.hpp"
+#include "damn/comm/comm.hpp"
 #include "damn/mpi/inter_level.hpp"
-#include "damn/mpi/mpi_utils.hpp"
 #include "damn/mpi/topology.hpp"
 
 #include "gtest/gtest.h"
@@ -18,11 +17,11 @@ namespace
 {
     int test_rank()
     {
-        return mpi::rank();
+        return damn::comm::rank();
     }
     int test_ranks()
     {
-        return mpi::size();
+        return damn::comm::size();
     }
     Topology test_topology()
     {
@@ -48,8 +47,8 @@ namespace
 int main(int argc, char** argv)
 {
     ::testing::InitGoogleTest(&argc, argv);
-    MPI_Init(&argc, &argv);
+    damn::comm::init(argc, argv);
     auto const result = RUN_ALL_TESTS();
-    MPI_Finalize();
+    damn::comm::finalize();
     return result;
 }

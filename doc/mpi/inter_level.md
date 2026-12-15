@@ -20,5 +20,5 @@ transfer kind has its own tag (`copy_tag`, `regrid_tag`, `inter_level_tag`).
 
 | Transfer | Coarse ranks | Fine ranks |
 |---|---|---|
-| refine | pack and send (`MPI_Isend`) the coarse values other ranks' fine patches need; local pieces go directly | receive (`MPI_Probe`: item messages vary in size) and unpack, then `op` fills the fine field points from the gathered coarse values |
+| refine | pack and send (`comm::send`) the coarse values other ranks' fine patches need; local pieces go directly | receive (`comm::receive_message`: item messages vary in size) and unpack, then `op` fills the fine field points from the gathered coarse values |
 | coarsen | receive | compute (`op`) on their fine patches, then send, or assign directly when the coarse patch is local |

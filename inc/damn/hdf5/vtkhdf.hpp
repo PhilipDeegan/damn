@@ -7,7 +7,7 @@
 
 #include "damn/core/def.hpp"
 
-#include "damn/mpi/mpi_utils.hpp"
+#include "damn/comm/comm.hpp"
 
 #include "damn/hdf5/h5_file.hpp"
 
@@ -131,7 +131,7 @@ namespace detail
         auto ds        = file.getDataSet(path);
         auto const old = ds.getDimensions()[0];
         ds.resize({old + 1});
-        if (mpi::rank() == 0)
+        if (comm::rank() == 0)
             ds.select({old}, {1}).write(value);
     }
 

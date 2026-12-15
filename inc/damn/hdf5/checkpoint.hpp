@@ -13,10 +13,12 @@
 #include "damn/amr/box_data.hpp"
 #include "damn/amr/level_data.hpp"
 
-#include "damn/mpi/mpi_utils.hpp"
+#include "damn/comm/comm.hpp"
+#include "damn/comm/gather.hpp"
 
 #include "damn/hdf5/level_table.hpp"
 
+#include "mkn/kul/span/set.hpp"
 #include "mkn/kul/strided_span.hpp"
 
 #include <concepts>
@@ -160,7 +162,7 @@ namespace detail
     MKN_KUL_FN_SIG_RET inline std::string agreed(std::string const& local, std::string const& name)
     {
         std::string out;
-        for (auto const& s : mpi::collect(local))
+        for (auto const& s : comm::all_gather(local))
         {
             if (s.empty())
                 continue;
@@ -213,7 +215,7 @@ namespace detail
         std::size_t local = 0;
         for (std::size_t k = 0; k < c.level.patches.size(); ++k)
         {
-            if (c.level.patches[k].rank != mpi::rank())
+            if (c.level.patches[k].rank != comm::rank())
                 continue;
             auto const i = local++;
             if (i >= c.data.data.size())
@@ -228,7 +230,7 @@ namespace detail
 template<std::size_t dim, typename PatchData>
 void write_checkpoint(LevelCheckpoint<dim, PatchData> const& c)
 {
-    auto const rank  = mpi::rank();
+    auto const rank  = comm::rank();
     auto const cells = [&](std::size_t const k) { return c.level.patches[k].box; };
 
     { // the level itself, its tables' rows: cells

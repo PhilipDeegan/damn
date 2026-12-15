@@ -7,8 +7,8 @@
 #include "damn/amr/neighbours.hpp"
 #include "damn/amr/topology.hpp"
 
+#include "damn/comm/comm.hpp"
 #include "damn/mpi/copy.hpp"
-#include "damn/mpi/damn_mpi.hpp"
 #include "damn/mpi/scope_timing.hpp"
 #include "damn/mpi/topology.hpp"
 
@@ -27,16 +27,12 @@ namespace
 {
     int mpi_rank()
     {
-        int r = 0;
-        MPI_Comm_rank(MPI_COMM_WORLD, &r);
-        return r;
+        return damn::comm::rank();
     }
 
     int mpi_size()
     {
-        int s = 0;
-        MPI_Comm_size(MPI_COMM_WORLD, &s);
-        return s;
+        return damn::comm::size();
     }
 
     std::string read_file(std::filesystem::path const& path)
@@ -59,7 +55,7 @@ TEST(MpiScopeTiming, aFilePerRankWithTheCopies)
         std::filesystem::remove_all(dir);
         std::filesystem::create_directories(dir);
     }
-    MPI_Barrier(MPI_COMM_WORLD);
+    damn::comm::barrier();
 
     mpi::start_scope_timing((dir / "rank.").string());
     EXPECT_TRUE(mpi::scope_timing_active());
@@ -102,8 +98,8 @@ TEST(MpiScopeTiming, envFlag)
 int main(int argc, char** argv)
 {
     ::testing::InitGoogleTest(&argc, argv);
-    MPI_Init(&argc, &argv);
+    damn::comm::init(argc, argv);
     auto const result = RUN_ALL_TESTS();
-    MPI_Finalize();
+    damn::comm::finalize();
     return result;
 }

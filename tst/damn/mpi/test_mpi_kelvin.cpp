@@ -6,9 +6,8 @@
 #include "damn/amr/level_data.hpp"
 #include "damn/amr/neighbours.hpp"
 
+#include "damn/comm/comm.hpp"
 #include "damn/mpi/copy.hpp"
-#include "damn/mpi/damn_mpi.hpp"
-#include "damn/mpi/mpi_utils.hpp"
 #include "damn/mpi/topology.hpp"
 
 #include "gtest/gtest.h"
@@ -43,13 +42,13 @@ namespace
 
     void ghosts_filled(KeyBox<3> const& keys, std::array<int, 3> const& patch_cells)
     {
-        int const rank = mpi::rank();
+        int const rank = damn::comm::rank();
         Hierarchy<3, Kelvin> h;
         h.domain   = keys.cells();
         h.dx       = {1., 1., 1.};
         h.periodic = keys.periodic;
         h.ratio    = 3;
-        set_level(h, uniform_level_0(h, patch_cells, mpi::size()));
+        set_level(h, uniform_level_0(h, patch_cells, damn::comm::size()));
 
         double const n = std::numeric_limits<double>::quiet_NaN();
         auto ld        = allocate(h.levels[0], rank, [&](Patch<3> const& p) {
@@ -115,8 +114,8 @@ TEST(MPIKelvin, siteFieldsGhostsFilledOverTheRanks)
 int main(int argc, char** argv)
 {
     ::testing::InitGoogleTest(&argc, argv);
-    MPI_Init(&argc, &argv);
+    damn::comm::init(argc, argv);
     auto const result = RUN_ALL_TESTS();
-    MPI_Finalize();
+    damn::comm::finalize();
     return result;
 }

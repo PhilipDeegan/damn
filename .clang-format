@@ -62,7 +62,7 @@ IncludeCategories:
     Priority: 1
   - Regex: '^"damn/amr/'
     Priority: 2
-  - Regex: '^"damn/mpi/'
+  - Regex: '^"damn/(comm|mpi)/'
     Priority: 3
   - Regex: '^"damn/hdf5/'
     Priority: 4
