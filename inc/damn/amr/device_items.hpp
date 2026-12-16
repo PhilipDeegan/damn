@@ -292,6 +292,29 @@ namespace detail
         throw std::logic_error("damn::amr::copy: a device piece without device items");
     }
 
+    // a source's items once per pass that only reads them: its pieces (one per neighbour) share
+    //  them. Keyed by the source's patch and resource pair: an accessor may give a handle
+    template<std::size_t dim>
+    class SourceItems
+    {
+    public:
+        template<typename R>
+        DeviceItems<dim> const& operator()(std::size_t const patch, std::size_t const pair,
+                                           R const& r)
+        {
+            auto const key = std::make_pair(patch, pair);
+            if (auto const it = items.find(key); it != items.end())
+                return it->second;
+            auto const& got = items.emplace(key, items_of<dim>(r)).first->second;
+            if (got.layout.n == 0)
+                throw std::logic_error("damn::amr: device items without columns");
+            return got;
+        }
+
+    private:
+        std::map<std::pair<std::size_t, std::size_t>, DeviceItems<dim>> items{};
+    };
+
     template<std::size_t dim, typename R>
         requires DeviceItemDestination<R, dim>
     DeviceItemsOut<dim> appended_of(R& r, std::size_t const n)
@@ -491,11 +514,10 @@ void pack_items_on_device(Plan<dim> const& plan, Access const& access,
 
     // sources: the local pieces (plan order), then the outgoing ones (plan order)
     std::size_t cells = 0;
-    auto const add    = [&](Piece<dim> const& piece) {
+    SourceItems<dim> sources;
+    auto const add = [&](Piece<dim> const& piece) {
         src_of<dim, true>(access, ld.data[piece.src.local], piece, [&](auto const& src) {
-            auto const items = items_of<dim>(src);
-            if (items.layout.n == 0)
-                throw std::logic_error("damn::amr::copy: device items without columns");
+            auto const& items = sources(piece.src.local, piece.pair, src);
             pack.push_back({items.cells,
                             piece.box,
                             piece.src.shift,
