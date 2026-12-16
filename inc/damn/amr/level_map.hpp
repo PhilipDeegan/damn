@@ -107,6 +107,7 @@ struct LevelPlan
     // per other rank sending me pieces (rank order): their indices in pieces, in plan order
     std::vector<std::pair<int, std::vector<std::size_t>>> from{};
     std::shared_ptr<void> device{}; // device_refine.hpp's item pieces table (GPU builds), kept
+    std::shared_ptr<void> device_fields{}; // device_field_refine.hpp's table (GPU builds), kept
 };
 
 template<std::size_t dim>

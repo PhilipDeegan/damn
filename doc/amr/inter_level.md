@@ -49,6 +49,23 @@ With a pair's `coarse_new` set, the coarse values are `(1 - alpha) coarse + alph
 At `alpha` 0 only `coarse` is read, at `alpha` 1 only `coarse_new`, so the other may be unset
 (`0 * NaN` is NaN, so blending would not do).
 
+### On the device
+
+In GPU builds (`DAMN_HAVE_GPU`), a field refine runs in kernels, with no host access to the
+data, when the operator has a call for it and every side of the plan is on the device: fine
+resources whose `box_span` is in device memory, coarse ones `on_device`, all pieces local. It
+then gives the host path's bits. Otherwise it runs on the host as above.
+
+| Call | Does |
+|---|---|
+| `op.device_target(fine_resource, fine_patch_box, box, BoxValues<double const> coarse)` | on the host: what a kernel needs for one fine target, trivially copyable and `==` comparable |
+| `Op::refine_point(target, fine_point)` | on the device (`MKN_KUL_FN_SIG_ALL`): fills one fine point of the target's box |
+
+The coarse values are gathered in the thread's device scratch (`core::Scratch`, counted as
+device memory): a thread per point, pieces in waves so that, where pieces of a target overlap,
+the later one is written last, as on the host. Then one launch per pair refines every target.
+The pieces and targets are uploaded once, and again only when they change.
+
 ## Coarsen
 
 ```cpp
