@@ -115,7 +115,8 @@ inline TilingSpec default_tiling()
     return TilingSpec::of<TilingMode::greedy>();
 }
 
-// the tiles' lengths along an axis of `length` cells, each a multiple of step
+// the tiles' lengths along an axis of `length` cells, each a multiple of step; count: at most
+//  counts[axis] tiles, fewer where the axis has fewer units (cells, or pairs on fine levels)
 inline std::vector<std::size_t> tile_lengths(TilingCount const& count, std::size_t const length,
                                              std::size_t const step, std::size_t const axis)
 {
