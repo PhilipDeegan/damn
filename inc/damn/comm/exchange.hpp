@@ -28,6 +28,10 @@ void wait_all(std::span<Request> requests, std::span<std::size_t> received = {})
 // whether a request is done (then it needs no wait)
 MKN_KUL_FN_SIG_RET bool done(Request& request);
 
+// the size of peer's next message, which receive_message then takes; wait false: none if it has
+//  not arrived
+MKN_KUL_FN_SIG_RET std::optional<std::size_t> probe(int peer, int tag, bool wait = true,
+                                                    Comm const& comm = world());
 // the next message from peer into buffer (resized to it)
 void receive_message(int peer, int tag, std::vector<std::byte>& buffer, Comm const& comm = world());
 // the next message from any rank into buffer, its sender; wait false: none if none has arrived
@@ -59,6 +63,12 @@ inline void wait_all(std::span<Request> const requests, std::span<std::size_t> c
 inline bool done(Request& request)
 {
     return mpi::done(request);
+}
+
+inline std::optional<std::size_t> probe(int const peer, int const tag, bool const wait,
+                                        Comm const& comm)
+{
+    return mpi::probe(peer, tag, wait, comm.mpi());
 }
 
 inline void receive_message(int const peer, int const tag, std::vector<std::byte>& buffer,

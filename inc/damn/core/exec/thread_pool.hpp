@@ -10,6 +10,7 @@
 // for timings and hardware counters (which count the calling thread), and simpler debugging
 
 #include "BS_thread_pool.hpp"
+#include "damn/core/memory/scratch.hpp"
 
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
 
@@ -21,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
@@ -55,6 +57,8 @@ struct ThreadPool
     static inline std::size_t threads_per_pool = 1;
 
     auto static inline const _1ms = std::chrono::milliseconds(1);
+    // patch_exec with hooks: how long a busy pool is waited for before the hooks run again
+    static constexpr std::chrono::microseconds hooks_wait{20};
 
     ThreadPool() { configure(n_pools, threads_per_pool); }
 
@@ -146,13 +150,65 @@ struct ThreadPool
     //  python callables whose copy/destruction takes the GIL, which this thread holds while
     //  waiting in sync() -> deadlock if done in a task
 
+    // patch_exec's hooks, keeping this (calling) thread at work while patches run, e.g. MPI from
+    //  one thread:
+    //   order    the dispatch order (indices into [0, n_patches)), empty: 0, 1, ...
+    //   on_done  on_done(i) on this thread once fn has run for patch i
+    //   idle     idle() on this thread while it waits for a free thread
+    // a patch whose fn throws gets no on_done; the first exception is rethrown on return
+    template<typename OnDone, typename Idle>
+    struct PatchHooks
+    {
+        std::span<std::size_t const> order{};
+        OnDone on_done;
+        Idle idle;
+    };
+    struct NoDone
+    {
+        void operator()(std::size_t const /*i*/) const {}
+    };
+    struct Yield
+    {
+        void operator()() const { std::this_thread::yield(); }
+    };
+
     // fn(view) for every patch i in [0, n_patches) has run on return, a task per patch on the
     //  first free thread of any pool
     void patch_exec(std::size_t const n_patches, auto const& make_view, auto const& fn)
     {
-        using View  = std::remove_cvref_t<decltype(make_view(std::size_t{0}))>;
+        patch_exec(n_patches, make_view, fn, PatchHooks<NoDone, Yield>{});
+    }
+
+    template<typename OnDone, typename Idle>
+    void patch_exec(std::size_t const n_patches, auto const& make_view, auto const& fn,
+                    PatchHooks<OnDone, Idle> const& hooks)
+    {
+        using View                 = std::remove_cvref_t<decltype(make_view(std::size_t{0}))>;
+        constexpr bool tracks_done = !std::is_same_v<OnDone, NoDone>;
+        constexpr bool hooked      = tracks_done or !std::is_same_v<Idle, Yield>;
+        if (!hooks.order.empty() and hooks.order.size() != n_patches)
+            throw std::runtime_error("ThreadPool::patch_exec: an order not of n_patches");
         auto& slots = view_slots_<View>(n_pools * threads_per_pool);
         auto& used  = slots_used_(slots.size()); // none: calls don't nest, each ends joined
+
+        std::mutex done_mutex;
+        ScratchVector<std::size_t> done, ready; // swapped: the workers append while hooks run
+        auto const drain = [&] {
+            if constexpr (tracks_done)
+            {
+                {
+                    std::scoped_lock lock{done_mutex};
+                    std::swap(*ready, *done);
+                }
+                for (auto const i : ready)
+                    hooks.on_done(i);
+                (*ready).clear();
+            }
+        };
+        auto const between = [&] {
+            drain();
+            hooks.idle();
+        };
 
         // the tasks joined (they hold fn and their views), then the views destroyed here: on
         //  return, and before a make_view or submission exception leaves
@@ -163,9 +219,10 @@ struct ThreadPool
         };
         try
         {
-            for (std::size_t i = 0; i < n_patches; ++i)
+            for (std::size_t k = 0; k < n_patches; ++k)
             {
-                auto const pool_idx = first_free_idx();
+                auto const i        = hooks.order.empty() ? k : hooks.order[k];
+                auto const pool_idx = first_free_idx(between);
                 std::size_t slot
                     = 0; // a free one: a free thread's task ended, its slot freed first
                 while (used[slot].load(std::memory_order_acquire))
@@ -173,11 +230,21 @@ struct ThreadPool
                 used[slot].store(true, std::memory_order_relaxed);
                 try
                 {
-                    auto& view = slots[slot].emplace(make_view(i));
-                    get_pool(pool_idx).detach_task(guard([&fn, &view, flag = &used[slot]] {
-                        SlotRelease const release{flag}; // fn's exception too: guard() keeps it
-                        fn(view);
-                    }));
+                    auto& view       = slots[slot].emplace(make_view(i));
+                    auto* const flag = &used[slot];
+                    if constexpr (tracks_done)
+                        get_pool(pool_idx).detach_task(
+                            guard([&fn, &view, &done_mutex, &done, flag, i] {
+                                SlotRelease const release{flag}; // fn's exception too: guard()
+                                fn(view);
+                                std::scoped_lock lock{done_mutex};
+                                done.push_back(i);
+                            }));
+                    else
+                        get_pool(pool_idx).detach_task(guard([&fn, &view, flag] {
+                            SlotRelease const release{flag}; // fn's exception too: guard() keeps it
+                            fn(view);
+                        }));
                 }
                 catch (...)
                 { // no task took it
@@ -185,6 +252,9 @@ struct ThreadPool
                     throw;
                 }
             }
+            if constexpr (hooked)
+                while (!all_finished(hooks_wait))
+                    between();
         }
         catch (...)
         {
@@ -192,6 +262,7 @@ struct ThreadPool
             throw;
         }
         finish();
+        drain();
         rethrow_();
     }
 
@@ -217,10 +288,10 @@ struct ThreadPool
         rethrow_();
     }
 
-    auto all_finished() const
+    MKN_KUL_FN_SIG_RET bool all_finished(auto const& wait = _1ms) const
     {
         for (std::size_t i = 0; i < n_pools; ++i)
-            if (!thread_pools[i]->wait_for(_1ms))
+            if (!thread_pools[i]->wait_for(wait))
                 return false;
         return true;
     }
@@ -249,8 +320,8 @@ struct ThreadPool
     }
 
     // round robin from the last pool taken, the first with a thread free (fewer unfinished tasks
-    //  than threads), yielding until one is
-    std::size_t first_free_idx()
+    //  than threads), between() until one is
+    std::size_t first_free_idx(auto const& between)
     {
         pool_idx %= n_pools; // first_ready_idx leaves it at n_pools
         while (true)
@@ -258,9 +329,10 @@ struct ThreadPool
             for (std::size_t k = 0; k < n_pools; ++k, pool_idx = (pool_idx + 1) % n_pools)
                 if (thread_pools[pool_idx]->get_tasks_total() < threads_per_pool)
                     return std::exchange(pool_idx, (pool_idx + 1) % n_pools);
-            std::this_thread::yield();
+            between();
         }
     }
+    std::size_t first_free_idx() { return first_free_idx(Yield{}); }
 
     auto& operator()() { return thread_pools[first_ready_idx()]; }
 
