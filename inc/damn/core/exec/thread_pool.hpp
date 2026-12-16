@@ -206,9 +206,11 @@ struct ThreadPool
                 (*ready).clear();
             }
         };
-        auto const between = [&] {
+        auto const between = [&] { // then up to hooks_wait for a task to end: no spinning on idle
             drain();
             hooks.idle();
+            if constexpr (hooked)
+                thread_pools[pool_idx % n_pools]->wait_for(hooks_wait);
         };
 
         // the tasks joined (they hold fn and their views), then the views destroyed here: on
