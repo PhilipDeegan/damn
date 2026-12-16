@@ -801,11 +801,22 @@ void detail::appended(Plan<dim> const& plan, Access const& access, LevelData<dim
         using D   = std::conditional_t<std::is_lvalue_reference_v<Got>,
                                        std::reference_wrapper<std::remove_reference_t<Got>>,
                                        std::remove_cvref_t<Got>>;
-        std::vector<D> dsts;
-        dsts.reserve(plan.appended.size());
-        for (auto const i : plan.appended)
-            dsts.push_back(access[plan.pieces[i].pair].dst(ld.data[plan.pieces[i].dst]));
-        cell_items::appended_together(std::span<D>{dsts});
+        // as dst_of: a resource of the other kind throws (a cached device plan with no
+        //  arrivals reaches here unchecked)
+        if constexpr (!CellItemData<std::remove_cvref_t<std::unwrap_reference_t<D>>, dim>)
+        {
+            if (!plan.appended.empty())
+                throw std::runtime_error(
+                    "damn::amr::copy: an accessor's resource is not CellItemData");
+        }
+        else
+        {
+            std::vector<D> dsts;
+            dsts.reserve(plan.appended.size());
+            for (auto const i : plan.appended)
+                dsts.push_back(access[plan.pieces[i].pair].dst(ld.data[plan.pieces[i].dst]));
+            cell_items::appended_together(std::span<D>{dsts});
+        }
     }
     else
         for (auto const i : plan.appended)
