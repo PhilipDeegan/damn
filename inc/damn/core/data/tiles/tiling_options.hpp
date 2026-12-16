@@ -130,8 +130,12 @@ inline std::vector<std::size_t> tile_lengths(TilingCount const& count, std::size
 inline std::vector<std::size_t> tile_lengths(TilingFit const& fit, std::size_t const length,
                                              std::size_t const step, std::size_t const axis)
 {
+    if (fit.max_tile_size[axis] < step) // fine levels: even lengths, a tile at least 2
+        throw std::runtime_error("TilingFit: max_tile_size "
+                                 + std::to_string(fit.max_tile_size[axis]) + " under the step "
+                                 + std::to_string(step));
     auto const units = length / step;
-    auto const most  = std::max<std::size_t>(1, fit.max_tile_size[axis] / step);
+    auto const most  = fit.max_tile_size[axis] / step;
     TilingCount count;
     count.counts[axis] = (units + most - 1) / most;
     return tile_lengths(count, length, step, axis);

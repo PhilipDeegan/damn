@@ -148,6 +148,13 @@ TEST(TilingSpec, fitIsTheFewestTilesUnderEachAxisMax)
 
     Box<int, 3> const box{{0, 0, 0}, {14, 14, 14}};
     EXPECT_EQ(tiles_of(box, TilingSpec::of<TilingMode::fit>(fit)).size(), 9u);
+
+    // fine levels (step 2): a max of 1 can't be met, 2 can
+    TilingFit const one{.max_tile_size = {1, 1, 1}};
+    EXPECT_EQ(tile_lengths(one, 4, 1, 0), (std::vector<std::size_t>{1, 1, 1, 1}));
+    EXPECT_THROW(tile_lengths(one, 4, 2, 0), std::runtime_error);
+    EXPECT_EQ(tile_lengths(TilingFit{.max_tile_size = {2, 2, 2}}, 4, 2, 0),
+              (std::vector<std::size_t>{2, 2}));
 }
 
 TEST(TilingSpec, greedyAxisNamesEachAxisOnce)

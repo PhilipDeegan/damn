@@ -42,7 +42,8 @@ struct OneOf
     static OneOf of(Dao_t<m> dao = {})
     {
         OneOf one;
-        return one.template set<m>(std::move(dao));
+        one.template set<m>(std::move(dao));
+        return one;
     }
 
     template<Mode m>

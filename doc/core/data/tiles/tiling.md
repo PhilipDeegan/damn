@@ -14,7 +14,7 @@ mapper builds the tiles from them. The modes are a `TilingSpec` (`doc/core/one_o
   `x,y` pencils.
 - On a fine level (every side of the box even), lengths are even, so each tile's outermost ghost
   cell is on an even index, filled by the init refiner. `count` asks for at most a tile per two
-  cells there.
+  cells there; `fit` throws for a max under 2.
 - Lengths per mode differ only in how they spread: a 22 cell axis with max 10 is greedy
   `10, 6, 6` and fit `8, 7, 7`.
 
