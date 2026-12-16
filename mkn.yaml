@@ -83,6 +83,7 @@ profile:
         tst/damn/core/test_span_moves.cpp
         tst/damn/core/test_bon.cpp
         tst/damn/core/test_suboptimal.cpp
+        tst/damn/core/test_one_of.cpp
         tst/damn/amr/test_hierarchy.cpp
         tst/damn/amr/test_level_data.cpp
         tst/damn/amr/test_copy.cpp
