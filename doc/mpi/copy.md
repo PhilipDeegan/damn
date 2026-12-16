@@ -72,8 +72,7 @@ order, so the result is the same bits as `copy`. A patch must not change its sou
 
 The schedule (per peer its pieces, per local patch the peers it feeds) is built once per plan
 and kept in it (`plan.in_flight`), with the per copy state, so a step does not allocate. One
-`Copy` is in flight per rank at a time: messages of every kind share one tag (#57), and a second
-`Copy` throws. Its comm calls come from one thread (`Threads::funneled`), the one dispatching work.
+`Copy` is in flight per rank at a time, and a second `Copy` throws. Its comm calls come from one thread (`Threads::funneled`), the one dispatching work.
 
 On the device, one launch packs every piece, so `done` and `poll` do nothing and `finish` runs the
 whole device copy.
@@ -81,3 +80,24 @@ whole device copy.
 `simulate_latency(fn)`, for benchmarks on one node, where shared memory delivers at once: a
 message from `peer` counts as received `fn(peer, bytes)` seconds after this rank first sees it
 (probed). `poll` leaves it until then, `finish` sleeps until then.
+
+## Outbox
+
+`mpi/outbox.hpp`: what a lane of copies keeps beyond any one `Copy`.
+
+- A tag per copy: each `Copy` takes its lane's next (`next_tag`), every rank in the same order
+  (copies are collective, over the world's communicator). A lane has 256, from `0x100`, a tag
+  reused 256 copies later.
+- A `Copy` that ends unfinished (destroyed without `finish()`: an exception) parks its sends,
+  their buffers moved out of the plan, and the messages it had not received. `progress()` releases
+  the sends MPI is done with and discards the parked messages as they arrive; each `Copy` runs it.
+  The next copies on the plan then reuse no buffer a send still reads and receive none of the
+  abandoned copy's messages (their own tag). A message still parked when its tag comes round
+  again is given up.
+
+Continuing after a copy is abandoned needs every rank to have abandoned it: a rank still in its
+`finish()` waits for messages the others will not send.
+
+Lanes are priorities of copies, each its own tags (`Lane`). One today, `level`: a level's step's
+copies. Coupled and far lanes (the coupled clusters' copies first, the far ones' behind, joined
+at the final coarsen) come with the clusters' schedule.

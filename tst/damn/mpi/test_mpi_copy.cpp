@@ -10,6 +10,7 @@
 #include "damn/comm/reduce.hpp"
 #include "damn/mpi/copy.hpp"
 #include "damn/mpi/inter_level.hpp"
+#include "damn/mpi/outbox.hpp"
 #include "damn/mpi/topology.hpp"
 
 #include "tst/damn/amr/toy.hpp"
@@ -19,12 +20,14 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <vector>
@@ -404,6 +407,53 @@ TEST(MpiCopy, oneCopyInFlight)
     EXPECT_THROW((mpi::Copy{fill_ghosts, s.n, same_names({"Bx"}), by_name, s.ld}),
                  std::runtime_error);
     c.finish();
+}
+
+// every rank's copy abandoned with its messages sent (an exception: no finish), its fields then
+//  set again: the next copy on the plan receives none of the abandoned one's messages (its own
+//  tag), and the outbox drains them
+TEST(MpiCopy, anAbandonedCopyLeavesNothingForTheNext)
+{
+    auto const set = [](World& w, double const offset) {
+        for_each_patch(w.ld, [&](auto const& patch, auto& data) {
+            core::for_each_point(domain_box(data.Bx, patch.box), [&](auto const& p) {
+                value(data.Bx, patch.box, p) = offset + f_of(w.h, p);
+            });
+        });
+    };
+    World a{true}, b{true};
+    set(a, 0);
+    mpi::copy(fill_ghosts, a.n, {"Bx"}, a.ld);
+
+    set(b, 1e9); // what the abandoned copy sends
+    {
+        mpi::Copy c{fill_ghosts, b.n, same_names({"Bx"}), by_name, b.ld};
+        for (std::size_t i = 0; i < size(b.ld); ++i)
+            c.done(i);
+    }
+    set(b, 0);
+    mpi::copy(fill_ghosts, b.n, {"Bx"}, b.ld);
+
+    for (std::size_t i = 0; i < size(a.ld); ++i)
+    {
+        auto const& box = a.ld.patches[i].box;
+        core::for_each_point(ghost_box(a.ld.data[i].Bx, box), [&](auto const& p) {
+            auto const x = value(a.ld.data[i].Bx, box, p);
+            auto const y = value(b.ld.data[i].Bx, box, p);
+            EXPECT_TRUE(std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y)
+                        or (std::isnan(x) and std::isnan(y)))
+                << i << " " << p;
+        });
+    }
+
+    comm::barrier(); // every abandoned message sent
+    auto& box = mpi::outbox();
+    for (int k = 0; k < 10000 and box.parked() > 0; ++k)
+    {
+        box.progress(comm::world());
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    EXPECT_EQ(box.parked(), 0u);
 }
 
 TEST(MpiCopy, repeatedCopiesReuseThePlanAndBuffers)

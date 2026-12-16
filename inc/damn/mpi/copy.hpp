@@ -14,6 +14,7 @@
 
 #include "damn/comm/comm.hpp"
 #include "damn/comm/exchange.hpp"
+#include "damn/mpi/outbox.hpp"
 
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
 
@@ -321,13 +322,22 @@ public:
         f_.done.assign(ld.patches.size(), 0);
         f_.received.assign(plan_.from.size(), 0);
         f_.sends.assign(f_.ranks.size(), comm::Request{});
-        detail::copy_in_flight = true; // last: a constructor that throws leaves none in flight
+        // last: a constructor that throws leaves none in flight, takes no tag
+        tag_                   = outbox_.next_tag(comm);
+        detail::copy_in_flight = true;
     }
 
     Copy(Copy const&)            = delete;
     Copy& operator=(Copy const&) = delete;
 
-    ~Copy() { detail::copy_in_flight = false; }
+    // unfinished (an exception): its sends and expected messages to the outbox, so the next copies
+    //  reuse no buffer MPI still reads and receive none of this one's messages
+    ~Copy()
+    {
+        if (!finished_ and !on_device_ and !comm::finalized())
+            park_();
+        detail::copy_in_flight = false;
+    }
 
     // a dispatch order for the work before the copy (ThreadPool::PatchHooks::order)
     MKN_KUL_FN_SIG_RET std::span<std::size_t const> remote_first() const { return f_.remote_first; }
@@ -363,12 +373,12 @@ public:
             auto const peer = plan_.from[j].first;
             if (!latency_)
             {
-                if (comm::probe(peer, copy_tag, /*wait=*/false, comm_))
+                if (comm::probe(peer, tag_, /*wait=*/false, comm_))
                     receive_(j);
                 continue;
             }
             if (!f_.due[j])
-                if (auto const bytes = comm::probe(peer, copy_tag, /*wait=*/false, comm_))
+                if (auto const bytes = comm::probe(peer, tag_, /*wait=*/false, comm_))
                 {
                     f_.probed[j] = *bytes;
                     f_.due[j]    = due_of_(j);
@@ -379,6 +389,13 @@ public:
     }
 
     void finish()
+    {
+        finish_();
+        finished_ = true;
+    }
+
+private:
+    void finish_()
     {
         using namespace amr;
         DAMN_LOG_SCOPE(2, "damn::mpi::copy<" + std::string{name(op_)} + ">");
@@ -462,7 +479,17 @@ public:
         comm::wait_all(f_.sends);
     }
 
-private:
+    void park_()
+    {
+        for (std::size_t p = 0; p < f_.ranks.size(); ++p)
+            if (f_.sent[p])
+                outbox_.park_send(std::exchange(plan_.sent[f_.ranks[p]], {}), f_.sends[p]);
+        for (std::size_t j = 0; j < plan_.from.size(); ++j)
+            if (!f_.received[j])
+                outbox_.park_expected(plan_.from[j].first, tag_);
+        outbox_.progress(comm_);
+    }
+
     void send_(std::size_t const p)
     {
         if (f_.sent[p])
@@ -474,7 +501,7 @@ private:
             DAMN_LOG_SCOPE(3, "damn::mpi::copy::pack_send::piece"); // one patch overlap
             amr::pack_piece(region, plan_.outgoing[f_.pieces[k]], access_, ld_, buffer);
         }
-        f_.sends[p] = comm::send(buffer, f_.ranks[p], copy_tag, comm_);
+        f_.sends[p] = comm::send(buffer, f_.ranks[p], tag_, comm_);
         f_.sent[p]  = 1;
     }
 
@@ -486,7 +513,7 @@ private:
             return; // receive_message waits
         if (!f_.due[j])
         {
-            f_.probed[j] = *comm::probe(plan_.from[j].first, copy_tag, /*wait=*/true, comm_);
+            f_.probed[j] = *comm::probe(plan_.from[j].first, tag_, /*wait=*/true, comm_);
             f_.due[j]    = due_of_(j);
         }
         std::this_thread::sleep_until(*f_.due[j]);
@@ -503,7 +530,7 @@ private:
     {
         auto const peer = plan_.from[j].first;
         DAMN_LOG_SCOPE(2, "damn::mpi::copy::recv"); // the message out of the transport
-        comm::receive_message(peer, copy_tag, plan_.received[peer], comm_);
+        comm::receive_message(peer, tag_, plan_.received[peer], comm_);
         f_.received[j] = 1;
     }
 
@@ -511,6 +538,9 @@ private:
     Access const& access_;
     amr::LevelData<dim, PatchData>& ld_;
     comm::Comm const& comm_;
+    Outbox& outbox_ = outbox();
+    int tag_        = 0;
+    bool finished_  = false;
     amr::Plan<dim>& plan_;
     detail::InFlight& f_;
     bool on_device_ = false; // one launch packs every piece: done() and poll() wait for finish()
