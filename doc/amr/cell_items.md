@@ -18,6 +18,7 @@ them, damn does it item by item with the `CellItemData` functions (`for_each_ite
 | `void append_items_from(dst&, src const&, box, shift)` | the same rank, directly (`src` may be `dst`) |
 | `void adopt_items_from(dst&, src&, box, shift)` | the same rank, from a `src` not read again (a regrid's last transfer from an old patch, `cell_items::adopt_from`): its storage may be taken, e.g. a tiled layout reusing its arrays. Without it, `append_from` |
 | `void items_appended(dst&)` | called once after a copy or a regrid appended to `dst`, whatever the number of pieces, e.g. to sort it |
+| `void items_appended_together(std::span<D>)` | instead of `items_appended`, once per copy for all its destinations together, when the copy has typed accessors (not by name). `D` is what the accessor's `dst` gives: a handle, or a `std::reference_wrapper` to the resource. E.g. to place every destination's arrivals in one pass |
 
 `pack_items` and `unpack_items` come together. Without them the format is a count
 (`std::uint64_t`), then the items' bytes.
