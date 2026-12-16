@@ -18,6 +18,6 @@ mapper builds the tiles from them. The modes are a `TilingSpec` (`doc/core/one_o
 - Lengths per mode differ only in how they spread: a 22 cell axis with max 10 is greedy
   `10, 6, 6` and fit `8, 7, 7`.
 
-`TilingOptions::from_env()` reads `greedy` from `DAMN_TILING_MIN_TILE_SIZE`,
-`DAMN_TILING_MAX_TILE_SIZE` and `DAMN_TILING_MIN_BEFORE_SPLIT`, where tile sets are made without a
-spec.
+Tile sets are always made with a spec (`TileSet(box, spec, ...)`, `GhostClampedTileSet(box,
+ghosts, spec, ...)`); `default_tiling()` is greedy with `TilingOptions`' defaults (tiles of 4 to
+10 cells, every axis), for callers with no tiling of their own.

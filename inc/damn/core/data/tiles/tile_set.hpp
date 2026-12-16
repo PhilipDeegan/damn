@@ -24,7 +24,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <tuple>
-#include <type_traits>
 
 namespace damn::core
 {
@@ -150,14 +149,6 @@ public:
     {
         make_tiles_(spec, args...);
         tag_cells_();
-    }
-
-    // tiled as the DAMN_TILING_* env vars (TilingOptions::from_env)
-    template<typename... Args>
-        requires(!std::is_same_v<std::remove_cvref_t<Args>, TilingSpec> and ...)
-    TileSet(Box_t const& box, Args&&... args)
-        : TileSet{box, TilingSpec::of<TilingMode::greedy>(TilingOptions::from_env()), args...}
-    {
     }
 
     TileSet(TileSet const& that)
@@ -439,16 +430,6 @@ public:
     {
         this->make_tiles_(spec, args...); // tiles the domain box
         tag_cells_();
-    }
-
-    // tiled as the DAMN_TILING_* env vars (TilingOptions::from_env)
-    template<typename... Args>
-        requires(!std::is_same_v<std::remove_cvref_t<Args>, TilingSpec> and ...)
-    GhostClampedTileSet(Box_t const& domain_box, std::size_t const ghosts, Args&&... args)
-        : GhostClampedTileSet{domain_box, ghosts,
-                              TilingSpec::of<TilingMode::greedy>(TilingOptions::from_env()),
-                              args...}
-    {
     }
 
     GhostClampedTileSet(GhostClampedTileSet const& that)

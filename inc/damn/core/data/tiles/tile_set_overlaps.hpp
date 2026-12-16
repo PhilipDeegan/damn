@@ -5,6 +5,7 @@
 #include "damn/core/data/ndarray/ndarray_base.hpp"
 #include "damn/core/data/ndarray/ndarray_vector.hpp"
 #include "damn/core/data/tiles/tile_set.hpp"
+#include "damn/core/data/tiles/tiling_options.hpp"
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/box_spans.hpp"
 #include "damn/core/memory/span.hpp"
@@ -53,9 +54,11 @@ struct TileBoxSpanSet
 {
     using Tile_t = Box<int, dim>;
 
-    TileBoxSpanSet(auto const& layout, auto gb, std::size_t const size = 0)
+    TileBoxSpanSet(auto const& layout, auto gb, TilingSpec const& tiling,
+                   std::size_t const size = 0)
         : box_{layout.AMRBox()}
         , ghost_box_{gb}
+        , tiles{box_, tiling}
         , vec(size, 0)
         , displs(size, 0)
     {
@@ -70,7 +73,7 @@ struct TileBoxSpanSet
 
     Box<int, dim> box_;
     Box<std::uint32_t, dim> ghost_box_;
-    TileSet<Box<int, dim>> tiles{box_};
+    TileSet<Box<int, dim>> tiles;
     std::vector<Tile_t*> vec;
     std::vector<default_span_size_t> displs;
     NdArrayVector<dim, mkn::kul::Span<Tile_t*, default_span_size_t>> cells{ghost_box_.shape()};
@@ -78,14 +81,16 @@ struct TileBoxSpanSet
 
 
 
+// tiling: as the layout's tile sets'
 template<typename GridLayout_t>
-auto make_nd_span_set_from(GridLayout_t const& layout, auto const ghostboxer)
+auto make_nd_span_set_from(GridLayout_t const& layout, auto const ghostboxer,
+                           TilingSpec const& tiling)
 {
     auto constexpr static dim = GridLayout_t::dimension;
 
     using NdArrViewer = NdArrayViewer<dim>;
 
-    TileBoxSpanSet<dim> spanset{layout, ghostboxer(layout)};
+    TileBoxSpanSet<dim> spanset{layout, ghostboxer(layout), tiling};
 
     auto const patch_ghost_box = ghostboxer(layout);
 

@@ -1,10 +1,7 @@
 #ifndef DAMN_CORE_DATA_TILES_TILING_OPTIONS_HPP
 #define DAMN_CORE_DATA_TILES_TILING_OPTIONS_HPP
 
-#include "damn/core/def.hpp"
 #include "damn/core/one_of.hpp"
-
-#include "mkn/kul/env.hpp"
 
 #include <algorithm>
 #include <array>
@@ -47,10 +44,6 @@ struct TilingOptions
 {
     using Axes_t = std::array<bool, 3>; // x, y, z
 
-    static inline std::string const min_tile_key     = "DAMN_TILING_MIN_TILE_SIZE";
-    static inline std::string const max_tile_key     = "DAMN_TILING_MAX_TILE_SIZE";
-    static inline std::string const min_before_split = "DAMN_TILING_MIN_BEFORE_SPLIT";
-
     std::size_t min_tile_size               = 4; // 4 is required for gpu dynamic shared memory
     std::size_t max_tile_size               = 10;
     std::size_t min_patch_size_before_split = 2 * min_tile_size;
@@ -73,19 +66,6 @@ struct TilingOptions
             from    = to + 1;
         }
         return axes;
-    }
-
-    // unset env vars keep the defaults above; max defaults to at least min, so setting only the
-    // min can't leave max < min
-    MKN_KUL_FN_SIG_RET static TilingOptions from_env()
-    {
-        TilingOptions opts;
-        opts.min_tile_size = mkn::kul::env::get_as(min_tile_key, opts.min_tile_size);
-        opts.max_tile_size
-            = mkn::kul::env::get_as(max_tile_key, std::max(opts.min_tile_size, opts.max_tile_size));
-        opts.min_patch_size_before_split
-            = mkn::kul::env::get_as(min_before_split, 2 * opts.min_tile_size);
-        return opts.validate();
     }
 
     TilingOptions const& validate() const
@@ -128,6 +108,12 @@ struct TilingFit
 
 // a spec per tiling mode (one_of.hpp), in TilingMode's order
 using TilingSpec = OneOf<TilingMode, TilingOptions, TilingFit, TilingCount>;
+
+// greedy with TilingOptions' defaults, for callers with no tiling of their own
+inline TilingSpec default_tiling()
+{
+    return TilingSpec::of<TilingMode::greedy>();
+}
 
 // the tiles' lengths along an axis of `length` cells, each a multiple of step
 inline std::vector<std::size_t> tile_lengths(TilingCount const& count, std::size_t const length,

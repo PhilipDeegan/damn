@@ -44,10 +44,10 @@ exchanges per ghost cell.
 
 ## Threads
 
-`Threads{per_rank, main_busy, efficiency}` models a rank's threads:
+`Threads{per_rank, main_busy, efficiency, tiling}` models a rank's threads:
 
-- the rank's patches are split into tiles (`TileSet`); a patch's cost is shared by its tiles'
-  cells;
+- the rank's patches are split into tiles (`TileSet`, cut as `tiling`: default
+  `default_tiling()`); a patch's cost is shared by its tiles' cells;
 - tiles go largest first, each to the least loaded thread; the main thread has only
   `1 - main_busy` of its time for tiles (the rest is MPI);
 - the rank's compute is its busiest thread's time over `efficiency` (shared bandwidth).

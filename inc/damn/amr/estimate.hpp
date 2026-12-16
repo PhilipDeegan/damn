@@ -5,6 +5,7 @@
 // no overlap of compute and exchange: an estimate, not a prediction
 
 #include "damn/core/data/tiles/tile_set.hpp"
+#include "damn/core/data/tiles/tiling_options.hpp"
 #include "damn/core/def.hpp"
 #include "damn/core/def/bootstrap.hpp"
 #include "damn/core/geometry/box.hpp"
@@ -68,6 +69,7 @@ struct Threads
     int per_rank      = 1;
     double main_busy  = 0.; // the main thread's share not on tiles (MPI)
     double efficiency = 1.; // the threads' parallel efficiency (shared bandwidth), > 1 thread
+    core::TilingSpec tiling = core::default_tiling(); // a patch's tiles, the threads' work units
 };
 
 // level 0's far patches on spare threads: doc/amr/estimate.md; near_band < 0: not modelled
@@ -111,7 +113,7 @@ namespace detail
         std::vector<std::pair<int, double>> tiles;
         for (std::size_t i = 0; i < patches.size(); ++i)
         {
-            core::TileSet<core::Box<int, dim>> const set{patches[i].box};
+            core::TileSet<core::Box<int, dim>> const set{patches[i].box, threads.tiling};
             auto const cells = static_cast<double>(patches[i].box.size());
             for (auto const& tile : set())
                 tiles.emplace_back(patches[i].rank,
