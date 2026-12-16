@@ -5,7 +5,6 @@
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/point.hpp"
 
-#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <type_traits>

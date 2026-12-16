@@ -4,7 +4,6 @@
 #include "damn/core/def.hpp"
 #include "damn/core/one_of.hpp"
 
-#include "mkn/kul/dao.hpp"
 #include "mkn/kul/env.hpp"
 
 #include <algorithm>
@@ -15,6 +14,12 @@
 #include <string>
 #include <string_view>
 #include <vector>
+
+namespace mkn::kul::dao
+{
+template<typename E>
+struct names;
+} // namespace mkn::kul::dao
 
 namespace damn::core
 {
