@@ -68,7 +68,7 @@ jobs:
     - name: Build/Test mpi
       run: |
         KLOG=3 vgpu run mkn clean build test -dtKOqp test_damn_mpi -x res/mkn/clang_cuda_mpi_ci
-        vgpu run mpirun --oversubscribe -n 2 bin/test_damn_mpi/test/*_test_mpi_utils.cpp
+        vgpu run mpirun --oversubscribe -n 2 bin/test_damn_mpi/test/*_test_comm.cpp
     - name: Build/Test hdf5
       run: |
         KLOG=3 vgpu run mkn clean build test -dtKOqp test_damn_hdf5 -x res/mkn/clang_cuda_mpi_ci
@@ -105,7 +105,7 @@ jobs:
     - name: Build/Test mpi
       run: |
         KLOG=3 vgpu run mkn clean build test -dtKOqp test_damn_mpi -x res/mkn/hip_thrust_mpi_ci
-        vgpu run mpirun --oversubscribe -n 2 bin/test_damn_mpi/test/*_test_mpi_utils.cpp
+        vgpu run mpirun --oversubscribe -n 2 bin/test_damn_mpi/test/*_test_comm.cpp
     - name: Build/Test hdf5
       run: |
         KLOG=3 vgpu run mkn clean build test -dtKOqp test_damn_hdf5 -x res/mkn/hip_thrust_mpi_ci

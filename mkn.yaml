@@ -36,19 +36,17 @@ profile:
   src: tpp/phlop/src/phlop/timing/scope_timer.cpp
   out: damn_core
 
-# needs an MPI compiler, e.g. -x res/mkn/mpi
+# damn::comm and the MPI algorithms (headers): needs an MPI compiler, e.g. -x res/mkn/mpi
 - name: damn_mpi
   parent: base
   self: damn_core # phlop's scope timer instances, for the scopes in damn's MPI headers
-  src: src/damn/mpi
-  out: damn_mpi
 
 - name: test_damn_mpi
   inc: .
   self: damn_mpi
   dep: google.test
   mode: none
-  test: tst/damn/mpi/test_mpi_utils.cpp
+  test: tst/damn/comm/test_comm.cpp
         tst/damn/mpi/test_mpi_copy.cpp
         tst/damn/mpi/test_mpi_kelvin.cpp
         tst/damn/mpi/test_mpi_kelvin_inter_level.cpp
@@ -85,6 +83,7 @@ profile:
         tst/damn/core/test_span_moves.cpp
         tst/damn/core/test_bon.cpp
         tst/damn/core/test_suboptimal.cpp
+        tst/damn/core/test_one_of.cpp
         tst/damn/amr/test_hierarchy.cpp
         tst/damn/amr/test_level_data.cpp
         tst/damn/amr/test_copy.cpp
@@ -101,6 +100,7 @@ profile:
         tst/damn/amr/test_metrics.cpp
         tst/damn/amr/test_physical_boundary.cpp
         tst/damn/amr/test_time_refinement.cpp
+        tst/damn/amr/test_device_field_refine.cpp
         tst/damn/core/exec/test_thread_pool.cpp
         tst/damn/core/exec/test_thread_pool_sync.cpp
         tst/damn/core/exec/test_execution_model.cpp

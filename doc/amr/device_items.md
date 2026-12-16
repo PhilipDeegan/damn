@@ -20,7 +20,8 @@ DeviceItemsOut<dim> device_items_appended(dst&, std::size_t n); // dst grown by 
 
 The cell columns are left out of `layout`: an item's cell is its run's cell, so messages do not
 carry them and the destination's are written from the run. `device_items` throws if its items
-are not grouped by cell (e.g. not sorted since appended to). After the copy
+are not grouped by cell (e.g. not sorted since appended to). It is called once per source
+(patch, pair) per copy or refine, its pieces sharing what it gives. After the copy
 `cell_items::appended(dst)` runs once per destination, e.g. to group them again.
 
 A plan's sides are classed as for fields (`doc/amr/device_copy.md`): every resource on the device

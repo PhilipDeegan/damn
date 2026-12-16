@@ -23,6 +23,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -73,6 +74,8 @@ namespace detail
     // (1 - alpha) a + alpha b: arithmetic values, or arrays of them element by element
     template<typename T>
     MKN_KUL_FN_SIG_RET T interpolate(T const& a, T const& b, double alpha);
+    // doubles: the host's and the device's (device_field_refine.hpp), rounded alike
+    MKN_KUL_FN_SIG_RET double interpolate(double a, double b, double alpha) DAMN_ALL;
     template<typename T, std::size_t N>
     MKN_KUL_FN_SIG_RET std::array<T, N> interpolate(std::array<T, N> const& a,
                                                     std::array<T, N> const& b, double alpha);
@@ -129,6 +132,12 @@ namespace detail
     template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD, typename Op>
     std::vector<bool> const& refine_items_on_device(LevelPlan<dim>& plan, Access const& access,
                                                     CoarseLD& coarse_ld, FineLD& fine_ld, Op& op);
+
+    // refine: the whole plan's fields done on the device (device_field_refine.hpp, GPU builds),
+    //  false (nothing done) if it cannot take them all
+    template<std::size_t dim, typename Op, typename Access, typename CoarseLD, typename FineLD>
+    bool refine_fields_on_device(Op& op, LevelPlan<dim>& plan, Access const& access,
+                                 CoarseLD& coarse_ld, FineLD& fine_ld, double alpha);
 
 } // namespace detail
 
@@ -426,6 +435,11 @@ void refine(auto op, LevelRegion const region, LevelMap<dim>& map,
     check_access(access, pairs.size());
     auto& plan = level_plan_for(region, op.stencil, map, pairs, coarse_ld, fine_ld);
     detail::check_local(plan);
+    {
+        DAMN_LOG_SCOPE(2, "damn::amr::refine::fields::device");
+        if (detail::refine_fields_on_device(op, plan, access, coarse_ld, fine_ld, alpha))
+            return;
+    }
     clear_scratch(plan, access, fine_ld);
 
     auto const& on_device = detail::refine_items_on_device(plan, access, coarse_ld, fine_ld, op);
@@ -822,12 +836,26 @@ std::vector<bool> const& detail::refine_items_on_device(LevelPlan<dim>&, Access 
     static std::vector<bool> const none;
     return none;
 }
+
+template<std::size_t dim, typename Op, typename Access, typename CoarseLD, typename FineLD>
+bool detail::refine_fields_on_device(Op&, LevelPlan<dim>&, Access const&, CoarseLD&, FineLD&,
+                                     double)
+{
+    return false;
+}
 #endif
 
 template<typename T>
 T detail::interpolate(T const& a, T const& b, double const alpha)
 {
     return T((1 - alpha) * a + alpha * b);
+}
+
+// alpha b fused with the rounded (1 - alpha) a, explicitly: a compiler contracting the plain sum
+//  (clang's device code does by default, a host build may not) gives another last bit
+inline double detail::interpolate(double const a, double const b, double const alpha) DAMN_ALL
+{
+    return std::fma(alpha, b, (1 - alpha) * a);
 }
 
 template<typename T, std::size_t N>
@@ -842,6 +870,7 @@ std::array<T, N> detail::interpolate(std::array<T, N> const& a, std::array<T, N>
 
 } // namespace damn::amr
 
-#include "damn/amr/device_refine.hpp" // IWYU pragma: export
+#include "damn/amr/device_field_refine.hpp" // IWYU pragma: export
+#include "damn/amr/device_refine.hpp"       // IWYU pragma: export
 
 #endif // DAMN_AMR_INTER_LEVEL_HPP

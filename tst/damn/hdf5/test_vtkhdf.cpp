@@ -5,8 +5,7 @@
 
 #include "damn/amr/hierarchy.hpp"
 
-#include "damn/mpi/damn_mpi.hpp"
-#include "damn/mpi/mpi_utils.hpp"
+#include "damn/comm/comm.hpp"
 
 #include "damn/hdf5/h5_file.hpp"
 #include "damn/hdf5/vtkhdf.hpp"
@@ -55,7 +54,7 @@ namespace
 
 TEST(VtkHdf, aTimeSeriesOfLevelsReadBack)
 {
-    int const rank = mpi::rank(), size = mpi::size();
+    int const rank = damn::comm::rank(), size = damn::comm::size();
     std::string const name = "test_damn_vtkhdf_n" + std::to_string(size) + ".vtkhdf";
 
     // level 0: 4 patches over the ranks; level 1: on the last rank only, other boxes at step 2;
@@ -89,7 +88,7 @@ TEST(VtkHdf, aTimeSeriesOfLevelsReadBack)
             }
         }
     }
-    MPI_Barrier(MPI_COMM_WORLD);
+    damn::comm::barrier();
 
     h5::HighFiveFile file{name, h5::HiFile::ReadOnly, false};
     EXPECT_EQ(file.read_attribute<int>(std::string{base} + "/Steps", "NSteps"), 2);
@@ -146,7 +145,7 @@ TEST(VtkHdf, aTimeSeriesOfLevelsReadBack)
                   .getAttribute("Spacing")
                   .read<std::vector<float>>(),
               (std::vector<float>{0.25f, 0.125f}));
-    MPI_Barrier(MPI_COMM_WORLD);
+    damn::comm::barrier();
     if (rank == 0)
         std::filesystem::remove(name);
 }
@@ -155,7 +154,7 @@ TEST(VtkHdf, aTimeSeriesOfLevelsReadBack)
 //  ratio 3: each rank's cell rows where CellDataOffset says, spacings by 3^level
 TEST(VtkHdf, cellDataAndRatioThree)
 {
-    int const rank = mpi::rank(), size = mpi::size();
+    int const rank = damn::comm::rank(), size = damn::comm::size();
     std::string const name   = "test_damn_vtkhdf_cells_n" + std::to_string(size) + ".vtkhdf";
     std::size_t constexpr nc = 2;
 
@@ -192,7 +191,7 @@ TEST(VtkHdf, cellDataAndRatioThree)
                                                   std::span<float const>{cells}});
         }
     }
-    MPI_Barrier(MPI_COMM_WORLD);
+    damn::comm::barrier();
 
     h5::HighFiveFile file{name, h5::HiFile::ReadOnly, false};
     for (auto const& level : levels)
@@ -219,7 +218,7 @@ TEST(VtkHdf, cellDataAndRatioThree)
                   .getAttribute("Spacing")
                   .read<std::vector<float>>(),
               (std::vector<float>{0.3f, 0.1f}));
-    MPI_Barrier(MPI_COMM_WORLD);
+    damn::comm::barrier();
     if (rank == 0)
         std::filesystem::remove(name);
 }
@@ -239,9 +238,9 @@ TEST(VtkHdf, rowsAndPoints)
 
 int main(int argc, char** argv)
 {
-    MPI_Init(&argc, &argv);
+    damn::comm::init(argc, argv);
     ::testing::InitGoogleTest(&argc, argv);
     auto const ret = RUN_ALL_TESTS();
-    MPI_Finalize();
+    damn::comm::finalize();
     return ret;
 }

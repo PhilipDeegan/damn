@@ -13,7 +13,7 @@
 #include "damn/core/def/phlop.hpp"
 #include "damn/core/logger.hpp"
 
-#include "damn/mpi/damn_mpi.hpp"
+#include "damn/comm/comm.hpp"
 
 #include <cstdlib>
 #include <string>
@@ -41,9 +41,9 @@ MKN_KUL_FN_SIG_RET inline bool scope_timing_active()
 inline void start_scope_timing(std::string const& file_prefix)
 {
 #if DAMN_HAVE_PHLOP
-    int rank = 0;
-    MPI_Comm_rank(MPI_COMM_WORLD, &rank);
-    phlop::mpi::para::scope_timer().file_name(file_prefix + std::to_string(rank) + ".txt").init();
+    phlop::mpi::para::scope_timer()
+        .file_name(file_prefix + std::to_string(comm::rank()) + ".txt")
+        .init();
     phlop::mpi::para::sync_clock();
 #else
     (void)file_prefix;

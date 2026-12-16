@@ -141,12 +141,13 @@ public:
     {
     }
 
+    // tiled as spec's active mode (tiling_options.hpp), each tile made with args
     template<typename... Args>
-    TileSet(Box_t const& box, Args&&... args)
+    TileSet(Box_t const& box, TilingSpec const& spec, Args&&... args)
         : box_{box}
         , cells_{box.shape().template toArray<std::uint32_t>()}
     {
-        make_tiles_(TilingOptions::from_env(), args...);
+        make_tiles_(spec, args...);
         tag_cells_();
     }
 
@@ -375,7 +376,7 @@ private:
 
 protected:
     template<typename... Args>
-    void make_tiles_(TilingOptions const& tiling, Args&&... args)
+    void make_tiles_(TilingSpec const& tiling, Args&&... args)
     {
         tile_set_make_tiles(*this, tiling, args...);
     }
@@ -423,10 +424,11 @@ public:
     using Super::dimension;
 
     template<typename... Args>
-    GhostClampedTileSet(Box_t const& domain_box, std::size_t const ghosts, Args&&... args)
+    GhostClampedTileSet(Box_t const& domain_box, std::size_t const ghosts, TilingSpec const& spec,
+                        Args&&... args)
         : GhostClampedTileSet{untiled_t{}, domain_box, ghosts}
     {
-        this->make_tiles_(TilingOptions::from_env(), args...); // tiles the domain box
+        this->make_tiles_(spec, args...); // tiles the domain box
         tag_cells_();
     }
 

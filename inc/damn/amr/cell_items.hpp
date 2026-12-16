@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <span>
 #include <type_traits>
 #include <vector>
 
@@ -163,6 +164,19 @@ void appended(R& dst)
 {
     if constexpr (requires { items_appended(dst); })
         items_appended(dst);
+}
+
+// the destinations one operation (a copy) appended to, once each: together if they take it
+//  (items_appended_together, e.g. one batch on the device), else each its appended. D a resource
+//  or a handle (std::reference_wrapper for a reference)
+template<typename D>
+void appended_together(std::span<D> const dsts)
+{
+    if constexpr (requires { items_appended_together(dsts); })
+        items_appended_together(dsts);
+    else
+        for (auto& d : dsts)
+            appended(static_cast<std::unwrap_reference_t<D>&>(d));
 }
 
 } // namespace damn::amr::cell_items

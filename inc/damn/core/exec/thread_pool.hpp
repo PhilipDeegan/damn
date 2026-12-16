@@ -116,7 +116,7 @@ struct ThreadPool
 
     // BS's worker loop swallows exceptions: every task goes through guard(fn), which keeps the
     // first one thrown for sync() to rethrow on the calling thread, where it takes the same path
-    // as in a serial run (DAMN_LOG_ERROR -> MPI_Abort or emergency dump)
+    // as in a serial run (the caller's handler: abort, or an emergency dump)
     auto guard(auto&& fn)
     {
         return [this, fn = std::forward<decltype(fn)>(fn)]() mutable {

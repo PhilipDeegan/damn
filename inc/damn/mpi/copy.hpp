@@ -12,15 +12,14 @@
 #include "damn/amr/copy.hpp"
 #include "damn/amr/neighbours.hpp"
 
-#include "damn/mpi/damn_mpi.hpp"
+#include "damn/comm/comm.hpp"
+#include "damn/comm/exchange.hpp"
 
-#if DAMN_HAVE_GPU && __has_include(<mpi-ext.h>)
-#include <mpi-ext.h> // MPIX_Query_cuda_support, MPIX_Query_rocm_support (Open MPI)
-#endif
+#include "mkn/kul/lang/cpp/compiler/def.hpp"
 
 #include <cstddef>
-#include <limits>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -38,50 +37,44 @@ inline constexpr int copy_counts_tag = 0xdd; // device items: their counts befor
 
 namespace detail
 {
-    inline int as_count(std::size_t const bytes)
+    MKN_KUL_FN_SIG_RET inline std::span<std::byte const> bytes_of(void const* const at,
+                                                                  std::size_t const n)
     {
-        if (bytes > static_cast<std::size_t>(std::numeric_limits<int>::max()))
-            throw std::runtime_error("damn::mpi::copy: a message over 2GB");
-        return static_cast<int>(bytes);
+        return {static_cast<std::byte const*>(at), n};
+    }
+    MKN_KUL_FN_SIG_RET inline std::span<std::byte> bytes_of(void* const at, std::size_t const n)
+    {
+        return {static_cast<std::byte*>(at), n};
     }
 
 #if DAMN_HAVE_GPU
-    // device buffers handed to MPI: an MPI that does not read them on the device would read
-    //  them on the host
+    // device buffers handed over as they are: a transport that does not read them on the device
+    //  would read them on the host
     inline void check_device_aware()
     {
-        static bool const aware = [] {
-#if MKN_GPU_CUDA && defined(MPIX_CUDA_AWARE_SUPPORT) && MPIX_CUDA_AWARE_SUPPORT
-            return MPIX_Query_cuda_support() == 1;
-#elif MKN_GPU_ROCM && defined(MPIX_ROCM_AWARE_SUPPORT) && MPIX_ROCM_AWARE_SUPPORT
-            return MPIX_Query_rocm_support() == 1;
-#else
-            return false;
-#endif
-        }();
-        if (!aware)
+        if (!comm::takes_device_buffers())
             throw std::runtime_error("damn::mpi::copy: device resources need a GPU aware MPI");
     }
 
     // the device path: field messages' sizes are the plan's, so receives are posted first
     template<amr::Arrival arrival, std::size_t dim, typename PatchData>
     void copy_on_device(amr::Plan<dim> const& plan, amr::detail::DeviceTable<dim>& table,
-                        amr::LevelData<dim, PatchData> const& ld, MPI_Comm const comm)
+                        amr::LevelData<dim, PatchData> const& ld, comm::Comm const& comm)
     {
         if (!table.to.empty() or !table.from.empty())
             check_device_aware();
         auto const value = sizeof(double);
 
-        core::ScratchVector<MPI_Request> recvs;
+        core::ScratchVector<comm::Request> recvs;
         recvs.resize(table.from.size());
         for (std::size_t k = 0; k < table.from.size(); ++k)
         {
             auto const& peer = table.from[k];
-            MPI_Irecv(table.recv.data() + peer.begin, as_count(peer.count * value), MPI_BYTE,
-                      peer.rank, copy_tag, comm, &recvs[k]);
+            recvs[k] = comm::receive(bytes_of(table.recv.data() + peer.begin, peer.count * value),
+                                     peer.rank, copy_tag, comm);
         }
 
-        core::ScratchVector<MPI_Request> sends;
+        core::ScratchVector<comm::Request> sends;
         sends.resize(table.to.size());
         {
             DAMN_LOG_SCOPE(2, "damn::mpi::copy::pack_send");
@@ -89,22 +82,20 @@ namespace detail
             for (std::size_t k = 0; k < table.to.size(); ++k)
             {
                 auto const& peer = table.to[k];
-                MPI_Isend(table.send.data() + peer.begin, as_count(peer.count * value), MPI_BYTE,
-                          peer.rank, copy_tag, comm, &sends[k]);
+                sends[k] = comm::send(bytes_of(table.send.data() + peer.begin, peer.count * value),
+                                      peer.rank, copy_tag, comm);
             }
         }
 
-        core::ScratchVector<MPI_Status> status;
-        status.resize(table.from.size());
+        core::ScratchVector<std::size_t> received;
+        received.resize(table.from.size());
         {
             DAMN_LOG_SCOPE(2, "damn::mpi::copy::wait"); // for the peers' messages
-            MPI_Waitall(static_cast<int>(recvs.size()), recvs.data(), status.data());
+            comm::wait_all(recvs, received);
         }
         for (std::size_t k = 0; k < table.from.size(); ++k)
         {
-            int bytes = 0;
-            MPI_Get_count(&status[k], MPI_BYTE, &bytes);
-            if (static_cast<std::size_t>(bytes) != table.from[k].count * value)
+            if (received[k] != table.from[k].count * value)
                 throw std::runtime_error("damn::mpi::copy: rank "
                                          + std::to_string(table.from[k].rank)
                                          + "'s message does not match this rank's plan");
@@ -115,7 +106,7 @@ namespace detail
             amr::finish_on_device<arrival>(plan, table, ld);
         }
         DAMN_LOG_SCOPE(2, "damn::mpi::copy::sends"); // until the peers have received them
-        MPI_Waitall(static_cast<int>(sends.size()), sends.data(), MPI_STATUSES_IGNORE);
+        comm::wait_all(sends);
     }
 #endif // DAMN_HAVE_GPU
 
@@ -125,22 +116,22 @@ namespace detail
     template<std::size_t dim, typename Access, typename PatchData>
     void items_on_device(amr::Plan<dim> const& plan, amr::detail::ItemTable<dim>& table,
                          Access const& access, amr::LevelData<dim, PatchData>& ld,
-                         MPI_Comm const comm)
+                         comm::Comm const& comm)
     {
         if (!table.to.empty() or !table.from.empty())
             check_device_aware();
         auto const words = sizeof(std::uint64_t);
 
-        core::ScratchVector<MPI_Request> counts;
+        core::ScratchVector<comm::Request> counts;
         counts.resize(table.from.size());
         for (std::size_t k = 0; k < table.from.size(); ++k)
         {
             auto& peer = table.from[k];
-            MPI_Irecv(peer.header.data(), as_count(peer.header.size() * words), MPI_BYTE, peer.rank,
-                      copy_counts_tag, comm, &counts[k]);
+            counts[k]  = comm::receive(bytes_of(peer.header.data(), peer.header.size() * words),
+                                       peer.rank, copy_counts_tag, comm);
         }
 
-        core::ScratchVector<MPI_Request> sends;
+        core::ScratchVector<comm::Request> sends;
         sends.resize(2 * table.to.size());
         {
             DAMN_LOG_SCOPE(2, "damn::mpi::copy::pack_send");
@@ -149,16 +140,16 @@ namespace detail
             for (std::size_t k = 0; k < table.to.size(); ++k)
             {
                 auto const& peer = table.to[k];
-                MPI_Isend(peer.header.data(), as_count(peer.header.size() * words), MPI_BYTE,
-                          peer.rank, copy_counts_tag, comm, &sends[2 * k]);
-                MPI_Isend(send + peer.begin, as_count(peer.bytes), MPI_BYTE, peer.rank, copy_tag,
-                          comm, &sends[2 * k + 1]);
+                sends[2 * k] = comm::send(bytes_of(peer.header.data(), peer.header.size() * words),
+                                          peer.rank, copy_counts_tag, comm);
+                sends[2 * k + 1] = comm::send(bytes_of(send + peer.begin, peer.bytes), peer.rank,
+                                              copy_tag, comm);
             }
         }
 
         {
             DAMN_LOG_SCOPE(2, "damn::mpi::copy::wait"); // for the peers' counts
-            MPI_Waitall(static_cast<int>(counts.size()), counts.data(), MPI_STATUSES_IGNORE);
+            comm::wait_all(counts);
         }
         std::size_t bytes = 0;
         for (std::size_t k = 0; k < table.from.size(); ++k)
@@ -170,27 +161,24 @@ namespace detail
         }
         table.recv.resize(bytes / words);
 
-        core::ScratchVector<MPI_Request> recvs;
+        core::ScratchVector<comm::Request> recvs;
         recvs.resize(table.from.size());
-        core::ScratchVector<MPI_Status> status;
-        status.resize(table.from.size());
+        core::ScratchVector<std::size_t> received;
+        received.resize(table.from.size());
         auto* const recv = reinterpret_cast<std::byte*>(table.recv.data());
         for (std::size_t k = 0; k < table.from.size(); ++k)
         {
             auto const& peer = table.from[k];
-            MPI_Irecv(recv + peer.begin, as_count(peer.bytes), MPI_BYTE, peer.rank, copy_tag, comm,
-                      &recvs[k]);
+            recvs[k]
+                = comm::receive(bytes_of(recv + peer.begin, peer.bytes), peer.rank, copy_tag, comm);
         }
         {
             DAMN_LOG_SCOPE(2, "damn::mpi::copy::wait"); // for the peers' items
-            MPI_Waitall(static_cast<int>(recvs.size()), recvs.data(), status.data());
+            comm::wait_all(recvs, received);
         }
         for (std::size_t k = 0; k < table.from.size(); ++k)
         {
-            int got = 0;
-            MPI_Get_count(&status[k], MPI_BYTE, &got);
-            if (static_cast<std::size_t>(got) != table.from[k].bytes
-                or !amr::place_received(plan, table, k))
+            if (received[k] != table.from[k].bytes or !amr::place_received(plan, table, k))
                 throw std::runtime_error("damn::mpi::copy: rank "
                                          + std::to_string(table.from[k].rank)
                                          + "'s items do not match its counts");
@@ -202,7 +190,7 @@ namespace detail
             amr::detail::appended(plan, access, ld); // local and received items in, each once
         }
         DAMN_LOG_SCOPE(2, "damn::mpi::copy::sends"); // until the peers have received them
-        MPI_Waitall(static_cast<int>(sends.size()), sends.data(), MPI_STATUSES_IGNORE);
+        comm::wait_all(sends);
     }
 #endif // DAMN_HAVE_GPU && DAMN_HAVE_THRUST
 } // namespace detail
@@ -212,7 +200,7 @@ template<amr::Region region, amr::Arrival arrival, std::size_t dim, typename Acc
          typename PatchData>
 void copy(amr::CopyOp<region, arrival> const op, amr::Neighbours<dim>& n,
           std::vector<amr::ResourcePair> const& pairs, Access const& access,
-          amr::LevelData<dim, PatchData>& ld, MPI_Comm const comm = MPI_COMM_WORLD)
+          amr::LevelData<dim, PatchData>& ld, comm::Comm const& comm = comm::world())
 {
     using namespace amr;
     DAMN_LOG_SCOPE(2, "damn::mpi::copy<" + std::string{name(op)} + ">");
@@ -231,7 +219,7 @@ void copy(amr::CopyOp<region, arrival> const op, amr::Neighbours<dim>& n,
 #endif
 
     // 1. send
-    core::ScratchVector<MPI_Request> sends; // until the sends are waited for, step 4
+    core::ScratchVector<comm::Request> sends; // until the sends are waited for, step 4
     {
         DAMN_LOG_SCOPE(2, "damn::mpi::copy::pack_send");
         for (auto& [_, buffer] : plan.sent)
@@ -245,8 +233,7 @@ void copy(amr::CopyOp<region, arrival> const op, amr::Neighbours<dim>& n,
         sends.resize(plan.sent.size());
         std::size_t at = 0;
         for (auto& [peer, buffer] : plan.sent)
-            MPI_Isend(buffer.data(), detail::as_count(buffer.size()), MPI_BYTE, peer, copy_tag,
-                      comm, &sends[at++]);
+            sends[at++] = comm::send(buffer, peer, copy_tag, comm);
     }
 
     // 2. local
@@ -265,18 +252,10 @@ void copy(amr::CopyOp<region, arrival> const op, amr::Neighbours<dim>& n,
         amr::detail::local_sources(plan); // and the received ones below: plan.sources
     for (auto const& [peer, indices] : plan.from)
     {
-        MPI_Status status;
-        {
-            DAMN_LOG_SCOPE(2, "damn::mpi::copy::wait"); // for the peer's message
-            MPI_Probe(peer, copy_tag, comm, &status);
-        }
-        int bytes = 0;
-        MPI_Get_count(&status, MPI_BYTE, &bytes);
         auto& buffer = plan.received[peer];
-        buffer.resize(static_cast<std::size_t>(bytes));
         {
-            DAMN_LOG_SCOPE(2, "damn::mpi::copy::recv"); // the probed message out of MPI
-            MPI_Recv(buffer.data(), bytes, MPI_BYTE, peer, copy_tag, comm, MPI_STATUS_IGNORE);
+            DAMN_LOG_SCOPE(2, "damn::mpi::copy::wait"); // for the peer's message, then it
+            comm::receive_message(peer, copy_tag, buffer, comm);
         }
 
         DAMN_LOG_SCOPE(2, "damn::mpi::copy::unpack");
@@ -311,13 +290,13 @@ void copy(amr::CopyOp<region, arrival> const op, amr::Neighbours<dim>& n,
             amr::detail::appended(plan, access, ld);
     }
     DAMN_LOG_SCOPE(2, "damn::mpi::copy::sends"); // until the peers have received them
-    MPI_Waitall(static_cast<int>(sends.size()), sends.data(), MPI_STATUSES_IGNORE);
+    comm::wait_all(sends);
 }
 
 template<amr::Region region, amr::Arrival arrival, std::size_t dim, typename PatchData>
 void copy(amr::CopyOp<region, arrival> const op, amr::Neighbours<dim>& n,
           std::vector<amr::ResourcePair> const& pairs, amr::LevelData<dim, PatchData>& ld,
-          MPI_Comm const comm = MPI_COMM_WORLD)
+          comm::Comm const& comm = comm::world())
 {
     copy(op, n, pairs, amr::by_name, ld, comm);
 }
@@ -326,7 +305,7 @@ void copy(amr::CopyOp<region, arrival> const op, amr::Neighbours<dim>& n,
 template<amr::Region region, amr::Arrival arrival, std::size_t dim, typename PatchData>
 void copy(amr::CopyOp<region, arrival> const op, amr::Neighbours<dim>& n,
           std::vector<std::string> const& names, amr::LevelData<dim, PatchData>& ld,
-          MPI_Comm const comm = MPI_COMM_WORLD)
+          comm::Comm const& comm = comm::world())
 {
     copy(op, n, amr::same_names(names), ld, comm);
 }
