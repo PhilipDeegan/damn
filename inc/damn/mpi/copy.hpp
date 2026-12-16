@@ -308,13 +308,17 @@ public:
         if (detail::copy_in_flight)
             throw std::runtime_error("damn::mpi::Copy: another copy is in flight");
 
+        // on the device or not, from the resources' sides (a host and device mix throws here); the
+        //  table, the resources' addresses, made by finish(), after the work (a plan's first use)
 #if DAMN_HAVE_GPU
         if constexpr (region != amr::Region::Leaving)
-            on_device_ = amr::detail::device_table(plan_, access, ld).usable;
+            on_device_ = plan_.device ? amr::detail::device_table(plan_, access, ld).usable
+                                      : amr::detail::plan_sides(plan_, access, ld).device > 0;
 #endif
 #if DAMN_HAVE_GPU && DAMN_HAVE_THRUST
         if constexpr (region == amr::Region::Leaving)
-            on_device_ = amr::detail::item_table(plan_, access, ld).usable;
+            on_device_ = plan_.device ? amr::detail::item_table(plan_, access, ld).usable
+                                      : amr::detail::item_plan_sides(plan_, access, ld).device > 0;
 #endif
 
         f_.waiting = f_.feeders;
@@ -413,11 +417,15 @@ private:
                                                access_, ld_, comm_);
 #endif
 
-        // 1. send
+        // 1. send: every message not sent yet packed, then sent (a packing failure sends none)
         {
             DAMN_LOG_SCOPE(2, "damn::mpi::copy::pack_send");
             for (std::size_t p = 0; p < f_.ranks.size(); ++p)
-                send_(p);
+                if (!f_.sent[p])
+                    pack_(p);
+            for (std::size_t p = 0; p < f_.ranks.size(); ++p)
+                if (!f_.sent[p])
+                    post_(p);
         }
 
         // 2. local
@@ -490,10 +498,17 @@ private:
         outbox_.progress(comm_);
     }
 
+    // peer p's message (done(): its sources final)
     void send_(std::size_t const p)
     {
         if (f_.sent[p])
             return;
+        pack_(p);
+        post_(p);
+    }
+
+    void pack_(std::size_t const p)
+    {
         auto& buffer = plan_.sent[f_.ranks[p]];
         buffer.clear();
         for (auto k = f_.pieces_at[p]; k < f_.pieces_at[p + 1]; ++k)
@@ -501,7 +516,11 @@ private:
             DAMN_LOG_SCOPE(3, "damn::mpi::copy::pack_send::piece"); // one patch overlap
             amr::pack_piece(region, plan_.outgoing[f_.pieces[k]], access_, ld_, buffer);
         }
-        f_.sends[p] = comm::send(buffer, f_.ranks[p], tag_, comm_);
+    }
+
+    void post_(std::size_t const p)
+    {
+        f_.sends[p] = comm::send(plan_.sent[f_.ranks[p]], f_.ranks[p], tag_, comm_);
         f_.sent[p]  = 1;
     }
 

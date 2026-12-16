@@ -64,7 +64,7 @@ c.finish();
 | `remote_first()` | the local patches feeding other ranks first, then the others, each in index order: a dispatch order |
 | `done(i)` | local patch `i`'s sources are final: each peer whose pieces all come from done patches is packed and sent (step 1 for that peer, the same message as `copy`'s) |
 | `poll()` | the messages that have arrived are received into the plan's buffers; nothing is written to a patch |
-| `finish()` | the peers not sent yet are sent, then steps 2 to 4 |
+| `finish()` | the peers not sent yet: every message packed, then sent (a packing failure sends none of them); then steps 2 to 4 |
 
 Nothing is written to a patch before `finish()`, and sums and maxes fold in the same fixed
 order, so the result is the same bits as `copy`. A patch must not change its sources after
@@ -75,7 +75,9 @@ and kept in it (`plan.in_flight`), with the per copy state, so a step does not a
 `Copy` is in flight per rank at a time, and a second `Copy` throws. Its comm calls come from one thread (`Threads::funneled`), the one dispatching work.
 
 On the device, one launch packs every piece, so `done` and `poll` do nothing and `finish` runs the
-whole device copy.
+whole device copy. The constructor only decides the side (from the resources', a mix throws
+there); a plan's device table, the resources' addresses, is made by its first `finish`, after the
+work, and kept: the plan's resources stay where they are from then on.
 
 `simulate_latency(fn)`, for benchmarks on one node, where shared memory delivers at once: a
 message from `peer` counts as received `fn(peer, bytes)` seconds after this rank first sees it
