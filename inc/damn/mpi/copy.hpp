@@ -306,7 +306,6 @@ public:
         // before the plan's per copy state is reset: another Copy may be on the same plan
         if (detail::copy_in_flight)
             throw std::runtime_error("damn::mpi::Copy: another copy is in flight");
-        detail::copy_in_flight = true;
 
 #if DAMN_HAVE_GPU
         if constexpr (region != amr::Region::Leaving)
@@ -322,6 +321,7 @@ public:
         f_.done.assign(ld.patches.size(), 0);
         f_.received.assign(plan_.from.size(), 0);
         f_.sends.assign(f_.ranks.size(), comm::Request{});
+        detail::copy_in_flight = true; // last: a constructor that throws leaves none in flight
     }
 
     Copy(Copy const&)            = delete;

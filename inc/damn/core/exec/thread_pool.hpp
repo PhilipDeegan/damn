@@ -155,7 +155,8 @@ struct ThreadPool
     //   order    the dispatch order (indices into [0, n_patches)), empty: 0, 1, ...
     //   on_done  on_done(i) on this thread once fn has run for patch i
     //   idle     idle() on this thread while it waits for a free thread
-    // a patch whose fn throws gets no on_done; the first exception is rethrown on return
+    // a patch whose fn throws gets no on_done; the first exception is rethrown on return, unless a
+    //  hook throws: its exception leaves (after the tasks are joined), the tasks' is dropped
     template<typename OnDone, typename Idle>
     struct PatchHooks
     {
@@ -257,12 +258,21 @@ struct ThreadPool
                     between();
         }
         catch (...)
-        {
+        { // make_view's, a submission's or a hook's: it leaves, a task's exception is dropped
             finish();
+            drop_error_();
             throw;
         }
         finish();
-        drain();
+        try
+        {
+            drain();
+        }
+        catch (...)
+        {
+            drop_error_();
+            throw;
+        }
         rethrow_();
     }
 
@@ -288,7 +298,8 @@ struct ThreadPool
         rethrow_();
     }
 
-    MKN_KUL_FN_SIG_RET bool all_finished(auto const& wait = _1ms) const
+    MKN_KUL_FN_SIG_RET bool all_finished() const { return all_finished(_1ms); }
+    MKN_KUL_FN_SIG_RET bool all_finished(auto const& wait) const
     {
         for (std::size_t i = 0; i < n_pools; ++i)
             if (!thread_pools[i]->wait_for(wait))
@@ -377,6 +388,13 @@ private:
     {
         if (auto error = std::exchange(error_, nullptr))
             std::rethrow_exception(error);
+    }
+
+    // another exception leaves instead: the next runs start clean
+    void drop_error_()
+    {
+        std::scoped_lock lock{error_mutex_};
+        error_ = nullptr;
     }
 
     std::size_t pool_idx = 0;

@@ -93,6 +93,8 @@ Args parse(int const argc, char** argv)
     take("jitter", args.jitter);
     if (!kv.empty())
         throw std::runtime_error("copy_overlap: unknown argument " + kv.begin()->first);
+    if (args.steps < 1)
+        throw std::runtime_error("copy_overlap: steps above 0 (the timings' medians)");
     if (args.mode != "both" and args.mode != "whole_patch"
         and args.mode != "distance_first_overlaps")
         throw std::runtime_error(

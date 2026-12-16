@@ -226,6 +226,27 @@ TEST(ThreadPool, patchExecHooks)
                  std::runtime_error);
 }
 
+// a hook throwing after a task did: the hook's exception leaves, the task's is dropped (the next
+//  patch_exec does not rethrow it)
+TEST(ThreadPool, patchExecHookThrowDropsTheTasks)
+{
+    Pools pools;
+    std::size_t constexpr n = 4;
+    auto const make         = [](std::size_t const i) { return View{i}; };
+    EXPECT_THROW(
+        ThreadPool::INSTANCE().patch_exec(
+            n, make,
+            [](View const& v) {
+                if (v.patch == 0)
+                    throw std::runtime_error("task");
+            },
+            ThreadPool::PatchHooks{.on_done = [](std::size_t) { throw std::logic_error("hook"); },
+                                   .idle    = [] {}}),
+        std::logic_error);
+    EXPECT_NO_THROW(ThreadPool::INSTANCE().patch_exec(n, make, [](View const&) {}));
+    EXPECT_TRUE(ThreadPool::INSTANCE().all_finished());
+}
+
 } // namespace damn::core
 
 int main(int argc, char** argv)
