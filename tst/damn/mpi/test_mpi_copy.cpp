@@ -3,12 +3,14 @@
 
 #include "damn/core/def/damn_config.hpp"
 #include "damn/core/exec/kernels.hpp" // IWYU pragma: keep (gpu::Vec_t: GPU builds)
+#include "damn/core/exec/thread_pool.hpp"
 #include "damn/core/memory/box_span.hpp"
 
 #include "damn/comm/comm.hpp"
 #include "damn/comm/reduce.hpp"
 #include "damn/mpi/copy.hpp"
 #include "damn/mpi/inter_level.hpp"
+#include "damn/mpi/outbox.hpp"
 #include "damn/mpi/topology.hpp"
 
 #include "tst/damn/amr/toy.hpp"
@@ -18,12 +20,14 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <vector>
@@ -321,6 +325,137 @@ TEST(MpiCopy, accessorsGiveWhatNamesGive)
     }
 }
 
+// damn::mpi::Copy driven by ThreadPool::patch_exec's hooks (patches in reverse, each one's
+//  sources written in its task, sent as patches finish, received while others run): the same
+//  bits as mpi::copy
+TEST(MpiCopy, inFlightGivesWhatCopyGives)
+{
+    auto& pool = core::ThreadPool::INSTANCE();
+    pool.configure(3, 1);
+
+    auto const init = [](auto const& h, auto const& patch, auto& data) {
+        core::for_each_point(domain_box(data.Bx, patch.box),
+                             [&](auto const& p) { value(data.Bx, patch.box, p) = f_of(h, p); });
+        core::for_each_point(ghost_box(data.rho, patch.box), [&](auto const& p) {
+            value(data.rho, patch.box, p) = 0.1 + 1. / (3. + patch.id) + 1e-3 * f_of(h, p) / 7.;
+        });
+        core::for_each_point(ghost_box(data.patch_ghost, patch.box), [&](auto const& c) {
+            if (!isIn(c, patch.box))
+                data.patch_ghost.items.push_back({{c[0], c[1]}, {c[0], c[1]}, patch.id});
+        });
+    };
+
+    for (auto const periodic : {false, true})
+    {
+        World a{periodic}, b{periodic};
+        for_each_patch(a.ld, [&](auto const& patch, auto& data) { init(a.h, patch, data); });
+        mpi::copy(fill_ghosts, a.n, {"Bx"}, a.ld);
+        mpi::copy(sum_borders, a.n, {"rho"}, a.ld);
+        mpi::copy(gather_leaving, a.n, std::vector<ResourcePair>{{"patch_ghost", "domain"}}, a.ld);
+
+        std::vector<std::size_t> order(size(b.ld));
+        for (std::size_t k = 0; k < order.size(); ++k)
+            order[k] = order.size() - 1 - k;
+
+        auto const in_flight = [&](auto const op, std::vector<ResourcePair> const& pairs,
+                                   bool const first) {
+            mpi::Copy c{op, b.n, pairs, by_name, b.ld};
+            if (first) // feeders first, each patch once
+            {
+                std::vector<std::size_t> sorted{c.remote_first().begin(), c.remote_first().end()};
+                EXPECT_EQ(sorted.size(), size(b.ld));
+                std::sort(sorted.begin(), sorted.end());
+                for (std::size_t k = 0; k < sorted.size(); ++k)
+                    EXPECT_EQ(sorted[k], k);
+            }
+            pool.patch_exec(
+                size(b.ld), [](std::size_t const i) { return i; },
+                [&](std::size_t const i) {
+                    if (first)
+                        init(b.h, b.ld.patches[i], b.ld.data[i]);
+                },
+                core::ThreadPool::PatchHooks{.order   = order,
+                                             .on_done = [&](std::size_t const i) { c.done(i); },
+                                             .idle    = [&] { c.poll(); }});
+            c.finish();
+        };
+        in_flight(fill_ghosts, same_names({"Bx"}), true);
+        in_flight(sum_borders, same_names({"rho"}), false);
+        in_flight(gather_leaving, {{"patch_ghost", "domain"}}, false);
+
+        for (std::size_t i = 0; i < size(a.ld); ++i)
+        {
+            auto const& box = a.ld.patches[i].box;
+            for (auto const f : {&toy::PatchData::Bx, &toy::PatchData::rho})
+                core::for_each_point(ghost_box(a.ld.data[i].*f, box), [&](auto const& p) {
+                    auto const x = value(a.ld.data[i].*f, box, p);
+                    auto const y = value(b.ld.data[i].*f, box, p);
+                    EXPECT_TRUE(std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y)
+                                or (std::isnan(x) and std::isnan(y)))
+                        << i << " " << p;
+                });
+            ASSERT_EQ(a.ld.data[i].domain.items.size(), b.ld.data[i].domain.items.size()) << i;
+        }
+    }
+    pool.configure(1, 1);
+}
+
+TEST(MpiCopy, oneCopyInFlight)
+{
+    World s{true};
+    mpi::Copy c{sum_borders, s.n, same_names({"rho"}), by_name, s.ld};
+    EXPECT_THROW((mpi::Copy{fill_ghosts, s.n, same_names({"Bx"}), by_name, s.ld}),
+                 std::runtime_error);
+    c.finish();
+}
+
+// every rank's copy abandoned with its messages sent (an exception: no finish), its fields then
+//  set again: the next copy on the plan receives none of the abandoned one's messages (its own
+//  tag), and the outbox drains them
+TEST(MpiCopy, anAbandonedCopyLeavesNothingForTheNext)
+{
+    auto const set = [](World& w, double const offset) {
+        for_each_patch(w.ld, [&](auto const& patch, auto& data) {
+            core::for_each_point(domain_box(data.Bx, patch.box), [&](auto const& p) {
+                value(data.Bx, patch.box, p) = offset + f_of(w.h, p);
+            });
+        });
+    };
+    World a{true}, b{true};
+    set(a, 0);
+    mpi::copy(fill_ghosts, a.n, {"Bx"}, a.ld);
+
+    set(b, 1e9); // what the abandoned copy sends
+    {
+        mpi::Copy c{fill_ghosts, b.n, same_names({"Bx"}), by_name, b.ld};
+        for (std::size_t i = 0; i < size(b.ld); ++i)
+            c.done(i);
+    }
+    set(b, 0);
+    mpi::copy(fill_ghosts, b.n, {"Bx"}, b.ld);
+
+    for (std::size_t i = 0; i < size(a.ld); ++i)
+    {
+        auto const& box = a.ld.patches[i].box;
+        core::for_each_point(ghost_box(a.ld.data[i].Bx, box), [&](auto const& p) {
+            auto const x = value(a.ld.data[i].Bx, box, p);
+            auto const y = value(b.ld.data[i].Bx, box, p);
+            EXPECT_TRUE(std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y)
+                        or (std::isnan(x) and std::isnan(y)))
+                << i << " " << p;
+        });
+    }
+
+    comm::barrier(); // every abandoned message sent
+    auto& box = mpi::outbox();
+    for (int k = 0; k < 10000 and box.parked() > 0; ++k)
+    {
+        box.progress(comm::world());
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    EXPECT_EQ(box.parked(), 0u);
+}
+
 TEST(MpiCopy, repeatedCopiesReuseThePlanAndBuffers)
 {
     World s{true};
@@ -435,11 +570,14 @@ TEST(MpiDeviceCopy, theDeviceGivesTheHostsBits)
             mpi::copy(fill_ghosts, n, same_names({"Bx"}), std::array{Side<device, 0>{}}, ld);
             mpi::copy(sum_borders, n, same_names({"rho"}), std::array{Side<device, 1>{}}, ld);
             mpi::copy(max_borders, n, same_names({"Bx"}), std::array{Side<device, 0>{}}, ld);
-            // a plan with pieces runs on the device in the device run; one with none (a rank
-            //  holding no patch of the level, at enough ranks) has nothing to copy either way
+            // a plan with pieces runs on the device in the device run (its table made); one with
+            //  none (a rank holding no patch of the level, at enough ranks) has nothing to copy
+            //  either way
             for (auto const& [_, plan] : n.plans)
-                EXPECT_EQ(static_cast<amr::detail::DeviceTable<2>*>(plan.device.get())->usable,
-                          device and !(plan.pieces.empty() and plan.outgoing.empty()));
+                EXPECT_EQ(
+                    plan.device != nullptr
+                        and static_cast<amr::detail::DeviceTable<2>*>(plan.device.get())->usable,
+                    device and !(plan.pieces.empty() and plan.outgoing.empty()));
         };
         run.template operator()<true>();
         run.template operator()<false>();
@@ -756,11 +894,14 @@ TEST(MpiDeviceCopy, leavingItemsOnTheDeviceAreTheHosts)
             auto n = make_neighbours(h, 0, mpi_rank(), mpi::topology(), reach);
             mpi::copy(gather_leaving, n, std::vector<ResourcePair>{{"patch_ghost", "domain"}},
                       std::array{Leaving<device>{}}, ld);
-            // a plan with pieces runs on the device in the device run; one with none (a rank
-            //  holding no patch of the level, at enough ranks) has nothing to copy either way
+            // a plan with pieces runs on the device in the device run (its table made); one with
+            //  none (a rank holding no patch of the level, at enough ranks) has nothing to copy
+            //  either way
             for (auto const& [_, plan] : n.plans)
-                EXPECT_EQ(static_cast<amr::detail::ItemTable<2>*>(plan.device.get())->usable,
-                          device and !(plan.pieces.empty() and plan.outgoing.empty()));
+                EXPECT_EQ(
+                    plan.device != nullptr
+                        and static_cast<amr::detail::ItemTable<2>*>(plan.device.get())->usable,
+                    device and !(plan.pieces.empty() and plan.outgoing.empty()));
         };
         run.template operator()<true>();
         run.template operator()<false>();
@@ -954,7 +1095,8 @@ TEST(MpiDeviceRefine, splitOnTheDeviceIsTheHosts)
 int main(int argc, char** argv)
 {
     ::testing::InitGoogleTest(&argc, argv);
-    damn::comm::init(argc, argv);
+    // comm from the main thread only, ThreadPool's threads beside it (mpi::Copy's hooks)
+    damn::comm::init(argc, argv, damn::comm::Threads::funneled);
     auto const result = RUN_ALL_TESTS();
     damn::comm::finalize();
     return result;

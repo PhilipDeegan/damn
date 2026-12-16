@@ -36,6 +36,8 @@ MKN_KUL_FN_SIG_RET Request receive(std::span<std::byte> bytes, int peer, int tag
 void wait_all(std::span<Request> requests, std::span<std::size_t> received = {});
 MKN_KUL_FN_SIG_RET bool done(Request& request);
 
+// the size of peer's next message; wait false: none if it has not arrived
+MKN_KUL_FN_SIG_RET std::optional<std::size_t> probe(int peer, int tag, bool wait, Handle comm);
 // the next message from peer, its size probed, into buffer (resized)
 void receive_message(int peer, int tag, std::vector<std::byte>& buffer, Handle comm);
 // the next message from any rank into buffer: its sender; wait false: none if nothing has arrived
@@ -93,6 +95,22 @@ inline bool done(Request& request)
     int flag = 0;
     MPI_Test(&request.request, &flag, MPI_STATUS_IGNORE);
     return flag != 0;
+}
+
+inline std::optional<std::size_t> probe(int const peer, int const tag, bool const wait,
+                                        Handle const comm)
+{
+    MPI_Status status;
+    if (wait)
+        MPI_Probe(peer, tag, comm, &status);
+    else
+    {
+        int flag = 0;
+        MPI_Iprobe(peer, tag, comm, &flag, &status);
+        if (!flag)
+            return std::nullopt;
+    }
+    return detail::count(status);
 }
 
 inline void receive_message(int const peer, int const tag, std::vector<std::byte>& buffer,
