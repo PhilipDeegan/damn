@@ -22,9 +22,30 @@ called in the same order on every rank.
 | `cut` | cut patches where a rank's share ends (several ranks); false: patches stay whole |
 | `near_band` | `finest` in pieces: level 0's cells within this many cells of level 1 go to level 1's owners |
 | `smallest` | the smallest patch per direction, every level (3): `chop_evenly`'s floor, level 0's smallest cut block |
+| `coupling` | `band`, `edge`: a level's coupled, edge and decoupled cells chopped apart (below); `band` negative: off |
 
 A refined level's sizes are rounded down to a multiple of the ratio, at least the ratio, so its
 patches are made of whole coarser cells.
+
+## Coupling
+
+`coupling.hpp`. A level's cells split by what its finer level reads within a step:
+
+| Class | Cells | Values |
+|---|---|---|
+| coupled | within `band` cells of the finer level's boxes, coarsened (`band`: the interpolation ghost width + 1) | exact: the finer level reads them |
+| edge | `edge` cells around those (`edge` 0: none) | may be incomplete until the decoupled part catches up |
+| decoupled | the rest | stepped asynchronously, beside the finer level |
+
+The coupled cells step before the finer level. Within the step, their ghosts across the edge come
+from cells not stepped yet: each in-step exchange moves that staleness one ghost reach further.
+`edge` (the ghost reach times the in-step exchanges) keeps it off the coupled cells, so the finer
+level never reads a stale value. With no in-step exchange across the boundary, `edge` is 0.
+
+The regions wrap across periodic boundaries and, on a refined level, are whole coarser cells.
+Every partition gives patches of one class each: the classes are chopped apart, then a patch
+still crossing one (a rank's pieces coalesced and chopped again) is split there.
+`coupling_of(h, ln, patch, coupling)` gives a patch's class from `h`'s finer level.
 
 ## One level: `decompose_level(h, ln, boxes, in[, finer])`
 
