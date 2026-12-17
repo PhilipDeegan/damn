@@ -431,7 +431,8 @@ TEST(MpiCopy, anAbandonedCopyBreaksItsLaneUntilReset)
     }
     auto& ch         = mpi::outbox().channel(comm::world());
     bool const broke = ch.state == mpi::Outbox::State::broken;
-    EXPECT_EQ(broke, comm::size() > 1); // a periodic level over ranks: every rank has peers
+    // broken where the copy has peers: a rank without patches (more ranks than patches) has none
+    EXPECT_EQ(broke, !b.n.remote.empty());
     // every rank's broken: none goes on into a copy the others refuse
     if (comm::all(broke))
     {
