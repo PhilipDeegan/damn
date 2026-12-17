@@ -59,18 +59,26 @@ TEST(Cartesian, PlannedLevelIsTakenAsPlanned)
 {
     auto const h        = two_levels();
     auto const topology = single_node(1);
-    std::vector<Level<2>> const planned{h.levels[0], h.levels[1]};
+    auto const in       = [&] { return Decompose<2>{topology, by_cells(), {{10, 10}}}; };
+    // a plan from level 1 on: level 1 in its first slot
+    std::vector<Level<2>> const planned{h.levels[1]};
     bool made        = false;
     auto const level = decompose_level(h, 1, {box(20, 20, 59, 59)}, planned, [&] {
         made = true;
-        return Decompose<2>{topology, by_cells(), {.largest = {10, 10}}};
+        return in();
     });
     EXPECT_FALSE(made); // the input only where a level is decomposed
-    EXPECT_EQ(level.patches, planned[1].patches);
-    EXPECT_THROW(std::ignore = decompose_level(
-                     h, 1, {box(20, 20, 39, 39)}, planned,
-                     [&] { return Decompose<2>{topology, by_cells(), {.largest = {10, 10}}}; }),
-                 std::runtime_error); // planned on other cells
+    EXPECT_EQ(level.number, 1);
+    EXPECT_EQ(level.patches, planned[0].patches);
+    // as many cells elsewhere, or fewer: planned on other cells
+    EXPECT_THROW(std::ignore = decompose_level(h, 1, {box(22, 20, 61, 59)}, planned, in),
+                 std::runtime_error);
+    EXPECT_THROW(std::ignore = decompose_level(h, 1, {box(20, 20, 39, 39)}, planned, in),
+                 std::runtime_error);
+    // the same cells in other boxes: as planned
+    EXPECT_EQ(
+        decompose_level(h, 1, {box(20, 20, 39, 59), box(40, 20, 59, 59)}, planned, in).patches,
+        planned[0].patches);
 }
 
 TEST(Cartesian, UnplannedLevelIsDecomposed)

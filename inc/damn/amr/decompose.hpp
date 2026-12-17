@@ -667,25 +667,32 @@ Level<dim> detail::decompose_level_unsplit(Hierarchy<dim, Lattice> const& h, int
     return made(patches, ranks);
 }
 
-// level ln: planned[ln] if the levels were decomposed together (decompose: every level's boxes
-//  known), on the same cells as boxes; else decompose_level with in(), made only then
+// level ln: the planned level numbered ln if the levels were decomposed together (decompose,
+//  every level's boxes known), on the same cells as boxes; else decompose_level with in(), made
+//  only then
 template<std::size_t dim, typename Lattice>
 MKN_KUL_FN_SIG_RET Level<dim> decompose_level(Hierarchy<dim, Lattice> const& h, int const ln,
                                               std::vector<core::Box<int, dim>> const& boxes,
                                               std::vector<Level<dim>> const& planned, auto&& in)
 {
-    auto const l = static_cast<std::size_t>(ln);
-    if (l >= planned.size())
+    auto const it = std::ranges::find(planned, ln, &Level<dim>::number);
+    if (it == planned.end())
         return decompose_level(h, ln, boxes, in());
-    std::size_t cells = 0, given = 0;
-    for (auto const& p : planned[l].patches)
+    // patches and boxes each disjoint: the same cells if their overlap is all of both
+    std::size_t cells = 0, given = 0, both = 0;
+    for (auto const& p : it->patches)
         cells += p.box.size();
     for (auto const& b : boxes)
+    {
         given += b.size();
-    if (cells != given)
+        for (auto const& p : it->patches)
+            if (auto const overlap = b * p.box)
+                both += overlap->size();
+    }
+    if (cells != given or both != given)
         throw std::runtime_error("damn::amr::decompose_level: level " + std::to_string(ln)
-                                 + " planned on other boxes");
-    return planned[l];
+                                 + " planned on other cells");
+    return *it;
 }
 
 
