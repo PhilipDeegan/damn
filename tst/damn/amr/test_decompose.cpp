@@ -1,4 +1,5 @@
 #include "damn/amr/cost.hpp"
+#include "damn/amr/coupling.hpp"
 #include "damn/amr/decompose.hpp"
 #include "damn/amr/hierarchy.hpp"
 #include "damn/amr/partition.hpp"
@@ -406,6 +407,119 @@ TEST(Decompose, AlignedPutsFinePatchesOnTheCoarseUnderThem)
         EXPECT_EQ(f.rank,
                   std::distance(cells.begin(), std::max_element(cells.begin(), cells.end())));
     }
+}
+
+namespace
+{
+    // a level 0 cell's class by brute force: within band (periodic distance, per direction) of a
+    //  fine cell's coarse cell: coupled; within band + edge: edge
+    Coupled cell_class(Hierarchy<2> const& h, std::vector<Box2> const& fine, Coupling const& c,
+                       std::array<int, 2> const& cell)
+    {
+        auto const extent = h.domain.shape();
+        auto const within = [&](int const grow) {
+            for (auto const& f : fine)
+            {
+                auto const coarse = core::coarsen(f, h.ratio);
+                bool in           = true;
+                for (std::size_t d = 0; d < 2 and in; ++d)
+                {
+                    auto best = 1 << 30;
+                    for (int s = -1; s <= 1; ++s)
+                    {
+                        if (s != 0 and !h.periodic[d])
+                            continue;
+                        auto const x  = cell[d] + s * extent[d];
+                        auto const lo = coarse.lower[d] - grow, up = coarse.upper[d] + grow;
+                        best = std::min(best, x < lo ? lo - x : (x > up ? x - up : 0));
+                    }
+                    in = best == 0;
+                }
+                if (in)
+                    return true;
+            }
+            return false;
+        };
+        if (within(c.band))
+            return Coupled::yes;
+        return c.edge > 0 and within(c.band + c.edge) ? Coupled::edge : Coupled::no;
+    }
+} // namespace
+
+// the region: every cell within band of the finer boxes' coarse cells, across periodic
+//  boundaries, once; refined levels' in whole coarser cells
+TEST(Coupling, RegionIsTheCoarsenedFinerBoxesGrownAndWrapped)
+{
+    auto h                       = hierarchy(box(0, 0, 39, 19));
+    h.periodic                   = {true, false};
+    std::vector<Box2> const fine = {box(2, 4, 9, 11), box(60, 30, 75, 39)}; // one by x = 0
+    Coupling const c{.band = 2};
+    auto const region = coupled_region(h, 0, fine, c.band);
+    std::set<std::pair<int, int>> cells;
+    std::size_t total = 0;
+    for (auto const& b : region)
+    {
+        total += static_cast<std::size_t>(b.size());
+        for (int x = b.lower[0]; x <= b.upper[0]; ++x)
+            for (int y = b.lower[1]; y <= b.upper[1]; ++y)
+                cells.insert({x, y});
+    }
+    EXPECT_EQ(total, cells.size()); // disjoint
+    for (int x = 0; x <= 39; ++x)
+        for (int y = 0; y <= 19; ++y)
+            EXPECT_EQ(cells.count({x, y}) == 1, cell_class(h, fine, c, {x, y}) == Coupled::yes)
+                << x << " " << y;
+
+    // level 1 (40 x 20 cells refined): level 2's boxes, the region in whole level 0 cells
+    auto const level1 = coupled_region(h, 1, {box(9, 9, 12, 12)}, 1); // level 1: 3..7 grown
+    for (auto const& b : level1)
+        for (std::size_t d = 0; d < 2; ++d)
+        {
+            EXPECT_EQ(b.lower[d] % 2, 0);
+            EXPECT_EQ(b.shape()[d] % 2, 0);
+        }
+}
+
+// every partition: no level 0 patch mixes classes, the level covered once, every rank holding a
+//  level 0 patch
+TEST(Coupling, DecomposeChopsTheClassesApart)
+{
+    auto const h                 = hierarchy(box(0, 0, 63, 47));
+    std::vector<Box2> const fine = {box(20, 16, 43, 39), box(100, 60, 119, 79)};
+    for (auto const& partition : {"levels", "finest", "aligned"})
+        for (int const n_ranks : {1, 3})
+            for (auto const& c : {Coupling{.band = 2}, Coupling{.band = 2, .edge = 4}})
+            {
+                auto const topology = single_node(n_ranks);
+                Decompose<2> in{topology, by_cells(), {16, 16}};
+                in.partition      = partition;
+                in.coupling       = c;
+                auto const levels = decompose(h, 0, {{h.domain}, fine}, in);
+                ASSERT_EQ(levels.size(), 2u);
+                std::size_t cells = 0;
+                std::set<int> ranks;
+                std::size_t classes[3]{};
+                for (auto const& p : levels[0].patches)
+                {
+                    cells += static_cast<std::size_t>(p.box.size());
+                    ranks.insert(p.rank);
+                    auto const first = cell_class(h, fine, c, {p.box.lower[0], p.box.lower[1]});
+                    ++classes[static_cast<std::size_t>(first)];
+                    EXPECT_EQ(coupling_of(Hierarchy<2>{h.domain, h.dx, h.origin, h.periodic,
+                                                       h.max_levels, h.ratio, levels},
+                                          0, p.box, c),
+                              first);
+                    for (int x = p.box.lower[0]; x <= p.box.upper[0]; ++x)
+                        for (int y = p.box.lower[1]; y <= p.box.upper[1]; ++y)
+                            ASSERT_EQ(cell_class(h, fine, c, {x, y}), first)
+                                << partition << " " << n_ranks << " " << p.box;
+                }
+                EXPECT_EQ(cells, static_cast<std::size_t>(h.domain.size())) << partition;
+                EXPECT_EQ(ranks.size(), static_cast<std::size_t>(n_ranks)) << partition;
+                EXPECT_GT(classes[static_cast<std::size_t>(Coupled::yes)], 0u);
+                EXPECT_GT(classes[static_cast<std::size_t>(Coupled::no)], 0u);
+                EXPECT_EQ(classes[static_cast<std::size_t>(Coupled::edge)] > 0, c.edge > 0);
+            }
 }
 
 TEST(Cost, ModelTerms)
