@@ -13,14 +13,21 @@ called in the same order on every rank.
 |---|---|
 | `topology` | the ranks and where they are |
 | `weigh` | per level and box, what to balance: a `CostModel` over counts (`cost.hpp`), or the caller's own |
-| `patch_size` | the largest patch, in the level's cells, on every level unless `level_size` is given |
-| `level_size` | a patch size per level; the last one applies to the finer levels |
-| `under_size` | per level, the patch size for the cells under the next finer level, chopped apart from the rest so a coarse patch sits under one fine patch; zeros: none |
+| `shape` | the patches' sizes: `cartesian::PatchShape` (below) |
 | `partition` | `levels`, `keep`, `finest` or `aligned` (below) |
 | `spill` | `keep`, `finest`, `aligned`: `spill`'s tolerance; negative: no spill |
 | `block` | `cut_partition`'s block, cells per direction (level 0: the largest, below) |
 | `cut` | cut patches where a rank's share ends (several ranks); false: patches stay whole |
 | `near_band` | `finest` in pieces: level 0's cells within this many cells of level 1 go to level 1's owners |
+
+`cartesian::PatchShape` (`cartesian/patch_shape.hpp`): the client parses its input into it, damn
+takes it as given.
+
+| Member | Meaning |
+|---|---|
+| `largest` | the largest patch, in the level's cells, on every level unless `per_level` is given |
+| `per_level` | a patch size per level; the last one applies to the finer levels |
+| `under_finer` | per level, the patch size for the cells under the next finer level, chopped apart from the rest so a coarse patch sits under one fine patch; zeros: none |
 | `smallest` | the smallest patch per direction, every level (3): `chop_evenly`'s floor, level 0's smallest cut block |
 | `coupling` | `band`, `edge`: a level's coupled, edge and decoupled cells chopped apart (below); `band` negative: off |
 
@@ -49,8 +56,12 @@ still crossing one (a rank's pieces coalesced and chopped again) is split there.
 
 ## One level: `decompose_level(h, ln, boxes, in[, finer])`
 
+`decompose_level(h, ln, boxes, planned, in)`: `planned[ln]` where the levels were decomposed
+together (`decompose`, every level's boxes known) on the same cells, else as below with `in()`,
+made only then.
+
 Level `ln` from its boxes. `h` holds the coarser levels and, for `keep`, the level being
-replaced. `finer` is the next finer level's boxes, if known (for `under_size`).
+replaced. `finer` is the next finer level's boxes, if known (for `under_finer`).
 
 - **levels**: boxes chopped evenly (`chop_evenly`). On one rank, patches are partitioned whole
   along the curve. On several ranks, patches are cut where a rank's share ends inside one

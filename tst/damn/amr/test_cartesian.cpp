@@ -1,0 +1,123 @@
+#include "damn/core/geometry/box.hpp"
+
+#include "damn/amr/cartesian/links.hpp"
+#include "damn/amr/cartesian/patch_shape.hpp"
+#include "damn/amr/cost.hpp"
+#include "damn/amr/decompose.hpp"
+#include "damn/amr/hierarchy.hpp"
+#include "damn/amr/topology.hpp"
+
+#include "gtest/gtest.h"
+
+#include <cstddef>
+#include <stdexcept>
+#include <tuple>
+#include <vector>
+
+namespace damn::amr
+{
+namespace
+{
+    using Box2 = core::Box<int, 2>;
+
+    Box2 box(int x0, int y0, int x1, int y1)
+    {
+        return Box2{{x0, y0}, {x1, y1}};
+    }
+
+    // level 0 the domain (40 x 40) in one patch, level 1 one patch over its middle
+    Hierarchy<2> two_levels()
+    {
+        Hierarchy<2> h;
+        h.domain     = box(0, 0, 39, 39);
+        h.periodic   = {true, true};
+        h.max_levels = 3;
+        h.ratio      = 2;
+        set_level(h, Level<2>{0, {{h.domain, 0, 0}}});
+        set_level(h, Level<2>{1, {{box(20, 20, 59, 59), 0, 0}}});
+        return h;
+    }
+
+    Weigh<2> by_cells()
+    {
+        return [](int, std::vector<Box2> const& boxes) { return cell_weights(boxes); };
+    }
+} // namespace
+
+TEST(Cartesian, PatchShapeChopsTheLevel)
+{
+    auto const h        = two_levels();
+    auto const topology = single_node(1);
+    Decompose<2> const in{topology, by_cells(), {.largest = {10, 10}}};
+    auto const level = decompose_level(h, 0, {h.domain}, in);
+    ASSERT_EQ(level.patches.size(), 16u);
+    for (auto const& p : level.patches)
+        EXPECT_EQ(p.box.shape()[0], 10);
+}
+
+TEST(Cartesian, PlannedLevelIsTakenAsPlanned)
+{
+    auto const h        = two_levels();
+    auto const topology = single_node(1);
+    std::vector<Level<2>> const planned{h.levels[0], h.levels[1]};
+    bool made        = false;
+    auto const level = decompose_level(h, 1, {box(20, 20, 59, 59)}, planned, [&] {
+        made = true;
+        return Decompose<2>{topology, by_cells(), {.largest = {10, 10}}};
+    });
+    EXPECT_FALSE(made); // the input only where a level is decomposed
+    EXPECT_EQ(level.patches, planned[1].patches);
+    EXPECT_THROW(std::ignore = decompose_level(
+                     h, 1, {box(20, 20, 39, 39)}, planned,
+                     [&] { return Decompose<2>{topology, by_cells(), {.largest = {10, 10}}}; }),
+                 std::runtime_error); // planned on other cells
+}
+
+TEST(Cartesian, UnplannedLevelIsDecomposed)
+{
+    auto const h        = two_levels();
+    auto const topology = single_node(1);
+    auto const level = decompose_level(h, 2, {box(40, 40, 79, 79)}, std::vector<Level<2>>{}, [&] {
+        return Decompose<2>{topology, by_cells(), {.largest = {20, 20}}};
+    });
+    EXPECT_EQ(level.patches.size(), 4u);
+}
+
+TEST(Cartesian, LinksOfLevelZeroHaveNoCoarser)
+{
+    auto const h     = two_levels();
+    auto const links = cartesian::link(h, 0, h.levels[0].patches, 0, single_node(1),
+                                       {.same = 3, .coarser = 6, .ghosts = 2});
+    EXPECT_EQ(links.neighbours.reach, 3);
+    EXPECT_FALSE(links.to_coarser);
+    EXPECT_TRUE(links.level_ghost_cells.empty());
+}
+
+TEST(Cartesian, LevelGhostCellsAreTheGhostBoxLessTheLevel)
+{
+    auto const h     = two_levels();
+    auto const links = cartesian::link(h, 1, h.levels[1].patches, 0, single_node(1),
+                                       {.same = 3, .coarser = 6, .ghosts = 2});
+    ASSERT_TRUE(links.to_coarser.has_value());
+    if (links.to_coarser)
+    {
+        EXPECT_EQ(links.to_coarser->reach, 6);
+    }
+    ASSERT_EQ(links.level_ghost_cells.size(), 1u);
+    // the patch's 2 ghost cells all round: none covered by the level's one patch
+    std::size_t cells = 0;
+    for (auto const& b : links.level_ghost_cells[0])
+    {
+        cells += b.size();
+        EXPECT_FALSE(b * box(20, 20, 59, 59));
+    }
+    EXPECT_EQ(cells, 44u * 44u - 40u * 40u);
+}
+
+} // namespace damn::amr
+
+int main(int argc, char** argv)
+{
+    ::testing::InitGoogleTest(&argc, argv);
+    return RUN_ALL_TESTS();
+}

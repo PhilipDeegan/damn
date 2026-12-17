@@ -35,6 +35,9 @@ page.
   (the default) or `Kelvin` (BCC: a corner and a body site per cell, odd refinement ratios).
   Generic code takes any lattice; what differs is overloaded, the lattice's own constrained by its
   concept (`requires KelvinLattice<L>`), Cartesian's unconstrained and last.
+- **Cartesian** (`amr/cartesian/`, doc/amr/cartesian.md): what clients on boxes of cells share,
+  as plain structs they fill from their input: the patches' sizes (`PatchShape`), a level's links
+  (`Reach`, `Links`, `link`).
 - **Copies** (`copy.hpp`, `neighbours.hpp`): same level exchanges along neighbour links: ghost
   fills, border sums and maxes (deposits, reproducible bit for bit), leaving particles.
 - **Inter level** (`inter_level.hpp`, `level_map.hpp`): refine and coarsen between consecutive
