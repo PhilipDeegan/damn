@@ -262,8 +262,8 @@ TEST(Decompose, UnderSizeChopsTheCellsUnderTheFinerLevel)
     auto const h        = hierarchy(box(0, 0, 39, 39));
     auto const topology = single_node(1);
     Decompose<2> in{topology, by_cells(), {{20, 20}}};
-    in.shape.coupled = {{5, 5}, {0, 0}};
-    auto const levels    = decompose(h, 0, {{h.domain}, {box(20, 20, 39, 39)}}, in);
+    in.shape.coupled  = {{5, 5}, {0, 0}};
+    auto const levels = decompose(h, 0, {{h.domain}, {box(20, 20, 39, 39)}}, in);
     // the 10 x 10 coarse cells under level 1: 4 patches of 5 x 5 first
     for (std::size_t i = 0; i < 4; ++i)
     {
