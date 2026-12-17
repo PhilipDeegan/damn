@@ -62,8 +62,10 @@ namespace detail
             return v[std::min(static_cast<std::size_t>(ln), v.size() - 1)];
         };
         auto const& shape = in.shape;
-        auto size         = shape.per_level.empty() ? shape.largest : at(shape.per_level);
-        auto under = shape.under_finer.empty() ? std::array<int, dim>{} : at(shape.under_finer);
+        auto size
+            = cartesian::as_cells(shape.per_level.empty() ? shape.largest : at(shape.per_level));
+        auto under = shape.under_finer.empty() ? std::array<int, dim>{}
+                                               : cartesian::as_cells(at(shape.under_finer));
         if (ln > 0)
             for (std::size_t d = 0; d < dim; ++d)
             {
@@ -246,7 +248,8 @@ namespace detail
         auto const chop          = [&](std::vector<core::Box<int, dim>> const& bs, auto const& s) {
             std::vector<core::Box<int, dim>> patches;
             for (auto const& box : bs)
-                for (auto const& b : chop_evenly(box, s, ln > 0 ? r : 1, in.shape.smallest))
+                for (auto const& b :
+                     chop_evenly(box, s, ln > 0 ? r : 1, cartesian::as_cells(in.shape.smallest)))
                     patches.push_back(b);
             return patches;
         };
@@ -288,7 +291,7 @@ namespace detail
     template<std::size_t dim>
     int root_block_min(Decompose<dim> const& in)
     {
-        return (std::max)(1, *std::ranges::max_element(in.shape.smallest));
+        return (std::max)(1, static_cast<int>(*std::ranges::max_element(in.shape.smallest)));
     }
 
     // cut_partition's block on level ln: a refined level's in whole coarser cells; level 0's
@@ -671,13 +674,14 @@ Level<dim> detail::decompose_level_unsplit(Hierarchy<dim, Lattice> const& h, int
 //  every level's boxes known), on the same cells as boxes; else decompose_level with in(), made
 //  only then
 template<std::size_t dim, typename Lattice>
-MKN_KUL_FN_SIG_RET Level<dim> decompose_level(Hierarchy<dim, Lattice> const& h, int const ln,
+MKN_KUL_FN_SIG_RET Level<dim> decompose_level(Hierarchy<dim, Lattice> const& h,
+                                              std::size_t const ln,
                                               std::vector<core::Box<int, dim>> const& boxes,
                                               std::vector<Level<dim>> const& planned, auto&& in)
 {
-    auto const it = std::ranges::find(planned, ln, &Level<dim>::number);
+    auto const it = std::ranges::find(planned, static_cast<int>(ln), &Level<dim>::number);
     if (it == planned.end())
-        return decompose_level(h, ln, boxes, in());
+        return decompose_level(h, static_cast<int>(ln), boxes, in());
     // patches and boxes each disjoint: the same cells if their overlap is all of both
     std::size_t cells = 0, given = 0, both = 0;
     for (auto const& p : it->patches)

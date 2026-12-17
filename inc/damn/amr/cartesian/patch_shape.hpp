@@ -4,6 +4,7 @@
 // how a level's boxes are chopped into patches, as the client's input gives it (the client parses
 //  its input, damn takes this): doc/amr/decompose.md
 
+#include "mkn/kul/lang/cpp/compiler/def.hpp"
 #include "mkn/kul/std/array.hpp"
 
 #include <array>
@@ -15,11 +16,29 @@ namespace damn::amr::cartesian
 template<std::size_t dim>
 struct PatchShape
 {
-    std::array<int, dim> largest{};                  // a patch's, in the level's cells
-    std::vector<std::array<int, dim>> per_level{};   // per level, else largest
-    std::vector<std::array<int, dim>> under_finer{}; // per level, under the finer level; 0: none
-    std::array<int, dim> smallest = mkn::kul::ConstArray<int, dim>(3); // a patch's, cells
+    using Size = std::array<std::size_t, dim>;
+
+    Size largest{};                  // a patch's, in the level's cells
+    std::vector<Size> per_level{};   // per level, else largest
+    std::vector<Size> under_finer{}; // per level, under the finer level; 0: none
+    Size smallest = mkn::kul::ConstArray<std::size_t, dim>(3); // a patch's, cells
 };
+
+// a size as box coordinates (signed: a box reaches below 0)
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET constexpr std::array<int, dim>
+as_cells(std::array<std::size_t, dim> const& size);
+
+
+
+template<std::size_t dim>
+constexpr std::array<int, dim> as_cells(std::array<std::size_t, dim> const& size)
+{
+    std::array<int, dim> cells{};
+    for (std::size_t d = 0; d < dim; ++d)
+        cells[d] = static_cast<int>(size[d]);
+    return cells;
+}
 
 } // namespace damn::amr::cartesian
 

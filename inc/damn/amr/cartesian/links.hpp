@@ -26,9 +26,9 @@ namespace damn::amr::cartesian
 // how far a level's data reaches outside a patch, in the level's cells
 struct Reach
 {
-    int same    = 0; // to its neighbours on the level
-    int coarser = 0; // into the coarser level (a refined ghost's stencil, a split particle)
-    int ghosts  = 0; // its ghost cells: those a coarser level fills
+    std::size_t same    = 0; // to its neighbours on the level
+    std::size_t coarser = 0; // into the coarser level (a refined ghost's stencil, a split particle)
+    std::size_t ghosts  = 0; // its ghost cells: those a coarser level fills
 };
 
 template<std::size_t dim>
@@ -42,7 +42,7 @@ struct Links
 
 // level ln's links for rank's patches (in the order of its level data)
 template<std::size_t dim, typename Lattice>
-MKN_KUL_FN_SIG_RET Links<dim> link(Hierarchy<dim, Lattice> const& h, int ln,
+MKN_KUL_FN_SIG_RET Links<dim> link(Hierarchy<dim, Lattice> const& h, std::size_t ln,
                                    std::vector<Patch<dim>> const& patches, int rank,
                                    Topology const& topology, Reach const& reach);
 
@@ -60,18 +60,20 @@ namespace damn::amr::cartesian
 {
 
 template<std::size_t dim, typename Lattice>
-Links<dim> link(Hierarchy<dim, Lattice> const& h, int const ln,
+Links<dim> link(Hierarchy<dim, Lattice> const& h, std::size_t const ln,
                 std::vector<Patch<dim>> const& patches, int const rank, Topology const& topology,
                 Reach const& reach)
 {
-    Links<dim> links{.neighbours = make_neighbours(h, ln, rank, topology, reach.same)};
+    auto const l = static_cast<int>(ln); // damn's level numbers, signed: l - 1 below
+    Links<dim> links{.neighbours
+                     = make_neighbours(h, l, rank, topology, static_cast<int>(reach.same))};
     if (ln == 0)
         return links;
-    links.to_coarser = make_level_map(h, ln - 1, rank, topology, reach.coarser);
+    links.to_coarser  = make_level_map(h, l - 1, rank, topology, static_cast<int>(reach.coarser));
+    auto const ghosts = mkn::kul::ConstArray<int, dim>(static_cast<int>(reach.ghosts));
     links.level_ghost_cells.reserve(patches.size());
     for (auto const& p : patches)
-        links.level_ghost_cells.push_back(detail::uncovered(
-            h, ln, core::grow(p.box, mkn::kul::ConstArray<int, dim>(reach.ghosts))));
+        links.level_ghost_cells.push_back(detail::uncovered(h, l, core::grow(p.box, ghosts)));
     return links;
 }
 

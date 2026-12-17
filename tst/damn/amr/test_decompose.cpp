@@ -95,7 +95,8 @@ TEST(Decompose, LevelZeroCutsSmallerBlocksForEveryRank)
         auto const topology = single_node(4);
         for (std::string const partition : {"levels", "finest"})
         {
-            Decompose<2> const in{topology, by_cells(), {{side, side}}, partition};
+            auto const sides = static_cast<std::size_t>(side);
+            Decompose<2> const in{topology, by_cells(), {{sides, sides}}, partition};
             auto const levels = decompose(h, 0, {{h.domain}}, in);
             std::set<int> ranks;
             std::size_t cells = 0;
@@ -136,7 +137,8 @@ TEST(Decompose, MoreRanksThanLevelZeroBlocksOfThreeThrows)
         auto const topology = single_node(n_ranks);
         for (std::string const partition : {"levels", "finest"})
         {
-            Decompose<2> const in{topology, by_cells(), {{side, side}}, partition};
+            auto const sides = static_cast<std::size_t>(side);
+            Decompose<2> const in{topology, by_cells(), {{sides, sides}}, partition};
             EXPECT_THROW((void)decompose(h, 0, {{h.domain}}, in), std::runtime_error)
                 << side << " " << partition;
             EXPECT_THROW((void)decompose_level(h, 0, {h.domain}, in), std::runtime_error);
