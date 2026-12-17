@@ -58,7 +58,7 @@ TEST(Decompose, LevelsOnOneRankIsChopAndCurve)
 {
     auto const h        = hierarchy(box(0, 0, 39, 19));
     auto const topology = single_node(1);
-    Decompose<2> const in{topology, by_cells(), {10, 10}};
+    Decompose<2> const in{topology, by_cells(), {{10, 10}}};
     auto const level = decompose_level(h, 0, {h.domain}, in);
     auto const boxes = chop_evenly(h.domain, std::array<int, 2>{10, 10});
     ASSERT_EQ(level.patches.size(), boxes.size());
@@ -74,7 +74,7 @@ TEST(Decompose, LevelsCutsOnePatchForEveryRank)
 {
     auto const h        = hierarchy(box(0, 0, 63, 31));
     auto const topology = single_node(3);
-    Decompose<2> const in{topology, by_cells(), {64, 32}}; // the domain: one patch
+    Decompose<2> const in{topology, by_cells(), {{64, 32}}}; // the domain: one patch
     auto const level = decompose_level(h, 0, {h.domain}, in);
     EXPECT_GE(level.patches.size(), 3u);
     auto const load = loads(level, 3);
@@ -95,7 +95,8 @@ TEST(Decompose, LevelZeroCutsSmallerBlocksForEveryRank)
         auto const topology = single_node(4);
         for (std::string const partition : {"levels", "finest"})
         {
-            Decompose<2> const in{topology, by_cells(), {side, side}, partition};
+            auto const sides = static_cast<std::size_t>(side);
+            Decompose<2> const in{topology, by_cells(), {{sides, sides}}, partition};
             auto const levels = decompose(h, 0, {{h.domain}}, in);
             std::set<int> ranks;
             std::size_t cells = 0;
@@ -116,7 +117,7 @@ TEST(Decompose, LargestThreeLeavesNoPatchUnderTheSmallest)
 {
     auto const h        = hierarchy(box(0, 0, 13, 9)); // 14: 4, 3, 4, 3; 10: 4, 3, 3
     auto const topology = single_node(1);
-    Decompose<2> const in{topology, by_cells(), {3, 3}}; // smallest: 3
+    Decompose<2> const in{topology, by_cells(), {{3, 3}}}; // smallest: 3
     auto const level = decompose_level(h, 0, {h.domain}, in);
     EXPECT_EQ(level.patches.size(), 12u);
     for (auto const& p : level.patches)
@@ -136,14 +137,15 @@ TEST(Decompose, MoreRanksThanLevelZeroBlocksOfThreeThrows)
         auto const topology = single_node(n_ranks);
         for (std::string const partition : {"levels", "finest"})
         {
-            Decompose<2> const in{topology, by_cells(), {side, side}, partition};
+            auto const sides = static_cast<std::size_t>(side);
+            Decompose<2> const in{topology, by_cells(), {{sides, sides}}, partition};
             EXPECT_THROW((void)decompose(h, 0, {{h.domain}}, in), std::runtime_error)
                 << side << " " << partition;
             EXPECT_THROW((void)decompose_level(h, 0, {h.domain}, in), std::runtime_error);
         }
     }
     auto const h = hierarchy(box(0, 0, 15, 15));
-    Decompose<2> uncut{single_node(2), by_cells(), {16, 16}}; // one whole patch: one rank
+    Decompose<2> uncut{single_node(2), by_cells(), {{16, 16}}}; // one whole patch: one rank
     uncut.cut = false;
     EXPECT_THROW((void)decompose_level(h, 0, {h.domain}, uncut), std::runtime_error);
 }
@@ -152,7 +154,7 @@ TEST(Decompose, RefinedLevelsCutInWholeCoarseCells)
 {
     auto h              = hierarchy(box(0, 0, 31, 31));
     auto const topology = single_node(3);
-    Decompose<2> const in{topology, by_cells(), {32, 32}};
+    Decompose<2> const in{topology, by_cells(), {{32, 32}}};
     auto const levels = decompose(h, 0, {{h.domain}, {box(10, 10, 49, 29)}}, in);
     ASSERT_EQ(levels.size(), 2u);
     std::set<int> ranks;
@@ -172,12 +174,12 @@ TEST(Decompose, KeepWithTheReplacedLevelKeepsEveryOwner)
 {
     auto h              = hierarchy(box(0, 0, 39, 39));
     auto const topology = single_node(4);
-    Decompose<2> levels_in{topology, by_cells(), {10, 10}};
+    Decompose<2> levels_in{topology, by_cells(), {{10, 10}}};
     auto const made = decompose(h, 0, {{h.domain}, {box(20, 20, 59, 59)}}, levels_in);
     for (auto const& level : made)
         set_level(h, level);
 
-    Decompose<2> keep_in{topology, by_cells(), {10, 10}, "keep"};
+    Decompose<2> keep_in{topology, by_cells(), {{10, 10}}, "keep"};
     // both levels again, together: level 1 must still see its old self
     auto const again = decompose(h, 0, {{h.domain}, {box(20, 20, 59, 59)}}, keep_in);
     ASSERT_EQ(again.size(), 2u);
@@ -199,7 +201,7 @@ TEST(Decompose, UnknownPartitionThrows)
 {
     auto const h        = hierarchy(box(0, 0, 9, 9));
     auto const topology = single_node(1);
-    Decompose<2> const in{topology, by_cells(), {10, 10}, "nope"};
+    Decompose<2> const in{topology, by_cells(), {{10, 10}}, "nope"};
     EXPECT_THROW((void)decompose_level(h, 0, {h.domain}, in), std::runtime_error);
 }
 
@@ -209,9 +211,9 @@ TEST(Decompose, FinestRegridOfAFinerLevelFollowsTheFixedLevelUnderIt)
     //  and by decompose_level: every new patch with the owner of most coarse cells under it
     auto h              = hierarchy(box(0, 0, 63, 63));
     auto const topology = single_node(4);
-    Decompose<2> levels{topology, by_cells(), {8, 8}};
+    Decompose<2> levels{topology, by_cells(), {{8, 8}}};
     set_level(h, decompose_level(h, 0, {h.domain}, levels));
-    Decompose<2> finest{topology, by_cells(), {8, 8}, "finest"};
+    Decompose<2> finest{topology, by_cells(), {{8, 8}}, "finest"};
     auto const fine = box(20, 20, 99, 99);
     for (auto const& level :
          {decompose(h, 1, {{fine}}, finest).front(), decompose_level(h, 1, {fine}, finest)})
@@ -259,8 +261,8 @@ TEST(Decompose, UnderSizeChopsTheCellsUnderTheFinerLevel)
 {
     auto const h        = hierarchy(box(0, 0, 39, 39));
     auto const topology = single_node(1);
-    Decompose<2> in{topology, by_cells(), {20, 20}};
-    in.under_size     = {{5, 5}, {0, 0}};
+    Decompose<2> in{topology, by_cells(), {{20, 20}}};
+    in.shape.coupled  = {{5, 5}, {0, 0}};
     auto const levels = decompose(h, 0, {{h.domain}, {box(20, 20, 39, 39)}}, in);
     // the 10 x 10 coarse cells under level 1: 4 patches of 5 x 5 first
     for (std::size_t i = 0; i < 4; ++i)
@@ -278,7 +280,7 @@ TEST(Decompose, FinestPutsCoarsePatchesWithTheFineAboveThem)
 {
     auto const h        = hierarchy(box(0, 0, 63, 63));
     auto const topology = single_node(4);
-    Decompose<2> in{topology, by_cells(), {8, 8}, "finest"};
+    Decompose<2> in{topology, by_cells(), {{8, 8}}, "finest"};
     auto const fine   = box(32, 32, 95, 95); // over coarse cells 16..47
     auto const levels = decompose(h, 0, {{h.domain}, {fine}}, in);
     ASSERT_EQ(levels.size(), 2u);
@@ -312,7 +314,7 @@ TEST(Decompose, FinestInPiecesLeavesNoLevelOnOneRank)
     //  has work, the cells under level 1 with the owner of the fine cells above them
     auto const h        = hierarchy(box(0, 0, 63, 63));
     auto const topology = single_node(4);
-    Decompose<2> in{topology, by_cells(), {128, 128}, "finest"};
+    Decompose<2> in{topology, by_cells(), {{128, 128}}, "finest"};
     auto const levels = decompose(h, 0, {{h.domain}, {box(16, 16, 79, 79)}}, in);
     ASSERT_EQ(levels.size(), 2u);
     for (auto const& level : levels)
@@ -337,7 +339,7 @@ TEST(Decompose, FinestKeepsASmallRefinedLevelOnFewRanks)
     // a refined level of one block (8 x 8 fine cells) on 4 ranks: one patch, not shredded
     auto const h        = hierarchy(box(0, 0, 63, 63));
     auto const topology = single_node(4);
-    Decompose<2> in{topology, by_cells(), {128, 128}, "finest"};
+    Decompose<2> in{topology, by_cells(), {{128, 128}}, "finest"};
     auto const levels = decompose(h, 0, {{h.domain}, {box(16, 16, 23, 23)}}, in);
     ASSERT_EQ(levels[1].patches.size(), 1u);
     for (std::size_t d = 0; d < 2; ++d)
@@ -350,7 +352,7 @@ TEST(Decompose, FinestInPiecesThreeLevelsInWholeCoarseCells)
     //  cells): level 1's pieces rounded out, every refined patch in whole coarser cells
     auto const h        = hierarchy(box(0, 0, 31, 31));
     auto const topology = single_node(3);
-    Decompose<2> in{topology, by_cells(), {16, 16}, "finest"};
+    Decompose<2> in{topology, by_cells(), {{16, 16}}, "finest"};
     auto const levels
         = decompose(h, 0, {{h.domain}, {box(8, 8, 47, 47)}, {box(26, 26, 61, 61)}}, in);
     ASSERT_EQ(levels.size(), 3u);
@@ -378,7 +380,7 @@ TEST(Decompose, NearBandGoesToTheFinerOwner)
     //  within 2 of it (6..13) with that rank, every level 0 rank with work
     auto const h        = hierarchy(box(0, 0, 63, 63));
     auto const topology = single_node(4);
-    Decompose<2> in{topology, by_cells(), {128, 128}, "finest"};
+    Decompose<2> in{topology, by_cells(), {{128, 128}}, "finest"};
     in.near_band      = 2;
     auto const levels = decompose(h, 0, {{h.domain}, {box(16, 16, 23, 23)}}, in);
     ASSERT_EQ(levels[1].patches.size(), 1u);
@@ -396,7 +398,7 @@ TEST(Decompose, AlignedPutsFinePatchesOnTheCoarseUnderThem)
 {
     auto const h        = hierarchy(box(0, 0, 63, 63));
     auto const topology = single_node(4);
-    Decompose<2> in{topology, by_cells(), {8, 8}, "aligned"};
+    Decompose<2> in{topology, by_cells(), {{8, 8}}, "aligned"};
     auto const levels = decompose(h, 0, {{h.domain}, {box(32, 32, 95, 95)}}, in);
     for (auto const& f : levels[1].patches)
     {
