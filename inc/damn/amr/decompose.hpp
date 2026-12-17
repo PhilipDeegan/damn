@@ -572,7 +572,8 @@ namespace detail
                             std::vector<core::Box<int, dim>> const* finer);
 } // namespace detail
 
-// level ln from its boxes; finer: the next finer level's boxes, if known (shape.under_finer, coupling)
+// level ln from its boxes; finer: the next finer level's boxes, if known (shape.under_finer,
+// coupling)
 template<std::size_t dim, typename Lattice>
 MKN_KUL_FN_SIG_RET Level<dim>
 decompose_level(Hierarchy<dim, Lattice> const& h, int const ln,
