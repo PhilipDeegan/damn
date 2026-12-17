@@ -3,6 +3,7 @@
 #include "damn/amr/cartesian/links.hpp"
 #include "damn/amr/cartesian/patch_shape.hpp"
 #include "damn/amr/cost.hpp"
+#include "damn/amr/coupling.hpp"
 #include "damn/amr/decompose.hpp"
 #include "damn/amr/hierarchy.hpp"
 #include "damn/amr/topology.hpp"
@@ -89,6 +90,24 @@ TEST(Cartesian, UnplannedLevelIsDecomposed)
         return Decompose<2>{topology, by_cells(), {.largest = {20, 20}}};
     });
     EXPECT_EQ(level.patches.size(), 4u);
+}
+
+TEST(Cartesian, UnplannedLevelIsSplitByTheFinerLevel)
+{
+    auto const h        = two_levels();
+    auto const topology = single_node(1);
+    auto const in       = [&] {
+        Decompose<2> d{topology, by_cells(), {.largest = {20, 20}}};
+        d.coupling = Coupling{.band = 2};
+        return d;
+    };
+    std::vector<Box2> const boxes{box(20, 20, 59, 59)}, finer{box(60, 60, 79, 79)};
+    auto const split  = decompose_level(h, 1, boxes, std::vector<Level<2>>{}, in, &finer);
+    auto const direct = decompose_level(h, 1, boxes, in(), &finer);
+    EXPECT_EQ(split.patches, direct.patches);
+    // without the finer level: its coupled cells not chopped apart
+    EXPECT_GT(split.patches.size(),
+              decompose_level(h, 1, boxes, std::vector<Level<2>>{}, in).patches.size());
 }
 
 TEST(Cartesian, LinksOfLevelZeroHaveNoCoarser)

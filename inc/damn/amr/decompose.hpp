@@ -673,16 +673,17 @@ Level<dim> detail::decompose_level_unsplit(Hierarchy<dim, Lattice> const& h, int
 
 // level ln: the planned level numbered ln if the levels were decomposed together (decompose,
 //  every level's boxes known), on the same cells as boxes; else decompose_level with in(), made
-//  only then
+//  only then, and finer: the finer level's new boxes, if known (not h's: a regrid replaces them)
 template<std::size_t dim, typename Lattice>
-MKN_KUL_FN_SIG_RET Level<dim> decompose_level(Hierarchy<dim, Lattice> const& h,
-                                              std::size_t const ln,
-                                              std::vector<core::Box<int, dim>> const& boxes,
-                                              std::vector<Level<dim>> const& planned, auto&& in)
+MKN_KUL_FN_SIG_RET Level<dim>
+decompose_level(Hierarchy<dim, Lattice> const& h, std::size_t const ln,
+                std::vector<core::Box<int, dim>> const& boxes,
+                std::vector<Level<dim>> const& planned, auto&& in,
+                std::vector<core::Box<int, dim>> const* finer = nullptr)
 {
     auto const it = std::ranges::find(planned, static_cast<int>(ln), &Level<dim>::number);
     if (it == planned.end())
-        return decompose_level(h, static_cast<int>(ln), boxes, in());
+        return decompose_level(h, static_cast<int>(ln), boxes, in(), finer);
     // patches and boxes each disjoint: the same cells if their overlap is all of both
     std::size_t cells = 0, given = 0, both = 0;
     for (auto const& p : it->patches)
