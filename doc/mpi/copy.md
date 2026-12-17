@@ -85,21 +85,30 @@ message from `peer` counts as received `fn(peer, bytes)` seconds after this rank
 
 ## Outbox
 
-`mpi/outbox.hpp`: what a lane of copies keeps beyond any one `Copy`.
+`mpi/outbox.hpp`: what a lane of copies keeps beyond any one `Copy`, a channel per communicator.
 
-- A tag per copy: each `Copy` takes its lane's next (`next_tag`), every rank in the same order
-  (copies are collective, over the world's communicator). A lane has 256, from `0x100`, a tag
-  reused 256 copies later.
-- A `Copy` that ends unfinished (destroyed without `finish()`: an exception) parks its sends,
-  their buffers moved out of the plan, and the messages it had not received. `progress()` releases
-  the sends MPI is done with and discards the parked messages as they arrive; each `Copy` runs it.
-  The next copies on the plan then reuse no buffer a send still reads and receive none of the
-  abandoned copy's messages (their own tag). A message still parked when its tag comes round
-  again is given up.
+Every copy's messages use `copy_tag` (device items: their counts `copy_counts_tag` first) on the
+communicator it is given, host or device alike, and are matched by peer and tag: every message a
+finished copy posted was received by its peer's copy. A channel counts, per peer and tag, the
+messages posted and received.
 
-Continuing after a copy is abandoned needs every rank to have abandoned it: a rank still in its
-`finish()` waits for messages the others will not send.
+A `Copy` that ends unfinished (destroyed without `finish()`: an exception) parks the sends it
+posted, their buffers moved out of the plan, in its channel until MPI is done with them (room
+for them kept when it was made: its destructor allocates nothing), so the next copies reuse no
+buffer a send still reads. If it had a peer not sent to, or a message not received, its channel
+is broken: the next `Copy` on it throws, since it would match those messages. Abandoned within a
+device copy's exchange, its channel is lost: what it posted is not known.
 
-Lanes are priorities of copies, each its own tags (`Lane`). One today, `level`: a level's step's
-copies. Coupled and far lanes (the coupled clusters' copies first, the far ones' behind, joined
-at the final coarsen) come with the clusters' schedule.
+`damn::mpi::reset(comm)`, collective over `comm`, on every rank, broken or not: the ranks share
+their counts, each receives and drops the messages still owed to it, waits for its parked sends,
+and the channel is clean again. A lost channel on any rank throws on every rank (a fresh job).
+
+Going on after a copy is abandoned needs every rank to know: a rank still in its `finish()` waits
+for messages the others will not send, and a peer may already have applied what an abandoning
+rank sent before it failed. Agreeing on a step's failure is the caller's; `reset` then retires
+what the abandoned copies left.
+
+Lanes are priorities of copies (`Lane`), a channel per communicator each. One today, `level`: a
+level's step's copies. Coupled and far lanes (the coupled clusters' copies first, the far ones'
+behind, joined at the final coarsen) come with the clusters' schedule, each on its own
+communicator.

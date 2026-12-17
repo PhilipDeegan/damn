@@ -42,9 +42,6 @@ struct LevelData;
 
 namespace damn::mpi
 {
-inline constexpr int copy_tag        = 0xda;
-inline constexpr int copy_counts_tag = 0xdd; // device items: their counts before them
-
 namespace detail
 {
     MKN_KUL_FN_SIG_RET inline std::span<std::byte const> bytes_of(void const* const at,
@@ -204,7 +201,8 @@ namespace detail
     }
 #endif // DAMN_HAVE_GPU && DAMN_HAVE_THRUST
 
-    inline bool copy_in_flight = false; // one damn::mpi::Copy per rank at a time: one tag (#57)
+    // one damn::mpi::Copy per rank at a time: its messages matched by peer and copy_tag (#57)
+    inline bool copy_in_flight = false;
 
     // damn::mpi::Copy's schedule, built once per plan (plan.in_flight), with its per copy state
     struct InFlight
@@ -321,25 +319,29 @@ public:
                                       : amr::detail::item_plan_sides(plan_, access, ld).device > 0;
 #endif
 
+#if DAMN_HAVE_GPU
+        if (on_device_ and (!f_.ranks.empty() or !plan_.from.empty()))
+            detail::check_device_aware(); // before the lane: nothing exchanged
+#endif
         f_.waiting = f_.feeders;
         f_.sent.assign(f_.ranks.size(), 0);
         f_.done.assign(ld.patches.size(), 0);
         f_.received.assign(plan_.from.size(), 0);
         f_.sends.assign(f_.ranks.size(), comm::Request{});
-        // last: a constructor that throws leaves none in flight, takes no tag
-        tag_                   = outbox_.next_tag(comm);
+        // last: a constructor that throws leaves none in flight, nothing on the channel
+        ch_                    = &outbox_.open(comm, f_.ranks.size());
         detail::copy_in_flight = true;
     }
 
     Copy(Copy const&)            = delete;
     Copy& operator=(Copy const&) = delete;
 
-    // unfinished (an exception): its sends and expected messages to the outbox, so the next copies
-    //  reuse no buffer MPI still reads and receive none of this one's messages
+    // unfinished (an exception): its sends parked in the outbox, so the next copies reuse no
+    //  buffer MPI still reads; messages left pending break the lane until a reset
     ~Copy()
     {
-        if (!finished_ and !on_device_ and !comm::finalized())
-            park_();
+        if (!finished_ and !comm::finalized())
+            abandon_();
         detail::copy_in_flight = false;
     }
 
@@ -377,12 +379,12 @@ public:
             auto const peer = plan_.from[j].first;
             if (!latency_)
             {
-                if (comm::probe(peer, tag_, /*wait=*/false, comm_))
+                if (comm::probe(peer, copy_tag, /*wait=*/false, comm_))
                     receive_(j);
                 continue;
             }
             if (!f_.due[j])
-                if (auto const bytes = comm::probe(peer, tag_, /*wait=*/false, comm_))
+                if (auto const bytes = comm::probe(peer, copy_tag, /*wait=*/false, comm_))
                 {
                     f_.probed[j] = *bytes;
                     f_.due[j]    = due_of_(j);
@@ -407,14 +409,25 @@ private:
 #if DAMN_HAVE_GPU
         if constexpr (region != Region::Leaving)
             if (on_device_)
-                return detail::copy_on_device<arrival>(
-                    plan_, amr::detail::device_table(plan_, access_, ld_), ld_, comm_);
+            {
+                auto& table = amr::detail::device_table(plan_, access_, ld_);
+                exchanging_ = true;
+                detail::copy_on_device<arrival>(plan_, table, ld_, comm_);
+                exchanging_ = false;
+                return counted_(table, Outbox::Kind::data);
+            }
 #endif
 #if DAMN_HAVE_GPU && DAMN_HAVE_THRUST
         if constexpr (region == Region::Leaving)
             if (on_device_)
-                return detail::items_on_device(plan_, amr::detail::item_table(plan_, access_, ld_),
-                                               access_, ld_, comm_);
+            {
+                auto& table = amr::detail::item_table(plan_, access_, ld_);
+                exchanging_ = true;
+                detail::items_on_device(plan_, table, access_, ld_, comm_);
+                exchanging_ = false;
+                counted_(table, Outbox::Kind::counts);
+                return counted_(table, Outbox::Kind::data);
+            }
 #endif
 
         // 1. send: every message not sent yet packed, then sent (a packing failure sends none)
@@ -487,15 +500,34 @@ private:
         comm::wait_all(f_.sends);
     }
 
-    void park_()
+    // the sends posted parked (room kept by open: no allocation); a peer not sent to, or a
+    //  message not received, breaks the lane: its next copies would match them
+    void abandon_() noexcept
     {
+        if (exchanging_)
+        {
+            ch_->state = Outbox::State::lost;
+            return;
+        }
+        bool pending = false;
         for (std::size_t p = 0; p < f_.ranks.size(); ++p)
             if (f_.sent[p])
-                outbox_.park_send(std::exchange(plan_.sent[f_.ranks[p]], {}), f_.sends[p]);
+                ch_->sends.push_back({std::exchange(plan_.sent[f_.ranks[p]], {}), f_.sends[p]});
+            else
+                pending = true;
         for (std::size_t j = 0; j < plan_.from.size(); ++j)
-            if (!f_.received[j])
-                outbox_.park_expected(plan_.from[j].first, tag_);
-        outbox_.progress(comm_);
+            pending = pending or !f_.received[j];
+        if (pending)
+            ch_->state = Outbox::State::broken;
+    }
+
+    // a device copy's messages of a kind: to each peer, from each peer
+    void counted_(auto const& table, Outbox::Kind const kind)
+    {
+        for (auto const& peer : table.to)
+            ch_->posted(peer.rank, kind);
+        for (auto const& peer : table.from)
+            ch_->received(peer.rank, kind);
     }
 
     // peer p's message (done(): its sources final)
@@ -520,8 +552,9 @@ private:
 
     void post_(std::size_t const p)
     {
-        f_.sends[p] = comm::send(plan_.sent[f_.ranks[p]], f_.ranks[p], tag_, comm_);
+        f_.sends[p] = comm::send(plan_.sent[f_.ranks[p]], f_.ranks[p], copy_tag, comm_);
         f_.sent[p]  = 1;
+        ch_->posted(f_.ranks[p]);
     }
 
     // until plan.from entry j's message is here (simulate_latency: and due)
@@ -532,7 +565,7 @@ private:
             return; // receive_message waits
         if (!f_.due[j])
         {
-            f_.probed[j] = *comm::probe(plan_.from[j].first, tag_, /*wait=*/true, comm_);
+            f_.probed[j] = *comm::probe(plan_.from[j].first, copy_tag, /*wait=*/true, comm_);
             f_.due[j]    = due_of_(j);
         }
         std::this_thread::sleep_until(*f_.due[j]);
@@ -549,17 +582,19 @@ private:
     {
         auto const peer = plan_.from[j].first;
         DAMN_LOG_SCOPE(2, "damn::mpi::copy::recv"); // the message out of the transport
-        comm::receive_message(peer, tag_, plan_.received[peer], comm_);
+        comm::receive_message(peer, copy_tag, plan_.received[peer], comm_);
         f_.received[j] = 1;
+        ch_->received(peer);
     }
 
     amr::CopyOp<region, arrival> op_;
     Access const& access_;
     amr::LevelData<dim, PatchData>& ld_;
     comm::Comm const& comm_;
-    Outbox& outbox_ = outbox();
-    int tag_        = 0;
-    bool finished_  = false;
+    Outbox& outbox_      = outbox();
+    Outbox::Channel* ch_ = nullptr; // comm's, on outbox_'s lane
+    bool finished_       = false;
+    bool exchanging_     = false; // within a device copy's exchange
     amr::Plan<dim>& plan_;
     detail::InFlight& f_;
     bool on_device_ = false; // one launch packs every piece: done() and poll() wait for finish()

@@ -20,14 +20,12 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <tuple>
 #include <type_traits>
 #include <vector>
@@ -409,10 +407,10 @@ TEST(MpiCopy, oneCopyInFlight)
     c.finish();
 }
 
-// every rank's copy abandoned with its messages sent (an exception: no finish), its fields then
-//  set again: the next copy on the plan receives none of the abandoned one's messages (its own
-//  tag), and the outbox drains them
-TEST(MpiCopy, anAbandonedCopyLeavesNothingForTheNext)
+// every rank's copy abandoned with its messages sent (an exception: no finish): its lane broken
+//  (messages pending) on more than one rank, the next copy throwing, until every rank resets it,
+//  which drops the abandoned messages: the copies after give what they would have given
+TEST(MpiCopy, anAbandonedCopyBreaksItsLaneUntilReset)
 {
     auto const set = [](World& w, double const offset) {
         for_each_patch(w.ld, [&](auto const& patch, auto& data) {
@@ -431,6 +429,19 @@ TEST(MpiCopy, anAbandonedCopyLeavesNothingForTheNext)
         for (std::size_t i = 0; i < size(b.ld); ++i)
             c.done(i);
     }
+    auto& ch         = mpi::outbox().channel(comm::world());
+    bool const broke = ch.state == mpi::Outbox::State::broken;
+    // broken where the copy has peers: a rank without patches (more ranks than patches) has none
+    EXPECT_EQ(broke, !b.n.remote.empty());
+    // every rank's broken: none goes on into a copy the others refuse
+    if (comm::all(broke))
+    {
+        EXPECT_THROW(mpi::copy(fill_ghosts, b.n, {"Bx"}, b.ld), std::runtime_error);
+    }
+
+    mpi::reset();
+    EXPECT_EQ(ch.state, mpi::Outbox::State::clean);
+    EXPECT_TRUE(ch.sends.empty());
     set(b, 0);
     mpi::copy(fill_ghosts, b.n, {"Bx"}, b.ld);
 
@@ -445,15 +456,6 @@ TEST(MpiCopy, anAbandonedCopyLeavesNothingForTheNext)
                 << i << " " << p;
         });
     }
-
-    comm::barrier(); // every abandoned message sent
-    auto& box = mpi::outbox();
-    for (int k = 0; k < 10000 and box.parked() > 0; ++k)
-    {
-        box.progress(comm::world());
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
-    }
-    EXPECT_EQ(box.parked(), 0u);
 }
 
 TEST(MpiCopy, repeatedCopiesReuseThePlanAndBuffers)
