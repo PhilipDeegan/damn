@@ -3,13 +3,16 @@
 
 // ThreadPool: n_pools BS thread pools of threads_per_pool threads. patch_exec: a patch a task on
 // the first free thread of any pool (4 pools of 1 thread or 1 pool of 4 alike); tile_exec: a
-// patch to an idle pool, its tiles to that pool's threads
+// patch to an idle pool, its tiles to that pool's threads. Beside them, a sibling pool (none by
+// default): threads for data movement (copies' local moves), isolated from the compute pools,
+// meant for the compute cores' SMT siblings (cpus::split). Threads pinned by a Layout's placement
 //
 // -DDAMN_THREAD_POOL_SYNC=1: every pool is synchronous, a task runs on the calling thread when
 // it is submitted, in submission order. The same calls and results, no threads: serial numbers
 // for timings and hardware counters (which count the calling thread), and simpler debugging
 
 #include "BS_thread_pool.hpp"
+#include "damn/core/exec/cpus.hpp"
 #include "damn/core/memory/scratch.hpp"
 
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
@@ -62,25 +65,52 @@ struct ThreadPool
 
     ThreadPool() { configure(n_pools, threads_per_pool); }
 
+    // the pools' shape, and where their threads run (pin: none, unpinned)
+    struct Layout
+    {
+        std::size_t pools = 1, threads = 1; // compute: pools of threads
+        std::size_t siblings = 0;           // the sibling pool's threads, none: no sibling pool
+        cpus::Placement pin{};              // empty or a CPU per thread (cpus::split)
+    };
+
     // (re)builds the pools, only while no task is in flight
     void configure(std::size_t const pools, std::size_t const threads)
     {
-        if (pools == 0 or threads == 0)
+        configure(Layout{.pools = pools, .threads = threads});
+    }
+
+    // pinned: each compute and sibling thread on its CPU as it starts, the calling thread on
+    //  pin.main now
+    void configure(Layout const& layout)
+    {
+        if (layout.pools == 0 or layout.threads == 0)
             throw std::runtime_error("ThreadPool: pools and threads_per_pool must be > 0");
+        auto const& pin = layout.pin;
+        if (!pin.compute.empty() and pin.compute.size() != layout.pools * layout.threads)
+            throw std::runtime_error("ThreadPool: a CPU per compute thread, or none");
+        if (!pin.siblings.empty() and pin.siblings.size() != layout.siblings)
+            throw std::runtime_error("ThreadPool: a CPU per sibling thread, or none");
 
         stop();
-        n_pools          = pools;
-        threads_per_pool = threads;
+        if (!cpus::pin(pin.main))
+            throw std::runtime_error("ThreadPool: the calling thread not pinned");
+        n_pools          = layout.pools;
+        threads_per_pool = layout.threads;
         mutices          = std::vector<std::mutex>(n_pools);
         thread_pools.reserve(n_pools);
         for (std::size_t i = 0; i < n_pools; ++i)
-            thread_pools.emplace_back(std::make_shared<Pool>(threads_per_pool));
+            thread_pools.emplace_back(make_pool_(threads_per_pool, pin.compute, i));
+        if (layout.siblings > 0)
+            sibling_pool = make_pool_(layout.siblings, pin.siblings, 0);
+        sibling_threads_ = layout.siblings;
     }
 
     // joins and destroys every pool's threads, configure() is needed before further use. A task's
     //  exception no sync() took is dropped: the next runs start clean
     void stop()
     {
+        sibling_pool.reset();
+        sibling_threads_ = 0;
         thread_pools.clear(); // BS's destructor waits for queued tasks, then joins
         pool_idx = 0;
         std::scoped_lock lock{error_mutex_};
@@ -88,6 +118,26 @@ struct ThreadPool
     }
 
     MKN_KUL_FN_SIG_RET bool running() const { return !thread_pools.empty(); }
+
+    // the sibling pool's threads, 0: none
+    MKN_KUL_FN_SIG_RET std::size_t siblings() const { return sibling_threads_; }
+
+    // fn() on a sibling thread, or here if there are none; fn must not throw (nothing keeps its
+    //  exception: the caller's to catch and keep)
+    void sibling_task(auto&& fn)
+    {
+        if (sibling_pool)
+            sibling_pool->detach_task(std::forward<decltype(fn)>(fn));
+        else
+            fn();
+    }
+
+    // every sibling task has run
+    void sibling_wait()
+    {
+        if (sibling_pool)
+            sibling_pool->wait();
+    }
 
     static ThreadPool& INSTANCE()
     {
@@ -209,8 +259,7 @@ struct ThreadPool
         auto const between = [&] { // then up to hooks_wait for a task to end: no spinning on idle
             drain();
             hooks.idle();
-            if constexpr (hooked)
-                thread_pools[pool_idx % n_pools]->wait_for(hooks_wait);
+            thread_pools[pool_idx % n_pools]->wait_for(hooks_wait);
         };
 
         // the tasks joined (they hold fn and their views), then the views destroyed here: on
@@ -351,8 +400,28 @@ struct ThreadPool
 
     std::vector<std::mutex> mutices;
     std::vector<std::shared_ptr<Pool>> thread_pools;
+    std::shared_ptr<Pool> sibling_pool; // none: sibling tasks run on the caller
+    std::size_t sibling_threads_ = 0;
 
 private:
+    // n threads, thread t on cpus[first * n + t] as it starts (cpus empty: unpinned)
+    std::shared_ptr<Pool> make_pool_(std::size_t const n, std::vector<int> const& cpus,
+                                     std::size_t const first)
+    {
+        if constexpr (synchronous)
+            return std::make_shared<Pool>(n);
+        else
+        {
+            if (cpus.empty())
+                return std::make_shared<Pool>(n);
+            auto const at = static_cast<std::ptrdiff_t>(first * n);
+            std::vector<int> mine(cpus.begin() + at,
+                                  cpus.begin() + at + static_cast<std::ptrdiff_t>(n));
+            return std::make_shared<Pool>(
+                n, [mine = std::move(mine)](std::size_t const t) { cpus::pin(mine[t]); });
+        }
+    }
+
     // per View type, not per call site: calls don't nest, each empties its slots before
     //  returning (n: a slot a thread, patch_exec, or a pool, tile_exec)
     template<typename View>

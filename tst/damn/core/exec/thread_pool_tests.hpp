@@ -3,6 +3,7 @@
 
 // built threaded and synchronous (DAMN_THREAD_POOL_SYNC): the same results either way
 
+#include "damn/core/exec/cpus.hpp"
 #include "damn/core/exec/reset.hpp"
 #include "damn/core/exec/thread_pool.hpp"
 #include "damn/core/reset_ids.hpp"
@@ -11,6 +12,7 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -164,6 +166,95 @@ TEST(ThreadPool, whereTasksRun)
     }
     else
         EXPECT_EQ(on_caller, 0); // the pools' threads
+}
+
+// the sibling pool: its own threads, none of the compute pools'; without one, the caller's
+TEST(ThreadPool, siblingTasksRunOnTheirOwnThreads)
+{
+    auto& tp = ThreadPool::INSTANCE();
+    tp.configure(ThreadPool::Layout{.pools = 2, .threads = 2, .siblings = 3});
+    auto const caller = std::this_thread::get_id();
+    std::mutex mutex;
+    std::vector<std::thread::id> compute, sibling;
+    tp.patch_exec(
+        16, [](std::size_t const i) { return View{i}; },
+        [&](View const&) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::scoped_lock lock{mutex};
+            compute.push_back(std::this_thread::get_id());
+        });
+    for (int k = 0; k < 16; ++k)
+        tp.sibling_task([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::scoped_lock lock{mutex};
+            sibling.push_back(std::this_thread::get_id());
+        });
+    tp.sibling_wait();
+    ASSERT_EQ(sibling.size(), 16u);
+    EXPECT_EQ(tp.siblings(), 3u);
+    for (auto const id : sibling)
+    {
+        if constexpr (ThreadPool::synchronous)
+            EXPECT_EQ(id, caller);
+        else
+        {
+            EXPECT_NE(id, caller);
+            EXPECT_EQ(std::count(compute.begin(), compute.end(), id), 0);
+        }
+    }
+
+    tp.configure(2, 2); // no sibling pool
+    EXPECT_EQ(tp.siblings(), 0u);
+    std::thread::id ran;
+    tp.sibling_task([&] { ran = std::this_thread::get_id(); });
+    tp.sibling_wait();
+    EXPECT_EQ(ran, caller);
+    tp.configure(1, 1);
+}
+
+// pinned (cpus::split): compute threads on cores' first CPUs, sibling threads on their second
+TEST(ThreadPool, pinnedThreadsRunOnTheirCpus)
+{
+    auto const cores = cpus::cores();
+    auto const smt
+        = std::count_if(cores.begin(), cores.end(), [](auto const& c) { return c.size() > 1; });
+    if (cores.size() < 2 or smt < 2)
+        GTEST_SKIP() << "needs 2 cores with SMT siblings";
+    auto const before = cpus::allowed();
+    auto const pin    = cpus::split(2, 2);
+    auto& tp          = ThreadPool::INSTANCE();
+    tp.configure(ThreadPool::Layout{.pools = 2, .threads = 1, .siblings = 2, .pin = pin});
+    EXPECT_EQ(cpus::current(), pin.main);
+
+    std::mutex mutex;
+    std::vector<int> compute, sibling;
+    tp.patch_exec(
+        16, [](std::size_t const i) { return View{i}; },
+        [&](View const&) {
+            std::scoped_lock lock{mutex};
+            compute.push_back(cpus::current());
+        });
+    for (int k = 0; k < 16; ++k)
+        tp.sibling_task([&] {
+            std::scoped_lock lock{mutex};
+            sibling.push_back(cpus::current());
+        });
+    tp.sibling_wait();
+    tp.configure(1, 1);
+    EXPECT_TRUE(cpus::pin(before));
+
+    auto const in = [](std::vector<int> const& set, int const cpu) {
+        return std::find(set.begin(), set.end(), cpu) != set.end();
+    };
+    if constexpr (!ThreadPool::synchronous) // synchronous: all on the caller, pin.main
+    {
+        for (auto const cpu : compute)
+            EXPECT_TRUE(in(pin.compute, cpu)) << cpu;
+        for (auto const cpu : sibling)
+            EXPECT_TRUE(in(pin.siblings, cpu)) << cpu;
+    }
+    for (std::size_t k = 0; k < pin.compute.size(); ++k) // a core's two CPUs
+        EXPECT_EQ(cpus::core_of(pin.compute[k]), cpus::core_of(pin.siblings[k]));
 }
 
 namespace

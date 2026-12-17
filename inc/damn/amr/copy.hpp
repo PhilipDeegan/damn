@@ -167,6 +167,10 @@ namespace detail
     template<std::size_t dim, typename Access, typename PatchData>
     void assign(Plan<dim> const& plan, Access const& access, LevelData<dim, PatchData>& ld);
 
+    // one local piece: its source's values into its destination
+    template<std::size_t dim, typename Access, typename PatchData>
+    void assign_piece(Piece<dim> const& piece, Access const& access, LevelData<dim, PatchData>& ld);
+
     // false: host resources, the host path's to do
     template<Arrival arrival, std::size_t dim, typename Access, typename PatchData>
     bool on_device([[maybe_unused]] Plan<dim>& plan, [[maybe_unused]] Access const& access,
@@ -193,6 +197,11 @@ namespace detail
     template<std::size_t dim, typename Access, typename PatchData>
     void pack_local(Plan<dim>& plan, Access const& access, LevelData<dim, PatchData>& ld);
 
+    // one local piece's source values into the plan's buffer
+    template<std::size_t dim, typename Access, typename PatchData>
+    void pack_local_piece(Plan<dim>& plan, Piece<dim> const& piece, Access const& access,
+                          LevelData<dim, PatchData>& ld);
+
     template<Arrival arrival, std::size_t dim, typename Access, typename PatchData>
     void unpack_local(Plan<dim>& plan, Access const& access, LevelData<dim, PatchData>& ld);
 
@@ -211,6 +220,11 @@ namespace detail
     //  order of their patch's image, translation invariant: doc/amr/copy.md
     template<std::size_t dim, typename Access, typename PatchData>
     void fold_sums(Plan<dim> const& plan, Access const& access, LevelData<dim, PatchData>& ld);
+
+    // fold_sums' group g alone: one destination's resource
+    template<std::size_t dim, typename Access, typename PatchData>
+    void fold_group(Plan<dim> const& plan, std::size_t const g, Access const& access,
+                    LevelData<dim, PatchData>& ld);
 } // namespace detail
 
 
@@ -458,8 +472,8 @@ Plan<dim> detail::box_plan(Region const region, Neighbours<dim> const& n,
         auto const dst_ghost  = ghost_box(res, dst.box);
         auto const dst_domain = domain_box(res, dst.box);
         // Ghosts: a primal node on a patch border is a domain point of each patch sharing it
-        //  (and of its periodic image); the first link covering a ghost point fills it, so one
-        //  piece writes it, and every rank plans the same one (links are in level order)
+        //  (and of its periodic image); the first link covering a ghost point fills it, so
+        //  one piece writes it, and every rank plans the same one (links are in level order)
         std::vector<core::Box<int, dim>> covered;
 
         for (auto const& link : links)
@@ -564,38 +578,43 @@ void detail::assign(Plan<dim> const& plan, Access const& access, LevelData<dim, 
 {
     for (auto const& piece : plan.pieces)
         if (is_local(piece))
-            src_of<dim, false>(access, ld.data[piece.src.local], piece, [&](auto const& src) {
-                auto const& dst_box = ld.patches[piece.dst].box;
-                auto const points   = [&](auto& dst) {
-                    core::for_each_point(piece.box, [&](auto const& p) {
-                        value(dst, dst_box, p)
-                            = value(src, piece.src.patch.box, p - piece.src.shift);
-                    });
-                };
-                // each side's kind tested where its type is known: an expression of src alone
-                //  under a test of dst is not dependent once src's lambda is instantiated, and
-                //  clang looks it up then
-                if constexpr (SpanBoxData<decltype(src), dim>)
+            assign_piece(piece, access, ld);
+}
+
+template<std::size_t dim, typename Access, typename PatchData>
+void detail::assign_piece(Piece<dim> const& piece, Access const& access,
+                          LevelData<dim, PatchData>& ld)
+{
+    src_of<dim, false>(access, ld.data[piece.src.local], piece, [&](auto const& src) {
+        auto const& dst_box = ld.patches[piece.dst].box;
+        auto const points   = [&](auto& dst) {
+            core::for_each_point(piece.box, [&](auto const& p) {
+                value(dst, dst_box, p) = value(src, piece.src.patch.box, p - piece.src.shift);
+            });
+        };
+        // each side's kind tested where its type is known: an expression of src alone
+        //  under a test of dst is not dependent once src's lambda is instantiated, and
+        //  clang looks it up then
+        if constexpr (SpanBoxData<decltype(src), dim>)
+        {
+            auto const s = box_span(src, piece.src.patch.box);
+            dst_of<dim, false>(access, ld.data[piece.dst], piece, [&](auto& dst) {
+                if constexpr (SpanBoxData<decltype(dst), dim>)
                 {
-                    auto const s = box_span(src, piece.src.patch.box);
-                    dst_of<dim, false>(access, ld.data[piece.dst], piece, [&](auto& dst) {
-                        if constexpr (SpanBoxData<decltype(dst), dim>)
-                        {
-                            using T = box_data_value_t<std::remove_cvref_t<decltype(dst)>, dim>;
-                            auto const d = box_span(dst, dst_box);
-                            core::for_each_span(
-                                piece.box, [&](auto const& p, std::uint32_t const n) {
-                                    std::memcpy(row<dim>(d, p), row<dim>(s, p - piece.src.shift),
-                                                n * sizeof(T));
-                                });
-                        }
-                        else
-                            points(dst);
+                    using T      = box_data_value_t<std::remove_cvref_t<decltype(dst)>, dim>;
+                    auto const d = box_span(dst, dst_box);
+                    core::for_each_span(piece.box, [&](auto const& p, std::uint32_t const n) {
+                        std::memcpy(row<dim>(d, p), row<dim>(s, p - piece.src.shift),
+                                    n * sizeof(T));
                     });
                 }
                 else
-                    dst_of<dim, false>(access, ld.data[piece.dst], piece, points);
+                    points(dst);
             });
+        }
+        else
+            dst_of<dim, false>(access, ld.data[piece.dst], piece, points);
+    });
 }
 
 template<std::size_t dim, typename Access, typename PatchData>
@@ -603,24 +622,31 @@ void detail::pack_local(Plan<dim>& plan, Access const& access, LevelData<dim, Pa
 {
     for (auto const& piece : plan.pieces)
         if (is_local(piece))
-            src_of<dim, false>(access, ld.data[piece.src.local], piece, [&](auto const& src) {
-                using T  = box_data_value_t<std::remove_cvref_t<decltype(src)>, dim>;
-                auto* at = plan.buffer.data() + piece.offset;
-                if constexpr (SpanBoxData<decltype(src), dim>)
-                {
-                    auto const s = box_span(src, piece.src.patch.box);
-                    core::for_each_span(piece.box, [&](auto const& p, std::uint32_t const n) {
-                        std::memcpy(at, row<dim>(s, p - piece.src.shift), n * sizeof(T));
-                        at += n * sizeof(T);
-                    });
-                }
-                else
-                    core::for_each_point(piece.box, [&](auto const& p) {
-                        T const v{value(src, piece.src.patch.box, p - piece.src.shift)};
-                        std::memcpy(at, &v, sizeof(T));
-                        at += sizeof(T);
-                    });
+            pack_local_piece(plan, piece, access, ld);
+}
+
+template<std::size_t dim, typename Access, typename PatchData>
+void detail::pack_local_piece(Plan<dim>& plan, Piece<dim> const& piece, Access const& access,
+                              LevelData<dim, PatchData>& ld)
+{
+    src_of<dim, false>(access, ld.data[piece.src.local], piece, [&](auto const& src) {
+        using T  = box_data_value_t<std::remove_cvref_t<decltype(src)>, dim>;
+        auto* at = plan.buffer.data() + piece.offset;
+        if constexpr (SpanBoxData<decltype(src), dim>)
+        {
+            auto const s = box_span(src, piece.src.patch.box);
+            core::for_each_span(piece.box, [&](auto const& p, std::uint32_t const n) {
+                std::memcpy(at, row<dim>(s, p - piece.src.shift), n * sizeof(T));
+                at += n * sizeof(T);
             });
+        }
+        else
+            core::for_each_point(piece.box, [&](auto const& p) {
+                T const v{value(src, piece.src.patch.box, p - piece.src.shift)};
+                std::memcpy(at, &v, sizeof(T));
+                at += sizeof(T);
+            });
+    });
 }
 
 template<Arrival arrival, std::size_t dim, typename Access, typename PatchData>
@@ -710,17 +736,25 @@ void detail::local_sources(Plan<dim>& plan)
 template<std::size_t dim, typename Access, typename PatchData>
 void detail::fold_sums(Plan<dim> const& plan, Access const& access, LevelData<dim, PatchData>& ld)
 {
+    for (std::size_t g = 0; g < plan.fold_groups.size(); ++g)
+        fold_group(plan, g, access, ld);
+}
+
+template<std::size_t dim, typename Access, typename PatchData>
+void detail::fold_group(Plan<dim> const& plan, std::size_t const g, Access const& access,
+                        LevelData<dim, PatchData>& ld)
+{
     auto const& pieces = plan.pieces;
     auto const& order  = plan.fold_order;
     auto const image   = [&](std::size_t const i) {
         return core::shift(pieces[i].src.patch.box, pieces[i].src.shift);
     };
 
-    for (auto const& group : plan.fold_groups)
-    {
-        auto const& first   = pieces[order[group.begin]];
-        auto const& dst_box = ld.patches[first.dst].box;
-        dst_of<dim, false>(access, ld.data[first.dst], first, [&](auto& dst) {
+    auto const& group   = plan.fold_groups[g];
+    auto const& first   = pieces[order[group.begin]];
+    auto const& dst_box = ld.patches[first.dst].box;
+    dst_of<dim, false>(
+        access, ld.data[first.dst], first, [&](auto& dst) {
             using T = box_data_value_t<std::remove_cvref_t<decltype(dst)>, dim>;
 
             // fn(values, n) span by span, or point by point: the same operations, same order
@@ -776,7 +810,6 @@ void detail::fold_sums(Plan<dim> const& plan, Access const& access, LevelData<di
             if (!own_added)
                 add_own();
         });
-    }
 }
 
 template<std::size_t dim, typename Access, typename PatchData>
