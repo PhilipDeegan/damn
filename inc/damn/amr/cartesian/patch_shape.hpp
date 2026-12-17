@@ -18,9 +18,11 @@ struct PatchShape
 {
     using Size = std::array<std::size_t, dim>;
 
-    Size largest{};                  // a patch's, in the level's cells
-    std::vector<Size> per_level{};   // per level, else largest
-    std::vector<Size> under_finer{}; // per level, under the finer level; 0: none
+    // per level, a size per class of cells (doc/amr/decompose.md#coupling); 0: as the rest
+    Size largest{};                // a patch's, in the level's cells: the decoupled rest's
+    std::vector<Size> per_level{}; // per level, else largest
+    std::vector<Size> coupled{}; // the coupled class; coupling off: the cells under the finer level
+    std::vector<Size> edge{};    // the edge class
     Size smallest = mkn::kul::ConstArray<std::size_t, dim>(3); // a patch's, cells
 };
 

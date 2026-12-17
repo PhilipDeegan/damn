@@ -21,6 +21,7 @@
 #include <array>
 #include <cstddef>
 #include <iterator>
+#include <optional>
 #include <ranges>
 #include <stdexcept>
 #include <string>
@@ -53,27 +54,39 @@ struct Decompose
 
 namespace detail
 {
-    // (size, under size), refined levels' in whole coarse cells
+    // a level's patch sizes per class, refined levels' in whole coarse cells; coupled and edge:
+    //  the rest's where not given
     template<std::size_t dim>
-    std::pair<std::array<int, dim>, std::array<int, dim>> chop_sizes(Decompose<dim> const& in,
-                                                                     int const ln, int const r)
+    struct ChopSizes
     {
-        auto const at = [&](auto const& v) {
-            return v[std::min(static_cast<std::size_t>(ln), v.size() - 1)];
-        };
+        std::array<int, dim> rest, coupled, edge;
+        bool coupled_given; // else the coupled cells are not chopped apart from the rest
+    };
+
+    template<std::size_t dim>
+    ChopSizes<dim> chop_sizes(Decompose<dim> const& in, int const ln, int const r)
+    {
         auto const& shape = in.shape;
-        auto size
-            = cartesian::as_cells(shape.per_level.empty() ? shape.largest : at(shape.per_level));
-        auto under = shape.under_finer.empty() ? std::array<int, dim>{}
-                                               : cartesian::as_cells(at(shape.under_finer));
-        if (ln > 0)
-            for (std::size_t d = 0; d < dim; ++d)
-            {
-                size[d] = std::max(r, size[d] / r * r);
-                if (under[d] > 0)
-                    under[d] = std::max(r, under[d] / r * r);
-            }
-        return {size, under};
+        auto const given  = [&](auto const& v) {
+            auto const s = v.empty() ? std::array<int, dim>{}
+                                     : cartesian::as_cells(
+                                           v[std::min(static_cast<std::size_t>(ln), v.size() - 1)]);
+            return s[0] > 0 ? std::optional{s} : std::nullopt;
+        };
+        auto const whole = [&](std::array<int, dim> s) {
+            if (ln > 0)
+                for (std::size_t d = 0; d < dim; ++d)
+                    s[d] = std::max(r, s[d] / r * r);
+            return s;
+        };
+        auto const rest    = whole(cartesian::as_cells(
+            shape.per_level.empty() ? shape.largest
+                                    : shape.per_level[std::min(static_cast<std::size_t>(ln),
+                                                               shape.per_level.size() - 1)]));
+        auto const coupled = given(shape.coupled);
+        auto const edge    = given(shape.edge);
+        return {rest, coupled ? whole(*coupled) : rest, edge ? whole(*edge) : rest,
+                coupled.has_value()};
     }
 
     // boxes split into (under, rest): under, their parts below the finer level's boxes
@@ -236,39 +249,39 @@ namespace detail
     }
 
     // a level's patches: its boxes chopped; with coupled regions, the coupled cells, the edge
-    //  and the rest chopped apart; with an under size, the parts under the finer level's boxes
-    //  first, chopped at it, then the rest
+    //  and the rest chopped apart, each at its class's size; without, with a coupled size, the
+    //  parts under the finer level's boxes (the coupled cells at band 0) at it, then the rest
     template<std::size_t dim>
     std::vector<core::Box<int, dim>> chop_level(Decompose<dim> const& in, int const ln, int const r,
                                                 std::vector<core::Box<int, dim>> const& boxes,
                                                 std::vector<core::Box<int, dim>> const* finer,
                                                 CoupledRegions<dim> const& regions = {})
     {
-        auto const [size, under] = chop_sizes(in, ln, r);
-        auto const chop          = [&](std::vector<core::Box<int, dim>> const& bs, auto const& s) {
-            std::vector<core::Box<int, dim>> patches;
+        auto const sizes = chop_sizes(in, ln, r);
+        auto const chop  = [&](std::vector<core::Box<int, dim>> const& bs, auto const& s,
+                               std::vector<core::Box<int, dim>>& patches) {
             for (auto const& box : bs)
                 for (auto const& b :
                      chop_evenly(box, s, ln > 0 ? r : 1, cartesian::as_cells(in.shape.smallest)))
                     patches.push_back(b);
-            return patches;
         };
-        auto const chop_part = [&](std::vector<core::Box<int, dim>> const& bs) {
-            if (!finer or under[0] <= 0)
-                return chop(bs, size);
-            auto const [below, rest] = split_under(bs, *finer, r);
-            auto patches             = chop(below, under);
-            for (auto const& p : chop(rest, size))
-                patches.push_back(p);
-            return patches;
-        };
+        std::vector<core::Box<int, dim>> patches;
         if (regions.coupled.empty() and regions.edge.empty())
-            return chop_part(boxes);
+        {
+            if (!finer or !sizes.coupled_given)
+                chop(boxes, sizes.rest, patches);
+            else
+            {
+                auto const [below, rest] = split_under(boxes, *finer, r);
+                chop(below, sizes.coupled, patches);
+                chop(rest, sizes.rest, patches);
+            }
+            return patches;
+        }
         auto const [coupled, edge, decoupled] = split_coupled(boxes, regions);
-        auto patches                          = chop_part(coupled);
-        for (auto const* part : {&edge, &decoupled})
-            for (auto const& p : chop(*part, size))
-                patches.push_back(p);
+        chop(coupled, sizes.coupled, patches);
+        chop(edge, sizes.edge, patches);
+        chop(decoupled, sizes.rest, patches);
         return patches;
     }
 
@@ -572,7 +585,7 @@ namespace detail
                             std::vector<core::Box<int, dim>> const* finer);
 } // namespace detail
 
-// level ln from its boxes; finer: the next finer level's boxes, if known (shape.under_finer,
+// level ln from its boxes; finer: the next finer level's boxes, if known (shape.coupled,
 // coupling)
 template<std::size_t dim, typename Lattice>
 MKN_KUL_FN_SIG_RET Level<dim>

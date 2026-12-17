@@ -8,6 +8,7 @@ structs.
 |---|---|
 | `patch_shape.hpp` | `PatchShape`: the patches' sizes a decomposition chops boxes to (doc/amr/decompose.md) |
 | `links.hpp` | `Reach`, `Links`, `link`: a level's links |
+| `coupling.hpp` | `coupling`: a level's `Coupling` (doc/amr/decompose.md#coupling) from the levels' `Reach` |
 
 ## Links
 
@@ -22,3 +23,16 @@ order of its level data:
 
 `Reach` is the client's: how far its data reaches outside a patch (a ghost width plus the nodes
 its stencils read, a split particle's parent, ...).
+
+## Coupling
+
+`coupling(level, finer, ratio, exchanges)`: the `Coupling` of a level to its finer level from what
+each reads, so a client gives its reach, not a band:
+
+| Member | |
+|---|---|
+| `band` | `finer.coarser` (the finer level's reach into this one, its cells) in this level's cells, rounded up |
+| `edge` | `level.same` times the in-step exchanges across the boundary; 0 without any |
+
+`amr`'s coupling (`coupling.hpp`) is on boxes of cells; with `Cartesian` the default lattice, it
+is expected to move here, `amr` forwarding to it.

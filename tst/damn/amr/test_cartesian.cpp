@@ -1,5 +1,6 @@
 #include "damn/core/geometry/box.hpp"
 
+#include "damn/amr/cartesian/coupling.hpp"
 #include "damn/amr/cartesian/links.hpp"
 #include "damn/amr/cartesian/patch_shape.hpp"
 #include "damn/amr/cost.hpp"
@@ -10,6 +11,7 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <stdexcept>
 #include <tuple>
@@ -110,6 +112,50 @@ TEST(Cartesian, UnplannedLevelIsSplitByTheFinerLevel)
               decompose_level(h, 1, boxes, std::vector<Level<2>>{}, in).patches.size());
 }
 
+TEST(Cartesian, EachClassIsChoppedAtItsSize)
+{
+    auto const h        = two_levels();
+    auto const topology = single_node(1);
+    Coupling const coupling{.band = 2, .edge = 2};
+    Decompose<2> in{
+        topology, by_cells(), {.largest = {40, 40}, .coupled = {{8, 8}}, .edge = {{10, 10}}}};
+    in.coupling = coupling;
+    std::vector<Box2> const boxes{box(20, 20, 59, 59)}, finer{box(60, 60, 79, 79)};
+    auto const regions = coupled_regions(h, 1, finer, coupling);
+    auto const within  = [](Box2 const& b, std::vector<Box2> const& region) {
+        std::size_t cells = 0;
+        for (auto const& r : region)
+            if (auto const o = b * r)
+                cells += static_cast<std::size_t>(o->size());
+        return cells == static_cast<std::size_t>(b.size());
+    };
+    std::size_t counted[3]{};
+    for (auto const& p : decompose_level(h, 1, boxes, in, &finer).patches)
+    {
+        auto const shape = p.box.shape().toArray();
+        auto const max   = *std::ranges::max_element(shape);
+        auto const k = within(p.box, regions.coupled) ? 0u : within(p.box, regions.edge) ? 1u : 2u;
+        ++counted[k];
+        if (k < 2)
+        {
+            EXPECT_LE(max, k == 0 ? 8 : 10) << p.box;
+        }
+    }
+    EXPECT_GT(counted[0], 0u);
+    EXPECT_GT(counted[1], 0u);
+    EXPECT_GT(counted[2], 0u);
+}
+
+TEST(Cartesian, CouplingFromTheLevelsReach)
+{
+    // the finer level reads 7 of its cells into this one: 4 of this level's at ratio 2
+    static_assert(cartesian::coupling({.same = 3}, {.coarser = 7}, 2, 0).band == 4);
+    static_assert(cartesian::coupling({.same = 3}, {.coarser = 8}, 2, 0).band == 4);
+    static_assert(cartesian::coupling({.same = 3}, {.coarser = 8}, 2, 0).edge == 0);
+    static_assert(cartesian::coupling({.same = 3}, {.coarser = 8}, 2, 2).edge == 6);
+    EXPECT_TRUE(cartesian::coupling({}, {}, 2, 0).on()); // band 0: the cells under the finer level
+}
+
 TEST(Cartesian, LinksOfLevelZeroHaveNoCoarser)
 {
     auto const h     = two_levels();
@@ -139,6 +185,23 @@ TEST(Cartesian, LevelGhostCellsAreTheGhostBoxLessTheLevel)
         EXPECT_FALSE(b * box(20, 20, 59, 59));
     }
     EXPECT_EQ(cells, 44u * 44u - 40u * 40u);
+}
+
+TEST(Cartesian, LevelGhostCellsWrapAcrossPeriodicBoundaries)
+{
+    auto h = two_levels(); // level 1: 0..79 a direction, periodic
+    set_level(h, Level<2>{1, {{box(0, 20, 19, 59), 0, 0}, {box(60, 20, 79, 59), 0, 1}}});
+    auto const links = cartesian::link(h, 1, h.levels[1].patches, 0, single_node(1),
+                                       {.same = 3, .coarser = 6, .ghosts = 2});
+    ASSERT_EQ(links.level_ghost_cells.size(), 2u);
+    // each patch's 2 ghost cells all round, less the 2 x 40 its neighbour's image covers across x
+    for (auto const& ghosts : links.level_ghost_cells)
+    {
+        std::size_t cells = 0;
+        for (auto const& b : ghosts)
+            cells += b.size();
+        EXPECT_EQ(cells, 24u * 44u - 20u * 40u - 2u * 40u);
+    }
 }
 
 } // namespace damn::amr

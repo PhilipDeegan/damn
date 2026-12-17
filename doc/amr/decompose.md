@@ -25,9 +25,10 @@ takes it as given.
 
 | Member | Meaning |
 |---|---|
-| `largest` | the largest patch, in the level's cells, on every level unless `per_level` is given |
+| `largest` | the largest patch, in the level's cells, on every level unless `per_level` is given: the decoupled cells' |
 | `per_level` | a patch size per level; the last one applies to the finer levels |
-| `under_finer` | per level, the patch size for the cells under the next finer level, chopped apart from the rest so a coarse patch sits under one fine patch; zeros: none |
+| `coupled` | per level, the coupled cells' patch size (Coupling below), chopped apart from the rest; coupling off: the cells under the next finer level (band 0), so a coarse patch sits under one fine patch; zeros: as the rest |
+| `edge` | per level, the edge cells' patch size; zeros: as the rest |
 | `smallest` | the smallest patch per direction, every level (3): `chop_evenly`'s floor, level 0's smallest cut block |
 | `coupling` | `band`, `edge`: a level's coupled, edge and decoupled cells chopped apart (below); `band` negative: off |
 
@@ -56,12 +57,13 @@ still crossing one (a rank's pieces coalesced and chopped again) is split there.
 
 ## One level: `decompose_level(h, ln, boxes, in[, finer])`
 
-`decompose_level(h, ln, boxes, planned, in)`: `planned[ln]` where the levels were decomposed
-together (`decompose`, every level's boxes known) on the same cells, else as below with `in()`,
-made only then.
+`decompose_level(h, ln, boxes, planned, in[, finer])`: the planned level numbered `ln` where the
+levels were decomposed together (`decompose`, every level's boxes known), on the same cells (else
+it throws); else as below with `in()`, made only then, and `finer`. `finer` is the caller's: `h`'s
+finer level is the old one while a regrid replaces it.
 
 Level `ln` from its boxes. `h` holds the coarser levels and, for `keep`, the level being
-replaced. `finer` is the next finer level's boxes, if known (for `under_finer`).
+replaced. `finer` is the next finer level's boxes, if known (for `coupled`, `coupling`).
 
 - **levels**: boxes chopped evenly (`chop_evenly`). On one rank, patches are partitioned whole
   along the curve. On several ranks, patches are cut where a rank's share ends inside one
