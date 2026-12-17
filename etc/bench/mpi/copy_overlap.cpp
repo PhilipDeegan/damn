@@ -18,9 +18,16 @@
 //   jitter=0      + jitter x u microseconds after it is first seen, u in [0, 1) per message
 //                 (step, sender, receiver): the same delays in both modes; one node's shared
 //                 memory otherwise delivers at once
+//   siblings=0    the sibling pool's threads (the copies' local moves), none: on the main thread
+//   pin_workers=  logical CPUs for the pools' threads, comma separated, rank 0's (none: unpinned)
+//   pin_siblings= logical CPUs for the sibling threads, the same way
+//   pin_main=-1   logical CPU for the main thread (patch_exec's caller: the MPI / hooks thread)
+//   pin_stride=0  added per rank to every pinned CPU (rank r: cpu + r x stride)
+//                 The CPUs the tasks ran on are checked against pin_workers (Linux).
 // Rank 0 prints per mode the median / min step (max over ranks) and whole_patch's share of
 // work and copy; at the end both modes' fields are compared bit for bit (they must agree).
 
+#include "damn/core/exec/cpus.hpp"
 #include "damn/core/exec/thread_pool.hpp"
 
 #include "damn/comm/comm.hpp"
@@ -31,6 +38,7 @@
 #include "tst/damn/amr/toy.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <cmath>
@@ -38,6 +46,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -54,6 +63,9 @@ struct Args
     double imbalance = 0, latency = 0, jitter = 0;
     std::size_t pools = 2, threads = 1;
     std::string copy = "sum", mode = "both";
+    std::size_t siblings = 0;
+    std::string pin_workers, pin_siblings;
+    int pin_main = -1, pin_stride = 0;
 };
 
 Args parse(int const argc, char** argv)
@@ -91,6 +103,11 @@ Args parse(int const argc, char** argv)
     take("mode", args.mode);
     take("latency", args.latency);
     take("jitter", args.jitter);
+    take("siblings", args.siblings);
+    take("pin_workers", args.pin_workers);
+    take("pin_siblings", args.pin_siblings);
+    take("pin_main", args.pin_main);
+    take("pin_stride", args.pin_stride);
     if (!kv.empty())
         throw std::runtime_error("copy_overlap: unknown argument " + kv.begin()->first);
     if (args.steps < 1)
@@ -118,6 +135,53 @@ double max_over_ranks(double const local)
 {
     return damn::comm::max(local);
 }
+
+// the pools' layout from the arguments (rank r's CPUs: + r x pin_stride), and the CPUs tasks ran on
+struct Pinning
+{
+    std::vector<int> workers;          // this rank's
+    std::atomic<std::uint64_t> ran{0}; // the CPUs tasks ran on (below 64)
+
+    damn::core::ThreadPool::Layout layout(Args const& args, int const rank)
+    {
+        auto const cpus_of = [&](std::string const& list) {
+            std::vector<int> cpus;
+            std::stringstream ss{list};
+            for (std::string c; std::getline(ss, c, ',');)
+                cpus.push_back(std::stoi(c) + rank * args.pin_stride);
+            return cpus;
+        };
+        workers = cpus_of(args.pin_workers);
+        return {.pools    = args.pools,
+                .threads  = args.threads,
+                .siblings = args.siblings,
+                .pin = {.compute  = workers,
+                        .siblings = cpus_of(args.pin_siblings),
+                        .main = args.pin_main < 0 ? -1 : args.pin_main + rank * args.pin_stride}};
+    }
+
+    void on_task()
+    {
+        if (auto const cpu = damn::core::cpus::current(); cpu >= 0 and cpu < 64)
+            ran |= std::uint64_t{1} << cpu;
+    }
+
+    // every task on a listed CPU (unpinned: true), every rank
+    bool held() const
+    {
+        bool ok = true;
+        if (!workers.empty())
+        {
+            std::uint64_t listed = 0;
+            for (auto const c : workers)
+                listed |= std::uint64_t{1} << c;
+            ok = (ran.load() & ~listed) == 0;
+        }
+        return damn::comm::min(static_cast<int>(ok));
+    }
+};
+
+Pinning pinning;
 
 struct World
 {
@@ -174,6 +238,7 @@ struct Bench
 
     void task(World& w, std::size_t const i, int const step) const
     {
+        pinning.on_task();
         auto const& patch = w.ld.patches[i];
         work_on(field_of(w, i), patch, step, sweeps_of(args, patch));
     }
@@ -290,10 +355,12 @@ struct Bench
         {
             std::size_t patches = a.h.levels[0].patches.size();
             std::printf(
-                "copy_overlap: %d ranks x %zu pools x %zu threads, %d^2 cells, patches %d^2 "
-                "(%zu), work %d imbalance %.2f, copy %s, latency %.0f + %.0f us, %d steps\n",
-                size_of(), args.pools, args.threads, args.cells, args.patch, patches, args.work,
-                args.imbalance, args.copy.c_str(), args.latency, args.jitter, args.steps);
+                "copy_overlap: %d ranks x %zu pools x %zu threads + %zu siblings, %d^2 cells, "
+                "patches %d^2 (%zu), work %d imbalance %.2f, copy %s, latency %.0f + %.0f us, %d "
+                "steps\n",
+                size_of(), args.pools, args.threads, args.siblings, args.cells, args.patch, patches,
+                args.work, args.imbalance, args.copy.c_str(), args.latency, args.jitter,
+                args.steps);
             if (run_whole)
                 std::printf("  %-24s median %8.3f ms  min %8.3f ms  (work %.3f ms, copy %.3f ms)\n",
                             "whole_patch", 1e3 * median(whole), 1e3 * least(whole),
@@ -305,6 +372,11 @@ struct Bench
                 std::printf("  speedup %.3fx, fields bit equal: %s\n",
                             median(whole) / median(overlap), agree ? "yes" : "NO");
         }
+        bool const held = pinning.held();
+        if (rank_of() == 0)
+            std::printf("  pinned: %s, rank 0's tasks on CPUs mask 0x%llx\n",
+                        pinning.workers.empty() ? "no" : (held ? "held" : "NOT HELD"),
+                        static_cast<unsigned long long>(pinning.ran.load()));
         return agree ? 0 : 1;
     }
 };
@@ -319,7 +391,7 @@ int main(int argc, char** argv)
     try
     {
         auto const args = parse(argc, argv);
-        damn::core::ThreadPool::INSTANCE().configure(args.pools, args.threads);
+        damn::core::ThreadPool::INSTANCE().configure(pinning.layout(args, rank_of()));
         rc = args.copy == "sum" ? Bench{args, damn::amr::sum_borders, "rho"}.run()
                                 : Bench{args, damn::amr::fill_ghosts, "Bx"}.run();
         damn::core::ThreadPool::INSTANCE().stop();

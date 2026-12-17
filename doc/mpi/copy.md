@@ -21,13 +21,17 @@ does not match the receiver's plan is an error.
 | Step | What |
 |---|---|
 | 1. send | outgoing pieces packed per peer and sent (`comm::send`) |
-| 2. local | local pieces: ghosts and leaving items copied, sums and maxes read into the buffer |
-| 3. receive | per peer with pieces for this rank: probed (item messages vary in size), received, unpacked; sums kept in the received buffers |
-| 4. finish | local maxes written, sums folded with the received ones in a fixed order (`damn::amr::detail::fold_sums`), sends waited for |
+| 2. local | sums' and maxes' local pieces read into the plan's buffer |
+| 3. receive | per peer with pieces for this rank: received, its pieces located in the message |
+| 4. moves | per destination patch once its pieces are here: ghosts assigned (local, then received), maxes (received, then local), sums folded in a fixed order (`damn::amr::detail::fold_group`); sends waited for |
 
-Every source is read (steps 1 and 2) before anything is written (steps 3 and 4), so sums and
-maxes use the values from before the copy. The fixed fold order makes sums the same bits
-whatever order the messages arrive in.
+Leaving items keep whole steps: local items appended, then each peer's message probed (its size
+varies), received and unpacked, then each destination resource once (`cell_items::appended`).
+
+A destination's moves wait for its own sources and every message holding them to be read, so
+sums and maxes use the values from before the copy, and run in the same order for any arrival
+order, so the bits are the same. They are independent per destination: with sibling threads
+(`ThreadPool::Layout::siblings`) they run there, otherwise on the copying thread.
 
 ## On the device
 
@@ -62,13 +66,13 @@ c.finish();
 | Call | What |
 |---|---|
 | `remote_first()` | the local patches feeding other ranks first, then the others, each in index order: a dispatch order |
-| `done(i)` | local patch `i`'s sources are final: each peer whose pieces all come from done patches is packed and sent (step 1 for that peer, the same message as `copy`'s) |
-| `poll()` | the messages that have arrived are received into the plan's buffers; nothing is written to a patch |
-| `finish()` | the peers not sent yet: every message packed, then sent (a packing failure sends none of them); then steps 2 to 4 |
+| `done(i)` | local patch `i`'s sources are final: each peer whose pieces all come from done patches is packed and sent (step 1 for that peer, the same message as `copy`'s), its local pieces read (step 2), and the destinations now ready moved (step 4) |
+| `poll()` | the messages that have arrived are received, and the destinations now ready moved |
+| `finish()` | the peers not sent yet: every message packed, then sent (a packing failure sends none of them); then the patches not done, the messages not received, and the moves waited for |
 
-Nothing is written to a patch before `finish()`, and sums and maxes fold in the same fixed
-order, so the result is the same bits as `copy`. A patch must not change its sources after
-`done(i)`, nor any patch its destinations before `finish()`.
+A destination is written once it, its sources and its messages are ready, in the same order as
+`copy`, so the result is the same bits. From `done(i)` until `finish()` returns, patch `i` is the
+copy's: nothing else reads or writes it.
 
 The schedule (per peer its pieces, per local patch the peers it feeds) is built once per plan
 and kept in it (`plan.in_flight`), with the per copy state, so a step does not allocate. One

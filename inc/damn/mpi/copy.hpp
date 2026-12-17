@@ -7,6 +7,7 @@
 // damn::mpi::Copy spreads the steps over the level's work: doc/mpi/copy.md#in-flight
 
 #include "damn/core/def/damn_config.hpp"
+#include "damn/core/exec/thread_pool.hpp"
 #include "damn/core/logger.hpp"
 
 #include "damn/amr/copy.hpp"
@@ -23,8 +24,10 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <numeric>
 #include <optional>
 #include <span>
@@ -217,7 +220,19 @@ namespace detail
         std::vector<std::size_t> feeders{};   // per peer: local patches it waits for
         std::vector<std::size_t> remote_first{};
 
+        // local moves (host fields: assign, sum, max), by destination patch d: piece indices
+        std::vector<std::size_t> into_at{}, into{};     // per d + 1 (CSR): local pieces, plan order
+        std::vector<std::size_t> remote_at{}, remote{}; // per d + 1: received ones, plan.from order
+        std::vector<std::size_t> out_at{}, out{};       // per local patch + 1: local pieces from it
+        std::vector<std::size_t> fed_by_at{}, fed_by{}; // per peer + 1: the local patches it reads
+        std::vector<std::size_t> groups_at{};           // per d + 1: plan.fold_groups (Borders)
+        // per d: what its moves wait for: itself, each local piece's source, each received
+        //  piece, each message its values go in (packed: a fold must not change them before)
+        std::vector<std::size_t> needs{};
+        std::vector<std::uint8_t> moving{}; // per d: has moves
+
         std::vector<std::size_t> waiting{};
+        std::vector<std::size_t> need{};                      // per d, needs counted down
         std::vector<std::uint8_t> sent{}, done{}, received{}; // per peer, patch, plan.from entry
         std::vector<comm::Request> sends{};
         std::vector<std::size_t> probed{}; // simulate_latency's message sizes, per plan.from entry
@@ -278,6 +293,60 @@ namespace detail
             if (f.feeds_at[i] == f.feeds_at[i + 1])
                 f.remote_first.push_back(i);
 
+        // CSR of pieces by a patch: key(i) per piece index i, those of no patch left out
+        auto const csr = [&](std::vector<std::size_t>& at, std::vector<std::size_t>& of,
+                             auto const& indices, auto const& key) {
+            at.assign(n_local + 1, 0);
+            for (auto const i : indices)
+                if (auto const k = key(i); k < n_local)
+                    ++at[k + 1];
+            std::partial_sum(at.begin(), at.end(), at.begin());
+            of.resize(at.back());
+            auto next = at;
+            for (auto const i : indices)
+                if (auto const k = key(i); k < n_local)
+                    of[next[k]++] = i;
+        };
+        auto const& pieces = plan.pieces;
+        std::vector<std::size_t> all(pieces.size()), received;
+        std::iota(all.begin(), all.end(), std::size_t{0});
+        for (auto const& [rank, indices] : plan.from)
+            received.insert(received.end(), indices.begin(), indices.end());
+        auto const local_dst = [&](std::size_t const i) {
+            return amr::detail::is_local(pieces[i]) ? pieces[i].dst : amr::not_local;
+        };
+        csr(f.into_at, f.into, all, local_dst);
+        csr(f.remote_at, f.remote, received, [&](std::size_t const i) { return pieces[i].dst; });
+        csr(f.out_at, f.out, all, [&](std::size_t const i) {
+            return amr::detail::is_local(pieces[i]) ? pieces[i].src.local : amr::not_local;
+        });
+
+        f.fed_by_at.assign(f.ranks.size() + 1, 0);
+        for (auto const& [patch, peer] : fed)
+            ++f.fed_by_at[peer + 1];
+        std::partial_sum(f.fed_by_at.begin(), f.fed_by_at.end(), f.fed_by_at.begin());
+        f.fed_by.resize(fed.size());
+        {
+            auto next = f.fed_by_at;
+            for (auto const& [patch, peer] : fed)
+                f.fed_by[next[peer]++] = patch;
+        }
+
+        f.groups_at.assign(n_local + 1, 0);
+        for (auto const& group : plan.fold_groups)
+            ++f.groups_at[pieces[plan.fold_order[group.begin]].dst + 1];
+        std::partial_sum(f.groups_at.begin(), f.groups_at.end(), f.groups_at.begin());
+
+        f.needs.assign(n_local, 1);
+        f.moving.assign(n_local, 0);
+        for (std::size_t d = 0; d < n_local; ++d)
+        {
+            auto const into     = f.into_at[d + 1] - f.into_at[d];
+            auto const received = f.remote_at[d + 1] - f.remote_at[d];
+            f.needs[d] += into + received + (f.feeds_at[d + 1] - f.feeds_at[d]);
+            f.moving[d] = into + received > 0;
+        }
+
         plan.in_flight = made;
         return f;
     }
@@ -328,6 +397,11 @@ public:
         f_.done.assign(ld.patches.size(), 0);
         f_.received.assign(plan_.from.size(), 0);
         f_.sends.assign(f_.ranks.size(), comm::Request{});
+        if (moves_())
+        {
+            f_.need = f_.needs;
+            amr::detail::local_sources(plan_); // received ones' set as they come
+        }
         // last: a constructor that throws leaves none in flight, nothing on the channel
         ch_                    = &outbox_.open(comm, f_.ranks.size());
         detail::copy_in_flight = true;
@@ -340,6 +414,7 @@ public:
     //  buffer MPI still reads; messages left pending break the lane until a reset
     ~Copy()
     {
+        wait_moves_(); // none still writing the level
         if (!finished_ and !comm::finalized())
             abandon_();
         detail::copy_in_flight = false;
@@ -353,7 +428,7 @@ public:
     {
         if (on_device_ or i >= f_.done.size() or f_.done[i])
             return;
-        f_.done[i] = 1;
+        mark_done_(i);
         for (auto k = f_.feeds_at[i]; k < f_.feeds_at[i + 1]; ++k)
             if (--f_.waiting[f_.feeds[k]] == 0)
                 send_(f_.feeds[k]);
@@ -441,60 +516,53 @@ private:
                     post_(p);
         }
 
-        // 2. local
+        if constexpr (arrival != Arrival::Append)
         {
-            DAMN_LOG_SCOPE(2, "damn::mpi::copy::local");
-            if constexpr (arrival == Arrival::Assign)
-                amr::detail::assign(plan_, access_, ld_);
-            else if constexpr (arrival == Arrival::Append)
-                amr::detail::append_items(plan_, access_, ld_);
-            else
-                amr::detail::pack_local(plan_, access_, ld_);
-        }
+            // 2. local moves: each destination's as its sources are final (here, those not done)
+            for (std::size_t i = 0; i < f_.done.size(); ++i)
+                if (!f_.done[i])
+                    mark_done_(i);
 
-        // 3. receive: pieces from each peer, in plan order
-        if constexpr (arrival == Arrival::Sum)
-            amr::detail::local_sources(plan_); // and the received ones below: plan.sources
-        for (std::size_t j = 0; j < plan_.from.size(); ++j)
-        {
-            auto const& [peer, indices] = plan_.from[j];
-            if (!f_.received[j])
-            {
-                wait_(j);
-                receive_(j);
-            }
-
-            DAMN_LOG_SCOPE(2, "damn::mpi::copy::unpack");
-            auto const& buffer  = plan_.received[peer];
-            std::byte const* at = buffer.data();
-            for (auto const i : indices)
-            {
-                DAMN_LOG_SCOPE(3, "damn::mpi::copy::unpack::piece"); // one patch overlap
-                auto const& piece = plan_.pieces[i];
-                if constexpr (arrival == Arrival::Sum)
+            // 3. receive: each message's pieces moved as their destinations are ready
+            for (std::size_t j = 0; j < plan_.from.size(); ++j)
+                if (!f_.received[j])
                 {
-                    if (at + piece.bytes > buffer.data() + buffer.size())
-                        break; // checked below
-                    plan_.sources[i] = at;
-                    at += piece.bytes;
+                    wait_(j);
+                    receive_(j);
                 }
-                else
-                    unpack_piece<arrival>(region, piece, access_, ld_, at);
-            }
-            if (at != buffer.data() + buffer.size())
-                throw std::runtime_error("damn::mpi::copy: rank " + std::to_string(peer)
-                                         + "'s message does not match this rank's plan");
-        }
 
-        // 4. finish
+            // 4. the moves run elsewhere ended
+            DAMN_LOG_SCOPE(2, "damn::mpi::copy::moves");
+            wait_moves_();
+            if (auto error = std::exchange(move_error_, nullptr))
+                std::rethrow_exception(error);
+        }
+        else // items: the local in, then the received, then each destination resource once
         {
+            {
+                DAMN_LOG_SCOPE(2, "damn::mpi::copy::local");
+                amr::detail::append_items(plan_, access_, ld_);
+            }
+            for (std::size_t j = 0; j < plan_.from.size(); ++j)
+            {
+                auto const& [peer, indices] = plan_.from[j];
+                if (!f_.received[j])
+                {
+                    wait_(j);
+                    receive_(j);
+                }
+
+                DAMN_LOG_SCOPE(2, "damn::mpi::copy::unpack");
+                auto const& buffer  = plan_.received[peer];
+                std::byte const* at = buffer.data();
+                for (auto const i : indices)
+                    unpack_piece<arrival>(region, plan_.pieces[i], access_, ld_, at);
+                if (at != buffer.data() + buffer.size())
+                    throw std::runtime_error("damn::mpi::copy: rank " + std::to_string(peer)
+                                             + "'s message does not match this rank's plan");
+            }
             DAMN_LOG_SCOPE(2, "damn::mpi::copy::finish");
-            if constexpr (arrival == Arrival::Sum)
-                amr::detail::fold_sums(plan_, access_, ld_);
-            else if constexpr (arrival == Arrival::Max)
-                amr::detail::unpack_local<arrival>(plan_, access_, ld_);
-            else if constexpr (arrival == Arrival::Append) // local and received items in, each once
-                amr::detail::appended(plan_, access_, ld_);
+            amr::detail::appended(plan_, access_, ld_);
         }
         DAMN_LOG_SCOPE(2, "damn::mpi::copy::sends"); // until the peers have received them
         comm::wait_all(f_.sends);
@@ -555,6 +623,99 @@ private:
         f_.sends[p] = comm::send(plan_.sent[f_.ranks[p]], f_.ranks[p], copy_tag, comm_);
         f_.sent[p]  = 1;
         ch_->posted(f_.ranks[p]);
+        if (moves_()) // the patches it read may change now
+            for (auto k = f_.fed_by_at[p]; k < f_.fed_by_at[p + 1]; ++k)
+                ready_(f_.fed_by[k]);
+    }
+
+    // local moves: host fields (items: all at finish)
+    MKN_KUL_FN_SIG_RET bool moves_() const
+    {
+        return arrival != amr::Arrival::Append and !on_device_;
+    }
+
+    // patch i's sources final: its local pieces packed (sums, maxes: before its own fold), then
+    //  it and the destinations it feeds a step nearer their moves
+    void mark_done_(std::size_t const i)
+    {
+        f_.done[i] = 1;
+        if (!moves_())
+            return;
+        if constexpr (arrival == amr::Arrival::Sum or arrival == amr::Arrival::Max)
+            for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
+                amr::detail::pack_local_piece(plan_, plan_.pieces[f_.out[k]], access_, ld_);
+        ready_(i);
+        for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
+            ready_(plan_.pieces[f_.out[k]].dst);
+    }
+
+    // one of d's needs met: its moves run when none are left
+    void ready_(std::size_t const d)
+    {
+        if (--f_.need[d] != 0 or !f_.moving[d])
+            return;
+        auto& pool = core::ThreadPool::INSTANCE();
+        moving_ += pool.siblings() > 0;
+        pool.sibling_task([this, d]() noexcept {
+            try
+            {
+                move_(d);
+            }
+            catch (...)
+            {
+                std::scoped_lock lock{move_mutex_};
+                if (!move_error_)
+                    move_error_ = std::current_exception();
+            }
+        });
+    }
+
+    // d's moves, in the order of a copy without them: assign local then received pieces, max
+    //  received then local, sums by fold_group
+    void move_(std::size_t const d)
+    {
+        using amr::Arrival;
+        auto const& pieces  = plan_.pieces;
+        auto const received = [&] {
+            for (auto k = f_.remote_at[d]; k < f_.remote_at[d + 1]; ++k)
+            {
+                std::byte const* at = plan_.sources[f_.remote[k]];
+                amr::unpack_piece<arrival>(region, pieces[f_.remote[k]], access_, ld_, at);
+            }
+        };
+        if constexpr (arrival == Arrival::Sum)
+            for (auto g = f_.groups_at[d]; g < f_.groups_at[d + 1]; ++g)
+                amr::detail::fold_group(plan_, g, access_, ld_);
+        else if constexpr (arrival == Arrival::Assign)
+        {
+            for (auto k = f_.into_at[d]; k < f_.into_at[d + 1]; ++k)
+                amr::detail::assign_piece(pieces[f_.into[k]], access_, ld_);
+            received();
+        }
+        else if constexpr (arrival == Arrival::Max)
+        {
+            received();
+            for (auto k = f_.into_at[d]; k < f_.into_at[d + 1]; ++k)
+            {
+                std::byte const* at = plan_.sources[f_.into[k]];
+                amr::unpack_piece<arrival>(region, pieces[f_.into[k]], access_, ld_, at);
+            }
+        }
+    }
+
+    // the moves on sibling threads ended (noexcept: destructors call it)
+    void wait_moves_() noexcept
+    {
+        if (moving_ == 0)
+            return;
+        try
+        {
+            core::ThreadPool::INSTANCE().sibling_wait();
+        }
+        catch (...)
+        {
+        }
+        moving_ = 0;
     }
 
     // until plan.from entry j's message is here (simulate_latency: and due)
@@ -585,6 +746,24 @@ private:
         comm::receive_message(peer, copy_tag, plan_.received[peer], comm_);
         f_.received[j] = 1;
         ch_->received(peer);
+        if (!moves_())
+            return;
+
+        // each piece's values in the message, in plan order, then their destinations nearer
+        auto const& buffer  = plan_.received[peer];
+        std::byte const* at = buffer.data();
+        for (auto const i : plan_.from[j].second)
+        {
+            if (at + plan_.pieces[i].bytes > buffer.data() + buffer.size())
+                break; // checked below
+            plan_.sources[i] = at;
+            at += plan_.pieces[i].bytes;
+        }
+        if (at != buffer.data() + buffer.size())
+            throw std::runtime_error("damn::mpi::copy: rank " + std::to_string(peer)
+                                     + "'s message does not match this rank's plan");
+        for (auto const i : plan_.from[j].second)
+            ready_(plan_.pieces[i].dst);
     }
 
     amr::CopyOp<region, arrival> op_;
@@ -595,6 +774,9 @@ private:
     Outbox::Channel* ch_ = nullptr; // comm's, on outbox_'s lane
     bool finished_       = false;
     bool exchanging_     = false; // within a device copy's exchange
+    std::size_t moving_  = 0;     // moves given to sibling threads, not waited for
+    std::mutex move_mutex_;
+    std::exception_ptr move_error_ = nullptr; // the first move's that threw
     amr::Plan<dim>& plan_;
     detail::InFlight& f_;
     bool on_device_ = false; // one launch packs every piece: done() and poll() wait for finish()

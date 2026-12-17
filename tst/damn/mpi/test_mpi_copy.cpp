@@ -324,12 +324,19 @@ TEST(MpiCopy, accessorsGiveWhatNamesGive)
 }
 
 // damn::mpi::Copy driven by ThreadPool::patch_exec's hooks (patches in reverse, each one's
-//  sources written in its task, sent as patches finish, received while others run): the same
-//  bits as mpi::copy
-TEST(MpiCopy, inFlightGivesWhatCopyGives)
+//  sources written in its task, sent as patches finish, received while others run), its local
+//  moves as they are ready, here or on sibling threads; and mpi::copy with sibling threads: the
+//  same bits as mpi::copy without
+class MpiCopySiblings : public ::testing::TestWithParam<std::size_t>
+{
+};
+INSTANTIATE_TEST_SUITE_P(Siblings, MpiCopySiblings, ::testing::Values(0u, 3u));
+
+TEST_P(MpiCopySiblings, inFlightGivesWhatCopyGives)
 {
     auto& pool = core::ThreadPool::INSTANCE();
-    pool.configure(3, 1);
+    auto const with_siblings
+        = [&] { pool.configure(core::ThreadPool::Layout{.pools = 3, .siblings = GetParam()}); };
 
     auto const init = [](auto const& h, auto const& patch, auto& data) {
         core::for_each_point(domain_box(data.Bx, patch.box),
@@ -337,19 +344,32 @@ TEST(MpiCopy, inFlightGivesWhatCopyGives)
         core::for_each_point(ghost_box(data.rho, patch.box), [&](auto const& p) {
             value(data.rho, patch.box, p) = 0.1 + 1. / (3. + patch.id) + 1e-3 * f_of(h, p) / 7.;
         });
+        core::for_each_point(ghost_box(data.Ez, patch.box), [&](auto const& p) {
+            value(data.Ez, patch.box, p) = std::sin(1. + patch.id + f_of(h, p));
+        });
         core::for_each_point(ghost_box(data.patch_ghost, patch.box), [&](auto const& c) {
             if (!isIn(c, patch.box))
                 data.patch_ghost.items.push_back({{c[0], c[1]}, {c[0], c[1]}, patch.id});
         });
     };
+    auto const copies = [](World& w) {
+        mpi::copy(fill_ghosts, w.n, {"Bx"}, w.ld);
+        mpi::copy(sum_borders, w.n, {"rho"}, w.ld);
+        mpi::copy(max_borders, w.n, {"Ez"}, w.ld);
+        mpi::copy(gather_leaving, w.n, std::vector<ResourcePair>{{"patch_ghost", "domain"}}, w.ld);
+    };
 
     for (auto const periodic : {false, true})
     {
-        World a{periodic}, b{periodic};
+        World a{periodic}, b{periodic}, whole{periodic};
+        pool.configure(3, 1); // no siblings
         for_each_patch(a.ld, [&](auto const& patch, auto& data) { init(a.h, patch, data); });
-        mpi::copy(fill_ghosts, a.n, {"Bx"}, a.ld);
-        mpi::copy(sum_borders, a.n, {"rho"}, a.ld);
-        mpi::copy(gather_leaving, a.n, std::vector<ResourcePair>{{"patch_ghost", "domain"}}, a.ld);
+        copies(a);
+
+        with_siblings();
+        for_each_patch(whole.ld,
+                       [&](auto const& patch, auto& data) { init(whole.h, patch, data); });
+        copies(whole);
 
         std::vector<std::size_t> order(size(b.ld));
         for (std::size_t k = 0; k < order.size(); ++k)
@@ -379,21 +399,25 @@ TEST(MpiCopy, inFlightGivesWhatCopyGives)
         };
         in_flight(fill_ghosts, same_names({"Bx"}), true);
         in_flight(sum_borders, same_names({"rho"}), false);
+        in_flight(max_borders, same_names({"Ez"}), false);
         in_flight(gather_leaving, {{"patch_ghost", "domain"}}, false);
 
-        for (std::size_t i = 0; i < size(a.ld); ++i)
-        {
-            auto const& box = a.ld.patches[i].box;
-            for (auto const f : {&toy::PatchData::Bx, &toy::PatchData::rho})
-                core::for_each_point(ghost_box(a.ld.data[i].*f, box), [&](auto const& p) {
-                    auto const x = value(a.ld.data[i].*f, box, p);
-                    auto const y = value(b.ld.data[i].*f, box, p);
-                    EXPECT_TRUE(std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y)
-                                or (std::isnan(x) and std::isnan(y)))
-                        << i << " " << p;
-                });
-            ASSERT_EQ(a.ld.data[i].domain.items.size(), b.ld.data[i].domain.items.size()) << i;
-        }
+        for (auto const* w : {&b, &whole})
+            for (std::size_t i = 0; i < size(a.ld); ++i)
+            {
+                auto const& box = a.ld.patches[i].box;
+                for (auto const f :
+                     {&toy::PatchData::Bx, &toy::PatchData::rho, &toy::PatchData::Ez})
+                    core::for_each_point(ghost_box(a.ld.data[i].*f, box), [&](auto const& p) {
+                        auto const x = value(a.ld.data[i].*f, box, p);
+                        auto const y = value(w->ld.data[i].*f, box, p);
+                        EXPECT_TRUE(std::bit_cast<std::uint64_t>(x)
+                                        == std::bit_cast<std::uint64_t>(y)
+                                    or (std::isnan(x) and std::isnan(y)))
+                            << (w == &b ? "in flight " : "copy ") << i << " " << p;
+                    });
+                ASSERT_EQ(a.ld.data[i].domain.items.size(), w->ld.data[i].domain.items.size()) << i;
+            }
     }
     pool.configure(1, 1);
 }
