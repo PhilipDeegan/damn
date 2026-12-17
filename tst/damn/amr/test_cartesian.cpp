@@ -204,6 +204,17 @@ TEST(Cartesian, LevelGhostCellsWrapAcrossPeriodicBoundaries)
     }
 }
 
+// level 1 is 80 cells a periodic direction: ghosts wider reach past the images next to it
+TEST(Cartesian, GhostsWiderThanAPeriodicLevelThrow)
+{
+    auto const h = two_levels();
+    EXPECT_NO_THROW((void)cartesian::link(h, 1, h.levels[1].patches, 0, single_node(1),
+                                          {.same = 3, .coarser = 6, .ghosts = 80}));
+    EXPECT_THROW((void)cartesian::link(h, 1, h.levels[1].patches, 0, single_node(1),
+                                       {.same = 3, .coarser = 6, .ghosts = 81}),
+                 std::runtime_error);
+}
+
 } // namespace damn::amr
 
 int main(int argc, char** argv)

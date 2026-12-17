@@ -482,6 +482,26 @@ TEST(MpiCopy, anAbandonedCopyBreaksItsLaneUntilReset)
     }
 }
 
+// a freed communicator's channel goes with it: one made after starts clean, whichever handle MPI
+//  gives it (often the freed one's)
+TEST(MpiCopy, aFreedCommunicatorsChannelGoesWithIt)
+{
+    auto const dup                  = [] { return comm::world().node(); }; // owned: freed with it
+    mpi::Outbox::Channel const* old = nullptr;
+    {
+        auto const c = dup();
+        auto& ch     = mpi::outbox().channel(c);
+        ch.state     = mpi::Outbox::State::broken;
+        old          = &ch;
+    }
+    auto const c = dup();
+    auto& ch     = mpi::outbox().channel(c);
+    EXPECT_NE(&ch, old);
+    EXPECT_EQ(ch.state, mpi::Outbox::State::clean);
+    EXPECT_EQ(ch.n, static_cast<std::size_t>(c.size()));
+    EXPECT_NO_THROW((void)mpi::outbox().open(c, 0));
+}
+
 TEST(MpiCopy, repeatedCopiesReuseThePlanAndBuffers)
 {
     World s{true};

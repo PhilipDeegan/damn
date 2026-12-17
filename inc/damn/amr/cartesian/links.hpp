@@ -18,6 +18,8 @@
 
 #include <cstddef>
 #include <optional>
+#include <stdexcept>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -71,6 +73,14 @@ Links<dim> link(Hierarchy<dim, Lattice> const& h, std::size_t const ln,
         return links;
     links.to_coarser  = make_level_map(h, l - 1, rank, topology, static_cast<int>(reach.coarser));
     auto const ghosts = mkn::kul::ConstArray<int, dim>(static_cast<int>(reach.ghosts));
+    // the periodic images next to the level's domain are all covered_by_level looks at
+    auto const extent = level_domain(h, l).shape();
+    for (std::size_t d = 0; d < dim; ++d)
+        if (h.periodic[d] and ghosts[d] > extent[d])
+            throw std::runtime_error("damn::amr::cartesian::link: level " + std::to_string(ln)
+                                     + " ghosts reach " + std::to_string(ghosts[d])
+                                     + " cells, wider than its periodic domain ("
+                                     + std::to_string(extent[d]) + " cells)");
     links.level_ghost_cells.reserve(patches.size());
     for (auto const& p : patches)
         links.level_ghost_cells.push_back(detail::uncovered(h, l, core::grow(p.box, ghosts)));

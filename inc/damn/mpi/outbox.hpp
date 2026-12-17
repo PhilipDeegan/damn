@@ -11,6 +11,7 @@
 #include "damn/comm/gather.hpp"
 #include "damn/comm/mpi/comm.hpp"
 #include "damn/comm/mpi/exchange.hpp"
+#include "damn/comm/mpi/mpi_header.hpp"
 #include "damn/comm/reduce.hpp"
 
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
@@ -33,6 +34,13 @@ inline constexpr int copy_counts_tag = 0xdd; // device items: their counts befor
 // a priority of copies. One today: a level's step's copies (coupled / far lanes:
 //  doc/mpi/copy.md#outbox)
 enum class Lane : std::uint8_t { level, count };
+
+namespace detail
+{
+    // comm's channels forgotten in every lane when it is freed (an attribute deleted with it):
+    //  MPI may give a freed communicator's handle to the next one
+    void watch(comm::mpi::Handle comm);
+} // namespace detail
 
 class Outbox
 {
@@ -97,7 +105,17 @@ public:
         auto& ch     = channels_.emplace_back(Channel{.handle = handle, .n = n});
         ch.sent.assign(tags.size() * n, 0);
         ch.taken.assign(tags.size() * n, 0);
+        detail::watch(handle);
         return ch;
+    }
+
+    // handle's communicator freed: its channels never found again (a Copy on it is the
+    //  caller's error); their parked sends kept, MPI finishes them
+    void forget(comm::mpi::Handle const handle)
+    {
+        for (auto& ch : channels_)
+            if (ch.handle == handle)
+                ch.handle = comm::mpi::null();
     }
 
     // collective over comm, every rank (broken or not): the messages abandoned copies posted
@@ -135,9 +153,34 @@ private:
 // the rank's outbox of a lane
 inline Outbox& outbox(Lane const lane = Lane::level)
 {
-    static std::array<Outbox, static_cast<std::size_t>(Lane::count)> lanes{};
+    // never destroyed: MPI_Finalize, maybe after static destruction, forgets the world's channels
+    static auto& lanes = *new std::array<Outbox, static_cast<std::size_t>(Lane::count)>{};
     return lanes[static_cast<std::size_t>(lane)];
 }
+
+namespace detail
+{
+    inline int on_free(MPI_Comm const comm, int, void*, void*)
+    {
+        for (std::size_t l = 0; l < static_cast<std::size_t>(Lane::count); ++l)
+            outbox(static_cast<Lane>(l)).forget(comm);
+        return MPI_SUCCESS;
+    }
+
+    inline void watch(comm::mpi::Handle const comm)
+    {
+        static int const key = [] {
+            int k = MPI_KEYVAL_INVALID;
+            MPI_Comm_create_keyval(MPI_COMM_NULL_COPY_FN, on_free, &k, nullptr);
+            return k;
+        }();
+        void* value = nullptr;
+        int found   = 0;
+        MPI_Comm_get_attr(comm, key, &value, &found);
+        if (!found) // set once: setting it again would delete the first, forgetting comm
+            MPI_Comm_set_attr(comm, key, nullptr);
+    }
+} // namespace detail
 
 // collective over comm: after any rank abandoned a copy on it (doc/mpi/copy.md#outbox)
 inline void reset(comm::Comm const& comm = comm::world(), Lane const lane = Lane::level)
