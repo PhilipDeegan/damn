@@ -493,7 +493,7 @@ TEST(Coupling, DecomposeChopsTheClassesApart)
             for (auto const& c : {Coupling{.band = 2}, Coupling{.band = 2, .edge = 4}})
             {
                 auto const topology = single_node(n_ranks);
-                Decompose<2> in{topology, by_cells(), {16, 16}};
+                Decompose<2> in{topology, by_cells(), {{16, 16}}};
                 in.partition      = partition;
                 in.coupling       = c;
                 auto const levels = decompose(h, 0, {{h.domain}, fine}, in);
