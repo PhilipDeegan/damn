@@ -35,6 +35,11 @@ MKN_KUL_FN_SIG_RET Request receive(std::span<std::byte> bytes, int peer, int tag
 // received: each request's bytes (receives; sends give 0)
 void wait_all(std::span<Request> requests, std::span<std::size_t> received = {});
 MKN_KUL_FN_SIG_RET bool done(Request& request);
+// a receive's bytes once done: waited for, or none if not done yet
+MKN_KUL_FN_SIG_RET std::size_t wait(Request& request);
+MKN_KUL_FN_SIG_RET std::optional<std::size_t> test(Request& request);
+// a pending receive cancelled (true), or it had matched a message, now taken (false)
+MKN_KUL_FN_SIG_RET bool cancel(Request& request);
 
 // the size of peer's next message; wait false: none if it has not arrived
 MKN_KUL_FN_SIG_RET std::optional<std::size_t> probe(int peer, int tag, bool wait, Handle comm);
@@ -95,6 +100,35 @@ inline bool done(Request& request)
     int flag = 0;
     MPI_Test(&request.request, &flag, MPI_STATUS_IGNORE);
     return flag != 0;
+}
+
+inline std::size_t wait(Request& request)
+{
+    MPI_Status status;
+    MPI_Wait(&request.request, &status);
+    return detail::count(status);
+}
+
+inline std::optional<std::size_t> test(Request& request)
+{
+    int flag = 0;
+    MPI_Status status;
+    MPI_Test(&request.request, &flag, &status);
+    if (!flag)
+        return std::nullopt;
+    return detail::count(status);
+}
+
+inline bool cancel(Request& request)
+{
+    if (request.request == MPI_REQUEST_NULL)
+        return false;
+    MPI_Cancel(&request.request);
+    MPI_Status status;
+    MPI_Wait(&request.request, &status);
+    int cancelled = 0;
+    MPI_Test_cancelled(&status, &cancelled);
+    return cancelled != 0;
 }
 
 inline std::optional<std::size_t> probe(int const peer, int const tag, bool const wait,

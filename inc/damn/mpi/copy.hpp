@@ -196,6 +196,10 @@ struct InFlight
     std::vector<std::size_t> need{};                      // per d, needs counted down
     std::vector<std::uint8_t> sent{}, done{}, received{}; // per peer, patch, plan.from entry
     std::vector<comm::Request> sends{};
+    // per plan.from entry: its receive, posted before the work (fields: sizes are the plan's),
+    //  so a peer's send completes whatever this rank is doing (a large message waits for its
+    //  receive)
+    std::vector<comm::Request> recvs{};
     std::vector<std::size_t> probed{}; // simulate_latency's message sizes, per plan.from entry
     std::vector<std::optional<Clock::time_point>> due{};
 };
@@ -357,7 +361,8 @@ struct Copy<DAO>::Impl
     void wait_moves() noexcept;
     void wait(std::size_t j);
     MKN_KUL_FN_SIG_RET Clock::time_point due_of(std::size_t j) const;
-    void receive(std::size_t j);
+    void post_receives();
+    void receive(std::size_t j, std::optional<std::size_t> got = std::nullopt);
 
     typename DAO::Copy_t copy_; // op, route, resources
     typename DAO::Copy_t::Resources_t::LevelData_t& ld_ = copy_.res.ld;
@@ -368,6 +373,7 @@ struct Copy<DAO>::Impl
     bool finished_       = false;
     bool release_        = false; // release_at_done
     bool exchanging_     = false; // within a device copy's exchange
+    bool receiving_      = false; // post_receives: each message by its request, not probed
     std::size_t moving_  = 0;     // moves given to sibling threads, not waited for
     std::mutex move_mutex_;
     std::exception_ptr move_error_ = nullptr; // the first move's that threw
@@ -431,6 +437,7 @@ Copy<DAO>::Impl::~Impl()
 template<typename DAO>
 void Copy<DAO>::Impl::done(std::size_t const i)
 {
+    post_receives();
     if (on_device_ or i >= f_.done.size() or f_.done[i])
         return;
     if (release_)
@@ -538,10 +545,17 @@ void Copy<DAO>::Impl::poll()
 {
     if (on_device_)
         return;
+    post_receives();
     for (std::size_t j = 0; j < plan_.from.size(); ++j)
     {
         if (f_.received[j])
             continue;
+        if (receiving_)
+        {
+            if (auto const got = comm::test(f_.recvs[j]))
+                receive(j, got);
+            continue;
+        }
         auto const peer = plan_.from[j].first;
         if (!latency_)
         {
@@ -590,6 +604,7 @@ void Copy<DAO>::Impl::finish()
             }
     })
 
+    post_receives();
     if (release_) // every patch not done, done (each message sent once full), all received,
     {             //  every destination not written by wait written
         for (std::size_t i = 0; i < f_.done.size(); ++i)
@@ -823,7 +838,15 @@ void Copy<DAO>::Impl::abandon() noexcept
         else
             pending = true;
     for (std::size_t j = 0; j < plan_.from.size(); ++j)
-        pending = pending or !f_.received[j];
+        if (!f_.received[j])
+        {
+            if (receiving_ and !comm::cancel(f_.recvs[j])) // its message taken, then dropped
+            {
+                ch_->received(plan_.from[j].first);
+                continue;
+            }
+            pending = true; // reset() takes it
+        }
     if (pending)
         ch_->state = Outbox::State::broken;
 }
@@ -1093,22 +1116,55 @@ auto Copy<DAO>::Impl::due_of(std::size_t const j) const -> Clock::time_point
            + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(s));
 }
 
+// fields (not on the device, no simulated latency): each peer's message received into its
+//  buffer, sized from the plan, before this rank's work
 template<typename DAO>
-void Copy<DAO>::Impl::receive(std::size_t const j)
+void Copy<DAO>::Impl::post_receives()
 {
-    auto const peer = plan_.from[j].first;
-    DAMN_LOG_SCOPE(2, "damn::mpi::copy::recv"); // the message out of the transport
-    comm::receive_message(peer, outbox_.tag(), plan_.received[peer], comm_);
+    if constexpr (arrival != amr::Arrival::Append)
+    {
+        if (receiving_ or on_device_ or latency_)
+            return;
+        f_.recvs.resize(plan_.from.size());
+        for (std::size_t j = 0; j < plan_.from.size(); ++j)
+        {
+            auto const& [peer, indices] = plan_.from[j];
+            std::size_t bytes           = 0;
+            for (auto const i : indices)
+                bytes += plan_.pieces[i].bytes;
+            auto& buffer = plan_.received[peer];
+            buffer.resize(bytes);
+            f_.recvs[j] = comm::receive(std::span{buffer}, peer, outbox_.tag(), comm_);
+        }
+        receiving_ = true;
+    }
+}
+
+// got: the posted receive's bytes, when poll found it done
+template<typename DAO>
+void Copy<DAO>::Impl::receive(std::size_t const j, std::optional<std::size_t> const got)
+{
+    auto const peer     = plan_.from[j].first;
+    auto const mismatch = [&] {
+        return std::runtime_error("damn::mpi::copy: rank " + std::to_string(peer)
+                                  + "'s message does not match this rank's plan");
+    };
+    {
+        DAMN_LOG_SCOPE(2, "damn::mpi::copy::recv"); // the message out of the transport
+        if (receiving_)
+        {
+            if ((got ? *got : comm::wait(f_.recvs[j])) != plan_.received[peer].size())
+                throw mismatch();
+        }
+        else
+            comm::receive_message(peer, outbox_.tag(), plan_.received[peer], comm_);
+    }
     f_.received[j] = 1;
     ch_->received(peer);
     if (!moves() and !release_)
         return;
 
     // each piece's values in the message, in plan order, then their destinations nearer
-    auto const mismatch = [&] {
-        return std::runtime_error("damn::mpi::copy: rank " + std::to_string(peer)
-                                  + "'s message does not match this rank's plan");
-    };
     auto const& buffer  = plan_.received[peer];
     std::byte const* at = buffer.data();
     auto const left = [&] { return static_cast<std::size_t>(buffer.data() + buffer.size() - at); };

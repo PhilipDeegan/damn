@@ -27,9 +27,10 @@ does not match the receiver's plan is an error.
 
 | Step | What |
 |---|---|
+| 0. post | fields: a receive posted per peer, into the plan's receive buffer (a field message's size is the plan's), before the patches' work |
 | 1. send | outgoing pieces packed per peer and sent (`comm::send`) |
 | 2. local | sums' and maxes' local pieces read into the plan's buffer |
-| 3. receive | per peer with pieces for this rank: received, its pieces located in the message |
+| 3. receive | per peer with pieces for this rank: received (fields: its posted receive waited for, items: probed), its pieces located in the message |
 | 4. moves | per destination patch once its pieces are here: ghosts assigned (local, then received), maxes (received, then local), sums folded in a fixed order (`damn::amr::detail::fold_group`); sends waited for |
 
 Leaving items keep whole steps: local items appended, then each peer's message probed (its size
@@ -133,10 +134,15 @@ given, host or device alike, and are matched by peer and tag: every message a fi
 posted was received by its peer's copy. A channel counts, per peer and tag, the messages posted
 and received.
 
+Fields' receives are posted first since a large message is sent once its receive is posted: one
+probed only after this rank's local moves kept its sender waiting for them. Simulated latency
+(below) probes instead.
+
 A `Copy` that ends unfinished (destroyed without `finish()`: an exception) parks the sends it
 posted, their buffers moved out of the plan, in its channel until MPI is done with them (room
 for them kept when it was made: its destructor allocates nothing), so the next copies reuse no
-buffer a send still reads. If it had a peer not sent to, or a message not received, its channel
+buffer a send still reads. Its posted receives are cancelled; one that had matched a message
+counts as received. If it had a peer not sent to, or a message not received, its channel
 is broken: the next `Copy` on it throws, since it would match those messages. Abandoned within a
 device copy's exchange, its channel is lost: what it posted is not known.
 
