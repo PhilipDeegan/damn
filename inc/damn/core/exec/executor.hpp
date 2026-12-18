@@ -1,0 +1,459 @@
+#ifndef DAMN_CORE_EXEC_EXECUTOR_HPP
+#define DAMN_CORE_EXEC_EXECUTOR_HPP
+
+// Executor: task graphs run by worker groups (kinds of threads: their own queues, an OS nice each)
+// while the calling thread drives them (wait, progress): it runs the tasks only it may (main:
+// MPI under Threads::funneled) and polls (a poll re-run until done), and blocks between polls
+// instead of spinning. A group without threads runs its tasks on the calling thread, in priority
+// order: the synchronous reference. doc/core/exec/executor.md
+
+#include "mkn/kul/lang/cpp/compiler/def.hpp"
+
+#include <chrono>
+#include <compare>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <queue>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#if defined(__linux__)
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <sys/types.h>
+#include <unistd.h>
+#endif
+
+namespace damn::core
+{
+// who runs a task: a worker group, the calling thread, or the calling thread as a poll (re-run
+//  until it returns true)
+enum class Runs : std::uint8_t { group, main, poll };
+
+struct TaskSpec
+{
+    int priority      = 0; // lower first
+    std::size_t group = 0; // Runs::group: the Executor's group
+    Runs runs         = Runs::group;
+};
+
+class TaskGraph
+{
+public:
+    using Id = std::size_t;
+
+    Id add(std::function<void()> fn, TaskSpec spec = {});
+    // on the calling thread, until poll() returns true
+    Id add_poll(std::function<bool()> poll, int priority = 0);
+    // task once dep is done
+    void after(Id task, Id dep);
+
+    MKN_KUL_FN_SIG_RET std::size_t size() const { return tasks_.size(); }
+
+private:
+    friend class Executor;
+
+    struct Task
+    {
+        std::function<void()> fn{};
+        std::function<bool()> poll{};
+        TaskSpec spec{};
+        std::size_t deps = 0;
+        std::vector<Id> next{};
+    };
+    std::vector<Task> tasks_{};
+};
+
+struct WorkerGroup
+{
+    std::size_t threads = 1; // 0: its tasks on the calling thread
+    int nice            = 0; // added to its threads' OS niceness (Linux): above 0 yields the cores
+    // other groups whose tasks its threads take when its own queue is empty, in this order
+    std::vector<std::size_t> also{};
+};
+
+class Executor
+{
+    struct RunState;
+
+public:
+    // a submitted graph's run
+    class Run
+    {
+    public:
+        MKN_KUL_FN_SIG_RET bool done(TaskGraph::Id task) const;
+        MKN_KUL_FN_SIG_RET bool finished() const;
+
+    private:
+        friend class Executor;
+        std::shared_ptr<RunState> state_{};
+    };
+
+    explicit Executor(std::vector<WorkerGroup> groups);
+    Executor(Executor const&)            = delete;
+    Executor& operator=(Executor const&) = delete;
+    // the tasks running end, the rest dropped
+    ~Executor();
+
+    // its tasks queued as their dependencies are done (the graph's are)
+    MKN_KUL_FN_SIG_RET Run submit(TaskGraph graph);
+    // the calling thread drives the runs until these tasks of run are done (the others go on);
+    //  rethrows a task's exception once the run's running tasks ended
+    void wait(Run const& run, std::span<TaskGraph::Id const> tasks);
+    void wait(Run const& run); // all of it
+    // the calling thread drives the runs once: what main and poll tasks are ready, no waiting
+    void progress();
+
+    // between polls with nothing else to do, the calling thread blocks up to this
+    std::chrono::microseconds poll_interval{100};
+
+private:
+    struct Item
+    {
+        int priority;
+        std::uint64_t seq; // ties: submission order
+        std::shared_ptr<RunState> run;
+        TaskGraph::Id task;
+
+        bool operator<(Item const& o) const // std::priority_queue: the top is the largest
+        {
+            return std::tie(priority, seq) > std::tie(o.priority, o.seq);
+        }
+    };
+    using Queue = std::priority_queue<Item>;
+
+    struct Group
+    {
+        WorkerGroup spec;
+        Queue queue{};
+        std::condition_variable cv{};
+    };
+
+    void work_(std::size_t g);
+    // under m_: the next item of group g's threads (its queue, then those it also takes)
+    bool take_(std::size_t g, Item& item);
+    using RunPtr = std::shared_ptr<RunState>;
+    // under m_: task's dependencies met: queued where it runs
+    void ready_(RunPtr const& run, TaskGraph::Id task);
+    // task ran (or failed): its successors nearer, the drivers told
+    void finish_(RunPtr const& run, TaskGraph::Id task, std::exception_ptr error);
+    // one round of the calling thread's work: true if anything ran or completed
+    bool drive_(std::unique_lock<std::mutex>& lock);
+    void run_task_(RunPtr const& run, TaskGraph::Id task);
+
+    std::mutex m_{};
+    std::condition_variable main_cv_{}; // a completion or a main task ready
+    std::vector<std::unique_ptr<Group>> groups_{};
+    Queue main_{};              // main tasks and inline groups' tasks
+    std::vector<Item> polls_{}; // polls not done yet
+    std::vector<std::thread> threads_{};
+    std::uint64_t seq_ = 0;
+    bool stop_         = false;
+    std::thread::id caller_{};
+};
+
+struct Executor::RunState
+{
+    TaskGraph graph;
+    std::vector<std::size_t> waiting{}; // per task, its dependencies not done
+    std::vector<std::uint8_t> done{};
+    std::size_t n_done  = 0;
+    std::size_t running = 0;
+    std::exception_ptr error{};
+};
+
+} // namespace damn::core
+
+namespace damn::core
+{
+
+
+
+inline TaskGraph::Id TaskGraph::add(std::function<void()> fn, TaskSpec const spec)
+{
+    if (spec.runs == Runs::poll)
+        throw std::invalid_argument("damn::core::TaskGraph::add: a poll by add_poll");
+    tasks_.push_back({.fn = std::move(fn), .spec = spec});
+    return tasks_.size() - 1;
+}
+
+inline TaskGraph::Id TaskGraph::add_poll(std::function<bool()> poll, int const priority)
+{
+    tasks_.push_back({.poll = std::move(poll), .spec = {.priority = priority, .runs = Runs::poll}});
+    return tasks_.size() - 1;
+}
+
+inline void TaskGraph::after(Id const task, Id const dep)
+{
+    if (task >= tasks_.size() or dep >= tasks_.size() or task == dep)
+        throw std::invalid_argument("damn::core::TaskGraph::after: no such tasks");
+    tasks_[dep].next.push_back(task);
+    ++tasks_[task].deps;
+}
+
+inline bool Executor::Run::done(TaskGraph::Id const task) const
+{
+    return state_->done.at(task) != 0;
+}
+
+inline bool Executor::Run::finished() const
+{
+    return state_->n_done == state_->graph.size();
+}
+
+inline Executor::Executor(std::vector<WorkerGroup> groups)
+    : caller_{std::this_thread::get_id()}
+{
+    for (auto& spec : groups)
+        groups_.emplace_back(std::make_unique<Group>())->spec = std::move(spec);
+    for (std::size_t g = 0; g < groups_.size(); ++g)
+        for (auto const o : groups_[g]->spec.also)
+            if (o >= groups_.size())
+                throw std::invalid_argument("damn::core::Executor: no group " + std::to_string(o));
+    for (std::size_t g = 0; g < groups_.size(); ++g)
+        for (std::size_t t = 0; t < groups_[g]->spec.threads; ++t)
+            threads_.emplace_back([this, g] { work_(g); });
+}
+
+inline Executor::~Executor()
+{
+    {
+        std::scoped_lock lock{m_};
+        stop_ = true;
+    }
+    for (auto& g : groups_)
+        g->cv.notify_all();
+    for (auto& t : threads_)
+        t.join();
+}
+
+inline auto Executor::submit(TaskGraph graph) -> Run
+{
+    for (auto const& task : graph.tasks_)
+        if (task.spec.runs == Runs::group and task.spec.group >= groups_.size())
+            throw std::invalid_argument("damn::core::Executor::submit: no group "
+                                        + std::to_string(task.spec.group));
+    Run run;
+    run.state_        = std::make_shared<RunState>(RunState{.graph = std::move(graph)});
+    auto& state       = *run.state_;
+    auto const& tasks = state.graph.tasks_;
+    state.waiting.resize(tasks.size());
+    state.done.assign(tasks.size(), 0);
+    for (std::size_t i = 0; i < tasks.size(); ++i)
+        state.waiting[i] = tasks[i].deps;
+    std::scoped_lock lock{m_};
+    for (std::size_t i = 0; i < tasks.size(); ++i)
+        if (state.waiting[i] == 0)
+            ready_(run.state_, i);
+    return run;
+}
+
+inline void Executor::wait(Run const& run, std::span<TaskGraph::Id const> const tasks)
+{
+    if (std::this_thread::get_id() != caller_)
+        throw std::logic_error("damn::core::Executor::wait: on the thread that made it");
+    auto& state     = *run.state_;
+    auto const done = [&] {
+        if (state.error)
+            return state.running == 0;
+        for (auto const t : tasks)
+            if (!state.done.at(t))
+                return false;
+        return true;
+    };
+    std::unique_lock lock{m_};
+    while (!done())
+        if (!drive_(lock))
+        {
+            if (!polls_.empty())
+                main_cv_.wait_for(lock, poll_interval);
+            else
+                main_cv_.wait(lock);
+        }
+    if (state.error)
+        std::rethrow_exception(state.error);
+}
+
+inline void Executor::wait(Run const& run)
+{
+    std::vector<TaskGraph::Id> all(run.state_->graph.size());
+    for (std::size_t i = 0; i < all.size(); ++i)
+        all[i] = i;
+    wait(run, all);
+}
+
+inline void Executor::progress()
+{
+    if (std::this_thread::get_id() != caller_)
+        throw std::logic_error("damn::core::Executor::progress: on the thread that made it");
+    std::unique_lock lock{m_};
+    while (drive_(lock))
+    {
+    }
+}
+
+inline bool Executor::drive_(std::unique_lock<std::mutex>& lock)
+{
+    bool any = false;
+    if (!polls_.empty()) // every poll once, outside the lock
+    {
+        auto polls = std::move(polls_);
+        polls_.clear();
+        for (auto const& p : polls)
+        {
+            if (p.run->error) // a failed run polls nothing more
+            {
+                --p.run->running;
+                any = true;
+                continue;
+            }
+            lock.unlock();
+            bool ok                = false;
+            std::exception_ptr err = nullptr;
+            try
+            {
+                ok = p.run->graph.tasks_[p.task].poll();
+            }
+            catch (...)
+            {
+                err = std::current_exception();
+            }
+            lock.lock();
+            if (ok or err)
+            {
+                --p.run->running;
+                lock.unlock();
+                finish_(p.run, p.task, err);
+                lock.lock();
+                any = true;
+            }
+            else
+                polls_.push_back(p);
+        }
+    }
+    if (!main_.empty()) // the first main (or inline) task
+    {
+        auto const item = main_.top();
+        main_.pop();
+        ++item.run->running;
+        lock.unlock();
+        run_task_(item.run, item.task);
+        lock.lock();
+        any = true;
+    }
+    return any;
+}
+
+inline void Executor::run_task_(RunPtr const& run, TaskGraph::Id const task)
+{
+    std::exception_ptr err = nullptr;
+    bool skip              = false;
+    {
+        std::scoped_lock lock{m_};
+        skip = static_cast<bool>(run->error); // a failed run starts nothing more
+    }
+    if (!skip)
+        try
+        {
+            run->graph.tasks_[task].fn();
+        }
+        catch (...)
+        {
+            err = std::current_exception();
+        }
+    {
+        std::scoped_lock lock{m_};
+        --run->running;
+    }
+    finish_(run, task, err);
+}
+
+inline void Executor::finish_(RunPtr const& run, TaskGraph::Id const task, std::exception_ptr error)
+{
+    {
+        std::scoped_lock lock{m_};
+        if (error and !run->error)
+            run->error = error;
+        run->done[task] = 1;
+        ++run->n_done;
+        for (auto const n : run->graph.tasks_[task].next)
+            if (--run->waiting[n] == 0)
+                ready_(run, n);
+    }
+    main_cv_.notify_all();
+}
+
+inline void Executor::ready_(RunPtr const& run, TaskGraph::Id const task)
+{
+    auto const& spec = run->graph.tasks_[task].spec;
+    Item const item{spec.priority, seq_++, run, task};
+    if (spec.runs == Runs::poll)
+    {
+        ++run->running; // until it returns true
+        polls_.push_back(item);
+        return;
+    }
+    if (spec.runs == Runs::main or groups_[spec.group]->spec.threads == 0)
+    {
+        main_.push(item);
+        return;
+    }
+    groups_[spec.group]->queue.push(item);
+    groups_[spec.group]->cv.notify_one();
+    for (auto const& g : groups_) // idle threads of groups that also take it
+        for (auto const o : g->spec.also)
+            if (o == spec.group)
+                g->cv.notify_one();
+}
+
+inline bool Executor::take_(std::size_t const g, Item& item)
+{
+    auto take = [&](Queue& q) {
+        if (q.empty())
+            return false;
+        item = q.top();
+        q.pop();
+        return true;
+    };
+    if (take(groups_[g]->queue))
+        return true;
+    for (auto const o : groups_[g]->spec.also)
+        if (take(groups_[o]->queue))
+            return true;
+    return false;
+}
+
+inline void Executor::work_(std::size_t const g)
+{
+#if defined(__linux__)
+    if (auto const nice = groups_[g]->spec.nice; nice != 0) // this thread only (Linux: a task)
+        setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), nice);
+#endif
+    auto& group = *groups_[g];
+    std::unique_lock lock{m_};
+    while (true)
+    {
+        Item item{};
+        group.cv.wait(lock, [&] { return stop_ or take_(g, item); });
+        if (!item.run) // stopped, nothing taken
+            return;
+        ++item.run->running;
+        lock.unlock();
+        run_task_(item.run, item.task);
+        lock.lock();
+    }
+}
+
+} // namespace damn::core
+
+#endif // DAMN_CORE_EXEC_EXECUTOR_HPP
