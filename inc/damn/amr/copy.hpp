@@ -488,7 +488,9 @@ Plan<dim> detail::box_plan(Region const region, Neighbours<dim> const& n,
                   auto const add = [&](auto const& box) {
                       auto const bytes = static_cast<std::size_t>(box.size()) * sizeof(T);
                       out.push_back({d, link, pair, box, 0, bytes, dst.rank, k});
-                      if (region == Region::Borders and d != not_local and link.local != not_local)
+                      // local pieces' values through the buffer: sums and maxes always, ghosts
+                      //  in a copy releasing its sources when done (mpi::Copy)
+                      if (d != not_local and link.local != not_local)
                       {
                           out.back().offset = buffered;
                           buffered += bytes;

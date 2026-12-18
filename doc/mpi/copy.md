@@ -87,6 +87,25 @@ work, and kept: the plan's resources stay where they are from then on.
 message from `peer` counts as received `fn(peer, bytes)` seconds after this rank first sees it
 (probed). `poll` leaves it until then, `finish` sleeps until then.
 
+## Released
+
+`c.release_at_done()` (host fields, before any `done`): `done(i)` packs patch `i`'s values for
+every piece it feeds at once, into their places in their messages (a message is sent once all
+its pieces are in) and, for local ones, into the plan's buffer (ghosts too: a local ghost piece
+goes through it instead of straight from its source). From then on `i` is no source of the copy:
+it may change. It is still a destination: written by the copy until `ready(i)`.
+
+| Call | What |
+|---|---|
+| `ready(d)` | `d` written by the copy (or nothing to write) and no longer read by it |
+| `wait(d)` | until `ready(d)`: receives the messages `d` waits for, the moves on sibling threads ended; throws if `d` or a local source of `d` is not done |
+
+Without it a patch feeding a peer is the copy's until every patch feeding that peer is done; with
+it a destination waits only for its own sources. That is what lets a level's clusters run their
+stages apart (one cluster done with stage `k` and on to `k + 1` while another has not reached
+`k`, each stage's copy on its lane). The cost: local ghost values copied twice, through the
+buffer.
+
 ## Outbox
 
 `mpi/outbox.hpp`: what a lane of copies keeps beyond any one `Copy`, a channel per communicator.

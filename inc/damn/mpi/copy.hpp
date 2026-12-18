@@ -20,10 +20,12 @@
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -233,6 +235,12 @@ namespace detail
         std::vector<std::size_t> needs{};
         std::vector<std::uint8_t> moving{}; // per d: has moves
 
+        // release_at_done: per entry of pieces, its piece's offset in its peer's message, and per
+        //  peer the message's bytes (fields: their sizes are the plan's); made on first use
+        std::vector<std::size_t> at_in_message{}, message_bytes{};
+        // per d: its moves written (or none to write) and every read of it done
+        std::unique_ptr<std::atomic<std::uint8_t>[]> written{};
+
         std::vector<std::size_t> waiting{};
         std::vector<std::size_t> need{};                      // per d, needs counted down
         std::vector<std::uint8_t> sent{}, done{}, received{}; // per peer, patch, plan.from entry
@@ -349,6 +357,7 @@ namespace detail
             f.moving[d] = into + received > 0;
         }
 
+        f.written      = std::make_unique<std::atomic<std::uint8_t>[]>(n_local);
         plan.in_flight = made;
         return f;
     }
@@ -404,6 +413,8 @@ public:
         f_.done.assign(ld.patches.size(), 0);
         f_.received.assign(plan_.from.size(), 0);
         f_.sends.assign(f_.ranks.size(), comm::Request{});
+        for (std::size_t d = 0; d < ld.patches.size(); ++d)
+            f_.written[d].store(0, std::memory_order_relaxed);
         if (moves_())
         {
             f_.need = f_.needs;
@@ -430,16 +441,32 @@ public:
     // a dispatch order for the work before the copy (ThreadPool::PatchHooks::order)
     MKN_KUL_FN_SIG_RET std::span<std::size_t const> remote_first() const { return f_.remote_first; }
 
+    // done(i) packs patch i's values for every piece it feeds, then i is the caller's again
+    //  (else i is the copy's until finish), and ready / wait tell a destination's arrival: host
+    //  fields, before any done (doc/mpi/copy.md#released)
+    void release_at_done();
+
     // local patch i's sources are final
     void done(std::size_t const i)
     {
         if (on_device_ or i >= f_.done.size() or f_.done[i])
             return;
+        if (release_)
+            return release_done_(i);
         mark_done_(i);
         for (auto k = f_.feeds_at[i]; k < f_.feeds_at[i + 1]; ++k)
             if (--f_.waiting[f_.feeds[k]] == 0)
                 send_(f_.feeds[k]);
     }
+
+    // release_at_done: local patch d written by the copy, and no longer read by it
+    MKN_KUL_FN_SIG_RET bool ready(std::size_t const d) const
+    {
+        return f_.written[d].load(std::memory_order_acquire) != 0;
+    }
+    // release_at_done: until ready(d), receiving what d waits for; throws if d, or a local
+    //  source of d, is not done (it would never be)
+    void wait(std::size_t d);
 
     // benchmarks on one node, where messages arrive at once: doc/mpi/copy.md#in-flight
     void simulate_latency(std::function<double(int, std::size_t)> latency)
@@ -511,6 +538,11 @@ private:
                 return counted_(table, Outbox::Kind::data);
             }
 #endif
+
+        if (release_) // every patch not done, done: its values packed, each message sent once full
+            for (std::size_t i = 0; i < f_.done.size(); ++i)
+                if (!f_.done[i])
+                    release_done_(i);
 
         // 1. send: every message not sent yet packed, then sent (a packing failure sends none)
         {
@@ -605,6 +637,36 @@ private:
             ch_->received(peer.rank, kind);
     }
 
+    // release_at_done's done(i): i's values packed into each message it feeds, at their places, a
+    //  message sent once every feeder packed; i's local pieces packed (mark_done_), then every
+    //  read of i done
+    void release_done_(std::size_t const i)
+    {
+        thread_local std::vector<std::byte> one; // a piece's values, then at their place
+        for (auto k = f_.feeds_at[i]; k < f_.feeds_at[i + 1]; ++k)
+        {
+            auto const p = f_.feeds[k];
+            auto& buffer = plan_.sent[f_.ranks[p]];
+            for (auto e = f_.pieces_at[p]; e < f_.pieces_at[p + 1]; ++e)
+                if (auto const& piece = plan_.outgoing[f_.pieces[e]]; piece.src.local == i)
+                {
+                    one.clear();
+                    amr::pack_piece(region, piece, access_, ld_, one);
+                    if (one.size() != piece.bytes)
+                        throw std::runtime_error("damn::mpi::Copy: a piece's values are not its "
+                                                 "plan's size");
+                    std::memcpy(buffer.data() + f_.at_in_message[e], one.data(), one.size());
+                }
+        }
+        mark_done_(i);
+        for (auto k = f_.feeds_at[i]; k < f_.feeds_at[i + 1]; ++k)
+        {
+            ready_(i); // its values in that message
+            if (--f_.waiting[f_.feeds[k]] == 0)
+                post_(f_.feeds[k]);
+        }
+    }
+
     // peer p's message (done(): its sources final)
     void send_(std::size_t const p)
     {
@@ -630,7 +692,7 @@ private:
         f_.sends[p] = comm::send(plan_.sent[f_.ranks[p]], f_.ranks[p], outbox_.tag(), comm_);
         f_.sent[p]  = 1;
         ch_->posted(f_.ranks[p]);
-        if (moves_()) // the patches it read may change now
+        if (moves_() and !release_) // the patches it read may change now (released: at done)
             for (auto k = f_.fed_by_at[p]; k < f_.fed_by_at[p + 1]; ++k)
                 ready_(f_.fed_by[k]);
     }
@@ -648,9 +710,10 @@ private:
         f_.done[i] = 1;
         if (!moves_())
             return;
-        if constexpr (arrival == amr::Arrival::Sum or arrival == amr::Arrival::Max)
-            for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
-                amr::detail::pack_local_piece(plan_, plan_.pieces[f_.out[k]], access_, ld_);
+        if constexpr (arrival != amr::Arrival::Append)
+            if (arrival == amr::Arrival::Sum or arrival == amr::Arrival::Max or release_)
+                for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
+                    amr::detail::pack_local_piece(plan_, plan_.pieces[f_.out[k]], access_, ld_);
         ready_(i);
         for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
             ready_(plan_.pieces[f_.out[k]].dst);
@@ -659,14 +722,17 @@ private:
     // one of d's needs met: its moves run when none are left
     void ready_(std::size_t const d)
     {
-        if (--f_.need[d] != 0 or !f_.moving[d])
+        if (--f_.need[d] != 0)
             return;
+        if (!f_.moving[d])
+            return f_.written[d].store(1, std::memory_order_release);
         auto& pool = core::ThreadPool::INSTANCE();
         moving_ += pool.siblings() > 0;
         pool.sibling_task([this, d]() noexcept {
             try
             {
                 move_(d);
+                f_.written[d].store(1, std::memory_order_release);
             }
             catch (...)
             {
@@ -696,7 +762,13 @@ private:
         else if constexpr (arrival == Arrival::Assign)
         {
             for (auto k = f_.into_at[d]; k < f_.into_at[d + 1]; ++k)
-                amr::detail::assign_piece(pieces[f_.into[k]], access_, ld_);
+                if (release_) // the source's values as they were at its done
+                {
+                    std::byte const* at = plan_.sources[f_.into[k]];
+                    amr::unpack_piece<arrival>(region, pieces[f_.into[k]], access_, ld_, at);
+                }
+                else
+                    amr::detail::assign_piece(pieces[f_.into[k]], access_, ld_);
             received();
         }
         else if constexpr (arrival == Arrival::Max)
@@ -781,6 +853,7 @@ private:
     Outbox& outbox_;
     Outbox::Channel* ch_ = nullptr; // comm's, on outbox_'s lane
     bool finished_       = false;
+    bool release_        = false; // release_at_done
     bool exchanging_     = false; // within a device copy's exchange
     std::size_t moving_  = 0;     // moves given to sibling threads, not waited for
     std::mutex move_mutex_;
@@ -790,6 +863,72 @@ private:
     bool on_device_ = false; // one launch packs every piece: done() and poll() wait for finish()
     std::function<double(int, std::size_t)> latency_{};
 };
+
+template<amr::Region region, amr::Arrival arrival, std::size_t dim, typename Access,
+         typename PatchData>
+void Copy<region, arrival, dim, Access, PatchData>::release_at_done()
+{
+    if (!moves_())
+        throw std::runtime_error("damn::mpi::Copy::release_at_done: host fields only");
+    if (std::ranges::find(f_.done, 1) != f_.done.end())
+        throw std::runtime_error("damn::mpi::Copy::release_at_done: before any done");
+    if (f_.at_in_message.size() != f_.pieces.size()) // once per plan
+    {
+        f_.at_in_message.assign(f_.pieces.size(), 0);
+        f_.message_bytes.assign(f_.ranks.size(), 0);
+        for (std::size_t p = 0; p < f_.ranks.size(); ++p)
+            for (auto e = f_.pieces_at[p]; e < f_.pieces_at[p + 1]; ++e)
+            {
+                f_.at_in_message[e] = f_.message_bytes[p];
+                f_.message_bytes[p] += plan_.outgoing[f_.pieces[e]].bytes;
+            }
+    }
+    for (std::size_t p = 0; p < f_.ranks.size(); ++p)
+        plan_.sent[f_.ranks[p]].resize(f_.message_bytes[p]);
+    release_ = true;
+}
+
+template<amr::Region region, amr::Arrival arrival, std::size_t dim, typename Access,
+         typename PatchData>
+void Copy<region, arrival, dim, Access, PatchData>::wait(std::size_t const d)
+{
+    if (!release_)
+        throw std::runtime_error("damn::mpi::Copy::wait: after release_at_done only");
+    auto const never = [&](std::string const& why) {
+        throw std::runtime_error("damn::mpi::Copy::wait: patch " + std::to_string(d) + " " + why);
+    };
+    if (d >= f_.done.size())
+        never("is not local");
+    if (!f_.done[d])
+        never("is not done");
+    for (auto k = f_.into_at[d]; k < f_.into_at[d + 1]; ++k)
+        if (!f_.done[plan_.pieces[f_.into[k]].src.local])
+            never("has a local source not done");
+    while (!ready(d))
+    {
+        poll();
+        if (ready(d))
+            break;
+        bool received = false; // a message d waits for, waited for
+        for (std::size_t j = 0; j < plan_.from.size() and !received; ++j)
+            if (!f_.received[j])
+                for (auto const i : plan_.from[j].second)
+                    if (plan_.pieces[i].dst == d)
+                    {
+                        wait_(j);
+                        receive_(j);
+                        received = true;
+                        break;
+                    }
+        if (!received) // its moves on a sibling thread
+            std::this_thread::yield();
+        if (move_error_)
+        {
+            wait_moves_();
+            std::rethrow_exception(std::exchange(move_error_, nullptr));
+        }
+    }
+}
 
 // access: amr::by_name, or accessors one per pair
 template<amr::Region region, amr::Arrival arrival, std::size_t dim, typename Access,

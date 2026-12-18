@@ -95,7 +95,7 @@ struct Plan
     Region region = Region::Ghosts;
     std::vector<Piece<dim>> pieces{};
     std::vector<Piece<dim>> outgoing{};
-    std::vector<std::byte> buffer{}; // local sums/maxes, kept between copies
+    std::vector<std::byte> buffer{}; // local pieces' values (sums, maxes, released), kept
     std::map<int, std::vector<std::byte>> sent{}, received{}; // per peer rank, kept as well
     std::shared_ptr<void> device{};    // device_copy.hpp's pieces table (GPU builds), kept as well
     std::shared_ptr<void> in_flight{}; // mpi/copy.hpp's per peer schedule (mpi::Copy), kept as well

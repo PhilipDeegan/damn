@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -460,9 +461,17 @@ TEST(MpiCopy, lanesInFlightTogether)
         for (std::size_t i = 0; i < size(b.ld); ++i)
             ghosts.done(i), again.done(i), sums.done(i);
         if (world.rank() % 2)
-            sums.finish(), again.finish(), ghosts.finish();
+        {
+            sums.finish();
+            again.finish();
+            ghosts.finish();
+        }
         else
-            ghosts.finish(), again.finish(), sums.finish();
+        {
+            ghosts.finish();
+            again.finish();
+            sums.finish();
+        }
 
         for (std::size_t i = 0; i < size(a.ld); ++i)
         {
@@ -474,6 +483,78 @@ TEST(MpiCopy, lanesInFlightTogether)
                     EXPECT_TRUE(std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y)
                                 or (std::isnan(x) and std::isnan(y)))
                         << i << " " << p;
+                });
+        }
+    }
+}
+
+// release_at_done: each patch's values packed at its done, so it may change after (here its
+//  sources overwritten): ghosts, sums and maxes the bits of copies without it, each destination
+//  waited for apart before the copy finishes
+TEST(MpiCopy, releasedAtDoneGivesWhatCopyGives)
+{
+    auto const init = [](auto const& h, auto const& patch, auto& data) {
+        core::for_each_point(domain_box(data.Bx, patch.box),
+                             [&](auto const& p) { value(data.Bx, patch.box, p) = f_of(h, p); });
+        core::for_each_point(ghost_box(data.rho, patch.box), [&](auto const& p) {
+            value(data.rho, patch.box, p) = 0.1 + 1. / (3. + patch.id) + 1e-3 * f_of(h, p) / 7.;
+        });
+        core::for_each_point(ghost_box(data.Ez, patch.box), [&](auto const& p) {
+            value(data.Ez, patch.box, p) = std::sin(1. + patch.id + f_of(h, p));
+        });
+    };
+    auto const same = [](double const x, double const y) {
+        return std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y)
+               or (std::isnan(x) and std::isnan(y));
+    };
+    for (auto const periodic : {false, true})
+    {
+        World a{periodic}, b{periodic};
+        for (auto* w : {&a, &b})
+            for_each_patch(w->ld, [&](auto const& patch, auto& data) { init(w->h, patch, data); });
+        mpi::copy(fill_ghosts, a.n, {"Bx"}, a.ld);
+        mpi::copy(sum_borders, a.n, {"rho"}, a.ld);
+        mpi::copy(max_borders, a.n, {"Ez"}, a.ld);
+
+        auto const n        = size(b.ld);
+        auto const released = [&](auto const op, char const* const name, auto&& after_done) {
+            mpi::Copy c{op, b.n, same_names({name}), by_name, b.ld};
+            c.release_at_done();
+            for (std::size_t k = 0; k < n; ++k)
+            {
+                c.done(n - 1 - k);
+                after_done(n - 1 - k);
+            }
+            for (std::size_t d = 0; d < n; ++d)
+            {
+                c.wait(d);
+                EXPECT_TRUE(c.ready(d)) << d;
+            }
+            c.finish();
+        };
+        released(fill_ghosts, "Bx", [&](std::size_t const i) { // its sources: NaN from now on
+            auto const& box = b.ld.patches[i].box;
+            core::for_each_point(domain_box(b.ld.data[i].Bx, box), [&](auto const& p) {
+                value(b.ld.data[i].Bx, box, p) = std::numeric_limits<double>::quiet_NaN();
+            });
+        });
+        released(sum_borders, "rho", [](std::size_t) {});
+        released(max_borders, "Ez", [](std::size_t) {});
+
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            auto const& box = a.ld.patches[i].box;
+            auto const& x   = a.ld.data[i];
+            auto const& y   = b.ld.data[i];
+            core::for_each_point(ghost_box(x.Bx, box), [&](auto const& p) {
+                if (!isIn(p, domain_box(x.Bx, box)))
+                {
+                    EXPECT_TRUE(same(value(x.Bx, box, p), value(y.Bx, box, p))) << i << " " << p;
+                }
+            });
+            for (auto const f : {&toy::PatchData::rho, &toy::PatchData::Ez})
+                core::for_each_point(ghost_box(x.*f, box), [&](auto const& p) {
+                    EXPECT_TRUE(same(value(x.*f, box, p), value(y.*f, box, p))) << i << " " << p;
                 });
         }
     }
