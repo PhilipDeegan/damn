@@ -290,7 +290,7 @@ struct Bench
             [&](std::size_t const i) { task(w, i, step); });
         auto const t1 = Clock::now();
         {
-            mpi::Copy c{op, w.n, same_names({name}), by_name, w.ld};
+            mpi::Copy c{op, w.n, same_names(name), by_name, w.ld};
             network(c, step);
             c.finish();
         }
@@ -301,7 +301,7 @@ struct Bench
 
     void distance_first_overlaps(World& w, int const step) const
     {
-        mpi::Copy c{op, w.n, same_names({name}), by_name, w.ld};
+        mpi::Copy c{op, w.n, same_names(name), by_name, w.ld};
         network(c, step);
         auto const order = c.remote_first();
         core::ThreadPool::INSTANCE().patch_exec(
