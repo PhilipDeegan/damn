@@ -20,10 +20,12 @@
 #include "damn/mpi/outbox.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -47,7 +49,8 @@ struct LevelData;
 namespace damn::mpi
 {
 // a copy in flight while the level's work runs: doc/mpi/copy.md#in-flight
-// comm calls from one thread (Threads::funneled)
+// comm calls from one thread (Threads::funneled). The DAO's lane: one Copy in flight per lane, a
+//  plan of its own (amr::plan_for's slot) and tags
 // DAO: its CopyDAO type, the spec
 template<typename DAO>
 class Copy
@@ -81,8 +84,21 @@ public:
         return impl_.f_.remote_first;
     }
 
+    // done(i) packs patch i's values for every piece it feeds, then i is the caller's again
+    //  (else i is the copy's until finish), and a destination is written by wait (or finish)
+    //  alone: host resources, before any done (doc/mpi/copy.md#released)
+    void release_at_done() { impl_.release_at_done(); }
+
     // local patch i's sources are final
     void done(std::size_t const i) { impl_.done(i); }
+
+    // release_at_done: every value local patch d waits for in (wait(d) does not wait)
+    MKN_KUL_FN_SIG_RET bool ready(std::size_t const d) const { return impl_.arrived(d); }
+    // release_at_done: until ready(d), receiving what d waits for, then d written (once); throws
+    //  unless can_wait(d) (it would never be ready)
+    void wait(std::size_t const d) { impl_.wait_for(d); }
+    // release_at_done: d local and done, and its local sources too
+    MKN_KUL_FN_SIG_RET bool can_wait(std::size_t const d) const { return impl_.can_wait(d); }
 
     // benchmarks on one node, where messages arrive at once: doc/mpi/copy.md#in-flight
     void simulate_latency(std::function<double(int, std::size_t)> latency)
@@ -120,7 +136,7 @@ DAMN_DAO_FN(, copy, CopyDAO)
 template<amr::Region region, amr::Arrival arrival, std::size_t dim, typename PatchData>
 void copy(CopyByNameDAO<region, arrival, dim, PatchData> const& in)
 {
-    copy(in.op, in.n, in.pairs, amr::by_name, in.ld, in.comm);
+    copy(in.op, in.n, in.pairs, amr::by_name, in.ld, in.comm, in.lane);
 }
 DAMN_DAO_FN(, copy, CopyByNameDAO)
 
@@ -149,8 +165,8 @@ inline void check_device_aware()
 }
 #endif // DAMN_HAVE_GPU
 
-// one damn::mpi::Copy per rank at a time: its messages matched by peer and copy_tag (#57)
-inline bool copy_in_flight = false;
+// one damn::mpi::Copy per lane at a time: its messages matched by peer and the lane's tags (#57)
+inline std::array<bool, static_cast<std::size_t>(Lane::count)> copy_in_flight{};
 
 // damn::mpi::Copy's schedule, built once per plan (plan.in_flight), with its per copy state
 struct InFlight
@@ -175,6 +191,17 @@ struct InFlight
     //  piece, each message its values go in (packed: a fold must not change them before)
     std::vector<std::size_t> needs{};
     std::vector<std::uint8_t> moving{}; // per d: has moves
+
+    // release_at_done: per entry of pieces, its piece's offset in its peer's message, and per
+    //  peer the message's bytes (fields: their sizes are the plan's); made on first use
+    std::vector<std::size_t> at_in_message{}, message_bytes{};
+    // per d: its moves written (or none to write) and every read of it done
+    std::unique_ptr<std::atomic<std::uint8_t>[]> written{};
+    // release_at_done: per d, every value it waits for in (its moves wait for wait(d))
+    std::vector<std::uint8_t> arrived{};
+    // release_at_done, items: per local piece its items, per entry of pieces its piece's
+    //  (their sizes vary), kept so a step does not allocate once grown
+    std::vector<std::vector<std::byte>> local_items{}, out_items{};
 
     std::vector<std::size_t> waiting{};
     std::vector<std::size_t> need{};                      // per d, needs counted down
@@ -292,6 +319,7 @@ InFlight& in_flight(amr::Plan<dim>& plan, std::size_t const n_local)
         f.moving[d] = into + received > 0;
     }
 
+    f.written      = std::make_unique<std::atomic<std::uint8_t>[]>(n_local);
     plan.in_flight = made;
     return f;
 }
@@ -314,7 +342,11 @@ struct Copy<DAO>::Impl
     //  buffer MPI still reads; messages left pending break the lane until a reset
     ~Impl();
 
+    void release_at_done();
     void done(std::size_t i);
+    MKN_KUL_FN_SIG_RET bool arrived(std::size_t d) const;
+    void wait_for(std::size_t d);
+    MKN_KUL_FN_SIG_RET bool can_wait(std::size_t d) const;
     void simulate_latency(std::function<double(int, std::size_t)> latency);
     void poll();
     void finish();
@@ -326,6 +358,8 @@ struct Copy<DAO>::Impl
 #endif
     void abandon() noexcept;
     void counted(auto const& table, Outbox::Kind kind);
+    void release_done(std::size_t i);
+    void write(std::size_t d);
     void send(std::size_t p);
     void pack(std::size_t p);
     void post(std::size_t p);
@@ -342,9 +376,11 @@ struct Copy<DAO>::Impl
     Access const& access_;
     amr::LevelData<dim, PatchData>& ld_;
     comm::Comm const& comm_;
-    Outbox& outbox_      = outbox();
+    std::size_t lane_;
+    Outbox& outbox_;
     Outbox::Channel* ch_ = nullptr; // comm's, on outbox_'s lane
     bool finished_       = false;
+    bool release_        = false; // release_at_done
     bool exchanging_     = false; // within a device copy's exchange
     std::size_t moving_  = 0;     // moves given to sibling threads, not waited for
     std::mutex move_mutex_;
@@ -361,13 +397,15 @@ Copy<DAO>::Impl::Impl(DAO const& in)
     , access_{in.access}
     , ld_{in.ld}
     , comm_{in.comm}
+    , lane_{static_cast<std::size_t>(in.lane)}
+    , outbox_{outbox(in.lane)}
     , plan_{(amr::check_access(in.access, in.pairs.size()),
-             amr::plan_for(region, in.n, in.ld, in.pairs))}
+             amr::plan_for(region, in.n, in.ld, in.pairs, lane_))}
     , f_{detail::in_flight(plan_, in.ld.patches.size())}
 {
     // before the plan's per copy state is reset: another Copy may be on the same plan
-    if (detail::copy_in_flight)
-        throw std::runtime_error("damn::mpi::Copy: another copy is in flight");
+    if (detail::copy_in_flight[lane_])
+        throw std::runtime_error("damn::mpi::Copy: another copy is in flight on its lane");
 
     // on the device or not, from the resources' sides (a host and device mix throws here); the
     //  table, the resources' addresses, made by finish(), after the work (a plan's first use)
@@ -391,14 +429,16 @@ Copy<DAO>::Impl::Impl(DAO const& in)
     f_.done.assign(ld_.patches.size(), 0);
     f_.received.assign(plan_.from.size(), 0);
     f_.sends.assign(f_.ranks.size(), comm::Request{});
+    for (std::size_t d = 0; d < ld_.patches.size(); ++d)
+        f_.written[d].store(0, std::memory_order_relaxed);
     if (moves())
     {
         f_.need = f_.needs;
         amr::detail::local_sources(plan_); // received ones' set as they come
     }
     // last: a constructor that throws leaves none in flight, nothing on the channel
-    ch_                    = &outbox_.open(comm_, f_.ranks.size());
-    detail::copy_in_flight = true;
+    ch_                           = &outbox_.open(comm_, f_.ranks.size());
+    detail::copy_in_flight[lane_] = true;
 }
 
 template<typename DAO>
@@ -407,7 +447,7 @@ Copy<DAO>::Impl::~Impl()
     wait_moves(); // none still writing the level
     if (!finished_ and !comm::finalized())
         abandon();
-    detail::copy_in_flight = false;
+    detail::copy_in_flight[lane_] = false;
 }
 
 template<typename DAO>
@@ -415,10 +455,96 @@ void Copy<DAO>::Impl::done(std::size_t const i)
 {
     if (on_device_ or i >= f_.done.size() or f_.done[i])
         return;
+    if (release_)
+        return release_done(i);
     mark_done(i);
     for (auto k = f_.feeds_at[i]; k < f_.feeds_at[i + 1]; ++k)
         if (--f_.waiting[f_.feeds[k]] == 0)
             send(f_.feeds[k]);
+}
+
+template<typename DAO>
+void Copy<DAO>::Impl::release_at_done()
+{
+    if (on_device_)
+        throw std::runtime_error("damn::mpi::Copy::release_at_done: host resources only");
+    if (std::ranges::find(f_.done, 1) != f_.done.end())
+        throw std::runtime_error("damn::mpi::Copy::release_at_done: before any done");
+    if (f_.at_in_message.size() != f_.pieces.size()) // once per plan
+    {
+        f_.at_in_message.assign(f_.pieces.size(), 0);
+        f_.message_bytes.assign(f_.ranks.size(), 0);
+        for (std::size_t p = 0; p < f_.ranks.size(); ++p)
+            for (auto e = f_.pieces_at[p]; e < f_.pieces_at[p + 1]; ++e)
+            {
+                f_.at_in_message[e] = f_.message_bytes[p];
+                f_.message_bytes[p] += plan_.outgoing[f_.pieces[e]].bytes;
+            }
+    }
+    f_.arrived.assign(f_.done.size(), 0);
+    if constexpr (arrival == amr::Arrival::Append) // counted down from here, as fields' from open
+    {
+        f_.local_items.resize(plan_.pieces.size());
+        f_.out_items.resize(f_.pieces.size());
+        f_.need = f_.needs;
+        plan_.sources.assign(plan_.pieces.size(), nullptr);
+    }
+    else
+        for (std::size_t p = 0; p < f_.ranks.size(); ++p)
+            plan_.sent[f_.ranks[p]].resize(f_.message_bytes[p]);
+    release_ = true;
+}
+
+template<typename DAO>
+bool Copy<DAO>::Impl::arrived(std::size_t const d) const
+{
+    return release_ and f_.arrived[d] != 0;
+}
+
+template<typename DAO>
+void Copy<DAO>::Impl::wait_for(std::size_t const d)
+{
+    if (!release_)
+        throw std::runtime_error("damn::mpi::Copy::wait: after release_at_done only");
+    auto const never = [&](std::string const& why) {
+        throw std::runtime_error("damn::mpi::Copy::wait: patch " + std::to_string(d) + " " + why);
+    };
+    if (!can_wait(d))
+        never(d >= f_.done.size() ? "is not local"
+              : !f_.done[d]       ? "is not done"
+                                  : "has a local source not done");
+    while (!arrived(d))
+    {
+        poll();
+        if (arrived(d))
+            break;
+        bool received = false; // a message d waits for, waited for
+        for (std::size_t j = 0; j < plan_.from.size() and !received; ++j)
+            if (!f_.received[j])
+                for (auto const i : plan_.from[j].second)
+                    if (plan_.pieces[i].dst == d)
+                    {
+                        wait(j);
+                        receive(j);
+                        received = true;
+                        break;
+                    }
+        if (!received)
+            throw std::logic_error("damn::mpi::Copy::wait: patch " + std::to_string(d)
+                                   + " waits for nothing left to receive");
+    }
+    write(d);
+}
+
+template<typename DAO>
+bool Copy<DAO>::Impl::can_wait(std::size_t const d) const
+{
+    if (!release_ or d >= f_.done.size() or !f_.done[d])
+        return false;
+    for (auto k = f_.into_at[d]; k < f_.into_at[d + 1]; ++k)
+        if (!f_.done[plan_.pieces[f_.into[k]].src.local])
+            return false;
+    return true;
 }
 
 template<typename DAO>
@@ -441,12 +567,12 @@ void Copy<DAO>::Impl::poll()
         auto const peer = plan_.from[j].first;
         if (!latency_)
         {
-            if (comm::probe(peer, copy_tag, /*wait=*/false, comm_))
+            if (comm::probe(peer, outbox_.tag(), /*wait=*/false, comm_))
                 receive(j);
             continue;
         }
         if (!f_.due[j])
-            if (auto const bytes = comm::probe(peer, copy_tag, /*wait=*/false, comm_))
+            if (auto const bytes = comm::probe(peer, outbox_.tag(), /*wait=*/false, comm_))
             {
                 f_.probed[j] = *bytes;
                 f_.due[j]    = due_of(j);
@@ -485,6 +611,24 @@ void Copy<DAO>::Impl::finish()
             return counted(table, Outbox::Kind::data);
         }
 #endif
+
+    if (release_) // every patch not done, done (each message sent once full), all received,
+    {             //  every destination not written by wait written
+        for (std::size_t i = 0; i < f_.done.size(); ++i)
+            if (!f_.done[i])
+                release_done(i);
+        for (std::size_t j = 0; j < plan_.from.size(); ++j)
+            if (!f_.received[j])
+            {
+                wait(j);
+                receive(j);
+            }
+        for (std::size_t d = 0; d < f_.done.size(); ++d)
+            write(d);
+        DAMN_LOG_SCOPE(2, "damn::mpi::copy::sends");
+        comm::wait_all(f_.sends);
+        return;
+    }
 
     // 1. send: every message not sent yet packed, then sent (a packing failure sends none)
     {
@@ -565,7 +709,7 @@ void Copy<DAO>::Impl::fields_on_device(amr::detail::DeviceTable<dim>& table)
         auto const& peer = table.from[k];
         recvs[k]
             = comm::receive(detail::bytes_of(table.recv.data() + peer.begin, peer.count * value),
-                            peer.rank, copy_tag, comm_);
+                            peer.rank, outbox_.tag(), comm_);
     }
 
     core::ScratchVector<comm::Request> sends;
@@ -578,7 +722,7 @@ void Copy<DAO>::Impl::fields_on_device(amr::detail::DeviceTable<dim>& table)
             auto const& peer = table.to[k];
             sends[k]
                 = comm::send(detail::bytes_of(table.send.data() + peer.begin, peer.count * value),
-                             peer.rank, copy_tag, comm_);
+                             peer.rank, outbox_.tag(), comm_);
         }
     }
 
@@ -620,7 +764,7 @@ void Copy<DAO>::Impl::items_on_device(amr::detail::ItemTable<dim>& table)
     {
         auto& peer = table.from[k];
         counts[k]  = comm::receive(detail::bytes_of(peer.header.data(), peer.header.size() * words),
-                                   peer.rank, copy_counts_tag, comm_);
+                                   peer.rank, outbox_.tag(Outbox::Kind::counts), comm_);
     }
 
     core::ScratchVector<comm::Request> sends;
@@ -634,9 +778,9 @@ void Copy<DAO>::Impl::items_on_device(amr::detail::ItemTable<dim>& table)
             auto const& peer = table.to[k];
             sends[2 * k]
                 = comm::send(detail::bytes_of(peer.header.data(), peer.header.size() * words),
-                             peer.rank, copy_counts_tag, comm_);
+                             peer.rank, outbox_.tag(Outbox::Kind::counts), comm_);
             sends[2 * k + 1] = comm::send(detail::bytes_of(send + peer.begin, peer.bytes),
-                                          peer.rank, copy_tag, comm_);
+                                          peer.rank, outbox_.tag(), comm_);
         }
     }
 
@@ -663,7 +807,7 @@ void Copy<DAO>::Impl::items_on_device(amr::detail::ItemTable<dim>& table)
     {
         auto const& peer = table.from[k];
         recvs[k]         = comm::receive(detail::bytes_of(recv + peer.begin, peer.bytes), peer.rank,
-                                         copy_tag, comm_);
+                                         outbox_.tag(), comm_);
     }
     {
         DAMN_LOG_SCOPE(2, "damn::mpi::copy::wait"); // for the peers' items
@@ -718,6 +862,56 @@ void Copy<DAO>::Impl::counted(auto const& table, Outbox::Kind const kind)
         ch_->received(peer.rank, kind);
 }
 
+// release_at_done's done(i): i's values packed into each message it feeds, at their places, a
+//  message sent once every feeder packed; i's local pieces packed (mark_done), then every read
+//  of i done
+template<typename DAO>
+void Copy<DAO>::Impl::release_done(std::size_t const i)
+{
+    thread_local std::vector<std::byte> one; // a piece's values, then at their place
+    for (auto k = f_.feeds_at[i]; k < f_.feeds_at[i + 1]; ++k)
+    {
+        auto const p = f_.feeds[k];
+        auto& buffer = plan_.sent[f_.ranks[p]];
+        for (auto e = f_.pieces_at[p]; e < f_.pieces_at[p + 1]; ++e)
+            if (auto const& piece = plan_.outgoing[f_.pieces[e]]; piece.src.local == i)
+            {
+                if constexpr (arrival == amr::Arrival::Append) // whole at post
+                {
+                    f_.out_items[e].clear();
+                    amr::pack_piece(region, piece, access_, ld_, f_.out_items[e]);
+                    continue;
+                }
+                one.clear();
+                amr::pack_piece(region, piece, access_, ld_, one);
+                if (one.size() != piece.bytes)
+                    throw std::runtime_error("damn::mpi::Copy: a piece's values are not its "
+                                             "plan's size");
+                std::memcpy(buffer.data() + f_.at_in_message[e], one.data(), one.size());
+            }
+    }
+    mark_done(i);
+    for (auto k = f_.feeds_at[i]; k < f_.feeds_at[i + 1]; ++k)
+    {
+        ready(i); // its values in that message
+        if (--f_.waiting[f_.feeds[k]] == 0)
+            post(f_.feeds[k]);
+    }
+}
+
+// release_at_done: d's moves, once, here (its values all in)
+template<typename DAO>
+void Copy<DAO>::Impl::write(std::size_t const d)
+{
+    if (f_.written[d].load(std::memory_order_relaxed))
+        return;
+    if (!f_.arrived[d])
+        throw std::logic_error("damn::mpi::Copy: a destination written before its values");
+    if (f_.moving[d])
+        move(d);
+    f_.written[d].store(1, std::memory_order_release);
+}
+
 // peer p's message (done(): its sources final)
 template<typename DAO>
 void Copy<DAO>::Impl::send(std::size_t const p)
@@ -743,10 +937,25 @@ void Copy<DAO>::Impl::pack(std::size_t const p)
 template<typename DAO>
 void Copy<DAO>::Impl::post(std::size_t const p)
 {
-    f_.sends[p] = comm::send(plan_.sent[f_.ranks[p]], f_.ranks[p], copy_tag, comm_);
+    if constexpr (arrival == amr::Arrival::Append)
+        if (release_) // its pieces' items in plan order, each after its bytes (a receiver
+        {             //  finds each piece's without unpacking the ones before)
+            auto& buffer = plan_.sent[f_.ranks[p]];
+            buffer.clear();
+            for (auto e = f_.pieces_at[p]; e < f_.pieces_at[p + 1]; ++e)
+            {
+                auto const& items = f_.out_items[e];
+                std::uint64_t const bytes{items.size()};
+                auto const at = buffer.size();
+                buffer.resize(at + sizeof(bytes));
+                std::memcpy(buffer.data() + at, &bytes, sizeof(bytes));
+                buffer.insert(buffer.end(), items.begin(), items.end());
+            }
+        }
+    f_.sends[p] = comm::send(plan_.sent[f_.ranks[p]], f_.ranks[p], outbox_.tag(), comm_);
     f_.sent[p]  = 1;
     ch_->posted(f_.ranks[p]);
-    if (moves()) // the patches it read may change now
+    if (moves() and !release_) // the patches it read may change now (released: at done)
         for (auto k = f_.fed_by_at[p]; k < f_.fed_by_at[p + 1]; ++k)
             ready(f_.fed_by[k]);
 }
@@ -764,9 +973,16 @@ template<typename DAO>
 void Copy<DAO>::Impl::mark_done(std::size_t const i)
 {
     f_.done[i] = 1;
-    if (!moves())
+    if (!moves() and !release_)
         return;
-    if constexpr (arrival == amr::Arrival::Sum or arrival == amr::Arrival::Max)
+    if constexpr (arrival == amr::Arrival::Append) // released: its local pieces' items
+        for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
+        {
+            f_.local_items[f_.out[k]].clear();
+            amr::pack_piece(region, plan_.pieces[f_.out[k]], access_, ld_,
+                            f_.local_items[f_.out[k]]);
+        }
+    else if (arrival == amr::Arrival::Sum or arrival == amr::Arrival::Max or release_)
         for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
             amr::detail::pack_local_piece(plan_, plan_.pieces[f_.out[k]], access_, ld_);
     ready(i);
@@ -778,14 +994,27 @@ void Copy<DAO>::Impl::mark_done(std::size_t const i)
 template<typename DAO>
 void Copy<DAO>::Impl::ready(std::size_t const d)
 {
-    if (--f_.need[d] != 0 or !f_.moving[d])
+    if (--f_.need[d] != 0)
         return;
+    if (release_) // written by wait(d) or finish
+    {
+        f_.arrived[d] = 1;
+        return;
+    }
+    if (!f_.moving[d])
+        return f_.written[d].store(1, std::memory_order_release);
+    if constexpr (arrival == amr::Arrival::Append) // here: appending is not known thread safe
+    {
+        move(d);
+        return f_.written[d].store(1, std::memory_order_release);
+    }
     auto& pool = core::ThreadPool::INSTANCE();
     moving_ += pool.siblings() > 0;
     pool.sibling_task([this, d]() noexcept {
         try
         {
             move(d);
+            f_.written[d].store(1, std::memory_order_release);
         }
         catch (...)
         {
@@ -810,13 +1039,29 @@ void Copy<DAO>::Impl::move(std::size_t const d)
             amr::unpack_piece<arrival>(region, pieces[f_.remote[k]], access_, ld_, at);
         }
     };
-    if constexpr (arrival == Arrival::Sum)
+    if constexpr (arrival == Arrival::Append) // as finish: local, received, then appended
+    {
+        for (auto k = f_.into_at[d]; k < f_.into_at[d + 1]; ++k)
+        {
+            std::byte const* at = f_.local_items[f_.into[k]].data();
+            amr::unpack_piece<arrival>(region, pieces[f_.into[k]], access_, ld_, at);
+        }
+        received();
+        amr::detail::appended(plan_, access_, ld_, d);
+    }
+    else if constexpr (arrival == Arrival::Sum)
         for (auto g = f_.groups_at[d]; g < f_.groups_at[d + 1]; ++g)
             amr::detail::fold_group(plan_, g, access_, ld_);
     else if constexpr (arrival == Arrival::Assign)
     {
         for (auto k = f_.into_at[d]; k < f_.into_at[d + 1]; ++k)
-            amr::detail::assign_piece(pieces[f_.into[k]], access_, ld_);
+            if (release_) // the source's values as they were at its done
+            {
+                std::byte const* at = plan_.sources[f_.into[k]];
+                amr::unpack_piece<arrival>(region, pieces[f_.into[k]], access_, ld_, at);
+            }
+            else
+                amr::detail::assign_piece(pieces[f_.into[k]], access_, ld_);
         received();
     }
     else if constexpr (arrival == Arrival::Max)
@@ -855,7 +1100,7 @@ void Copy<DAO>::Impl::wait(std::size_t const j)
         return; // receive_message waits
     if (!f_.due[j])
     {
-        f_.probed[j] = *comm::probe(plan_.from[j].first, copy_tag, /*wait=*/true, comm_);
+        f_.probed[j] = *comm::probe(plan_.from[j].first, outbox_.tag(), /*wait=*/true, comm_);
         f_.due[j]    = due_of(j);
     }
     std::this_thread::sleep_until(*f_.due[j]);
@@ -874,10 +1119,10 @@ void Copy<DAO>::Impl::receive(std::size_t const j)
 {
     auto const peer = plan_.from[j].first;
     DAMN_LOG_SCOPE(2, "damn::mpi::copy::recv"); // the message out of the transport
-    comm::receive_message(peer, copy_tag, plan_.received[peer], comm_);
+    comm::receive_message(peer, outbox_.tag(), plan_.received[peer], comm_);
     f_.received[j] = 1;
     ch_->received(peer);
-    if (!moves())
+    if (!moves() and !release_)
         return;
 
     // each piece's values in the message, in plan order, then their destinations nearer
@@ -885,10 +1130,20 @@ void Copy<DAO>::Impl::receive(std::size_t const j)
     std::byte const* at = buffer.data();
     for (auto const i : plan_.from[j].second)
     {
-        if (at + plan_.pieces[i].bytes > buffer.data() + buffer.size())
+        auto bytes = plan_.pieces[i].bytes;
+        if constexpr (arrival == amr::Arrival::Append) // released: each piece's bytes first
+        {
+            std::uint64_t n = 0;
+            if (at + sizeof(n) > buffer.data() + buffer.size())
+                break;
+            std::memcpy(&n, at, sizeof(n));
+            at += sizeof(n);
+            bytes = static_cast<std::size_t>(n);
+        }
+        if (at + bytes > buffer.data() + buffer.size())
             break; // checked below
         plan_.sources[i] = at;
-        at += plan_.pieces[i].bytes;
+        at += bytes;
     }
     if (at != buffer.data() + buffer.size())
         throw std::runtime_error("damn::mpi::copy: rank " + std::to_string(peer)

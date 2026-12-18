@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -260,6 +261,55 @@ TEST_P(MpiLeaving, particlesArriveWhereTheirCellIsOwned)
 
 INSTANTIATE_TEST_SUITE_P(Mpi, MpiLeaving, ::testing::Bool());
 
+// release_at_done: each patch's leaving items packed at its done, so it may change after (here
+//  cleared): every destination's items those of the copy without it, in the same order
+TEST_P(MpiLeaving, releasedAtDoneGivesWhatCopyGives)
+{
+    bool const periodic = GetParam();
+    World a{periodic}, b{periodic};
+    for (auto* w : {&a, &b})
+        for_each_patch(w->ld, [&](auto const& patch, auto& data) {
+            core::for_each_point(ghost_box(data.patch_ghost, patch.box), [&](auto const& c) {
+                if (!isIn(c, patch.box))
+                    data.patch_ghost.items.push_back({{c[0], c[1]}, {c[0], c[1]}, patch.id});
+            });
+        });
+    std::vector<ResourcePair> const pairs{{"patch_ghost", "domain"}};
+    mpi::copy(gather_leaving, a.n, pairs, a.ld);
+
+    auto const n = size(b.ld);
+    {
+        mpi::Copy c{gather_leaving, b.n, pairs, by_name, b.ld};
+        c.release_at_done();
+        for (std::size_t k = 0; k < n; ++k)
+        {
+            c.done(k);
+            b.ld.data[k].patch_ghost.items.clear();
+        }
+        for (std::size_t d = n; d-- > 0;)
+        {
+            c.wait(d);
+            EXPECT_TRUE(c.ready(d)) << d;
+        }
+        c.finish();
+    }
+    std::size_t n_arrived = 0;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        auto const& x = a.ld.data[i].domain.items;
+        auto const& y = b.ld.data[i].domain.items;
+        ASSERT_EQ(x.size(), y.size()) << i;
+        for (std::size_t k = 0; k < x.size(); ++k)
+        {
+            EXPECT_EQ(x[k].cell, y[k].cell) << i << " " << k;
+            EXPECT_EQ(x[k].origin, y[k].origin) << i << " " << k;
+            EXPECT_EQ(x[k].from_patch, y[k].from_patch) << i << " " << k;
+        }
+        n_arrived += x.size();
+    }
+    EXPECT_GT(sum_over_ranks(n_arrived), 0u);
+}
+
 
 // the caller's accessors over ranks: the same bits as by names (a fill, an order dependent
 //  border sum, particles leaving), the pieces packed and unpacked through them
@@ -422,13 +472,142 @@ TEST_P(MpiCopySiblings, inFlightGivesWhatCopyGives)
     pool.configure(1, 1);
 }
 
-TEST(MpiCopy, oneCopyInFlight)
+TEST(MpiCopy, oneCopyInFlightPerLane)
 {
     World s{true};
     mpi::Copy c{sum_borders, s.n, same_names("rho"), by_name, s.ld};
     EXPECT_THROW((mpi::Copy{fill_ghosts, s.n, same_names("Bx"), by_name, s.ld}),
                  std::runtime_error);
+    mpi::Copy other{fill_ghosts, s.n,           same_names({"Bx"}), by_name,
+                    s.ld,        comm::world(), mpi::Lane{1}};
+    other.finish();
     c.finish();
+}
+
+// copies in flight together on lanes, the same resources' too (a plan each), finished in an order
+//  per rank (odd ranks the other way): what one copy after the other gives
+TEST(MpiCopy, lanesInFlightTogether)
+{
+    auto const init = [](auto const& h, auto const& patch, auto& data) {
+        core::for_each_point(domain_box(data.Bx, patch.box),
+                             [&](auto const& p) { value(data.Bx, patch.box, p) = f_of(h, p); });
+        core::for_each_point(ghost_box(data.rho, patch.box), [&](auto const& p) {
+            value(data.rho, patch.box, p) = 0.1 + 1. / (3. + patch.id) + 1e-3 * f_of(h, p) / 7.;
+        });
+    };
+    for (auto const periodic : {false, true})
+    {
+        World a{periodic}, b{periodic};
+        for (auto* w : {&a, &b})
+            for_each_patch(w->ld, [&](auto const& patch, auto& data) { init(w->h, patch, data); });
+        mpi::copy(fill_ghosts, a.n, same_names("Bx"), a.ld);
+        mpi::copy(sum_borders, a.n, same_names("rho"), a.ld);
+
+        auto const& world = comm::world();
+        mpi::Copy ghosts{fill_ghosts, b.n, same_names({"Bx"}), by_name, b.ld, world, mpi::Lane{2}};
+        mpi::Copy again{fill_ghosts, b.n, same_names({"Bx"}), by_name, b.ld, world, mpi::Lane{3}};
+        mpi::Copy sums{sum_borders, b.n, same_names({"rho"}), by_name, b.ld, world, mpi::Lane{5}};
+        for (std::size_t i = 0; i < size(b.ld); ++i)
+            ghosts.done(i), again.done(i), sums.done(i);
+        if (world.rank() % 2)
+        {
+            sums.finish();
+            again.finish();
+            ghosts.finish();
+        }
+        else
+        {
+            ghosts.finish();
+            again.finish();
+            sums.finish();
+        }
+
+        for (std::size_t i = 0; i < size(a.ld); ++i)
+        {
+            auto const& box = a.ld.patches[i].box;
+            for (auto const f : {&toy::PatchData::Bx, &toy::PatchData::rho})
+                core::for_each_point(ghost_box(a.ld.data[i].*f, box), [&](auto const& p) {
+                    auto const x = value(a.ld.data[i].*f, box, p);
+                    auto const y = value(b.ld.data[i].*f, box, p);
+                    EXPECT_TRUE(std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y)
+                                or (std::isnan(x) and std::isnan(y)))
+                        << i << " " << p;
+                });
+        }
+    }
+}
+
+// release_at_done: each patch's values packed at its done, so it may change after (here its
+//  sources overwritten): ghosts, sums and maxes the bits of copies without it, each destination
+//  waited for apart before the copy finishes
+TEST(MpiCopy, releasedAtDoneGivesWhatCopyGives)
+{
+    auto const init = [](auto const& h, auto const& patch, auto& data) {
+        core::for_each_point(domain_box(data.Bx, patch.box),
+                             [&](auto const& p) { value(data.Bx, patch.box, p) = f_of(h, p); });
+        core::for_each_point(ghost_box(data.rho, patch.box), [&](auto const& p) {
+            value(data.rho, patch.box, p) = 0.1 + 1. / (3. + patch.id) + 1e-3 * f_of(h, p) / 7.;
+        });
+        core::for_each_point(ghost_box(data.Ez, patch.box), [&](auto const& p) {
+            value(data.Ez, patch.box, p) = std::sin(1. + patch.id + f_of(h, p));
+        });
+    };
+    auto const same = [](double const x, double const y) {
+        return std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y)
+               or (std::isnan(x) and std::isnan(y));
+    };
+    for (auto const periodic : {false, true})
+    {
+        World a{periodic}, b{periodic};
+        for (auto* w : {&a, &b})
+            for_each_patch(w->ld, [&](auto const& patch, auto& data) { init(w->h, patch, data); });
+        mpi::copy(fill_ghosts, a.n, same_names("Bx"), a.ld);
+        mpi::copy(sum_borders, a.n, same_names("rho"), a.ld);
+        mpi::copy(max_borders, a.n, same_names("Ez"), a.ld);
+
+        auto const n        = size(b.ld);
+        auto const released = [&](auto const op, char const* const name, auto&& after_done) {
+            mpi::Copy c{op, b.n, same_names({name}), by_name, b.ld};
+            c.release_at_done();
+            for (std::size_t k = 0; k < n; ++k)
+            {
+                c.done(n - 1 - k);
+                after_done(n - 1 - k);
+            }
+            for (std::size_t d = 0; d < n; ++d)
+            {
+                EXPECT_TRUE(c.can_wait(d)) << d;
+                c.wait(d);
+                EXPECT_TRUE(c.ready(d)) << d;
+            }
+            c.finish();
+        };
+        released(fill_ghosts, "Bx", [&](std::size_t const i) { // its sources: NaN from now on
+            auto const& box = b.ld.patches[i].box;
+            core::for_each_point(domain_box(b.ld.data[i].Bx, box), [&](auto const& p) {
+                value(b.ld.data[i].Bx, box, p) = std::numeric_limits<double>::quiet_NaN();
+            });
+        });
+        released(sum_borders, "rho", [](std::size_t) {});
+        released(max_borders, "Ez", [](std::size_t) {});
+
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            auto const& box = a.ld.patches[i].box;
+            auto const& x   = a.ld.data[i];
+            auto const& y   = b.ld.data[i];
+            core::for_each_point(ghost_box(x.Bx, box), [&](auto const& p) {
+                if (!isIn(p, domain_box(x.Bx, box)))
+                {
+                    EXPECT_TRUE(same(value(x.Bx, box, p), value(y.Bx, box, p))) << i << " " << p;
+                }
+            });
+            for (auto const f : {&toy::PatchData::rho, &toy::PatchData::Ez})
+                core::for_each_point(ghost_box(x.*f, box), [&](auto const& p) {
+                    EXPECT_TRUE(same(value(x.*f, box, p), value(y.*f, box, p))) << i << " " << p;
+                });
+        }
+    }
 }
 
 // every rank's copy abandoned with its messages sent (an exception: no finish): its lane broken
