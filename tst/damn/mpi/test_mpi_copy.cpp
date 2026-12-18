@@ -576,6 +576,7 @@ TEST(MpiCopy, releasedAtDoneGivesWhatCopyGives)
             }
             for (std::size_t d = 0; d < n; ++d)
             {
+                EXPECT_TRUE(c.can_wait(d)) << d;
                 c.wait(d);
                 EXPECT_TRUE(c.ready(d)) << d;
             }

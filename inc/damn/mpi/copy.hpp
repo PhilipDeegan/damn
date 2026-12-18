@@ -240,6 +240,8 @@ namespace detail
         std::vector<std::size_t> at_in_message{}, message_bytes{};
         // per d: its moves written (or none to write) and every read of it done
         std::unique_ptr<std::atomic<std::uint8_t>[]> written{};
+        // release_at_done: per d, every value it waits for in (its moves wait for wait(d))
+        std::vector<std::uint8_t> arrived{};
         // release_at_done, items: per local piece its items, per entry of pieces its piece's
         //  (their sizes vary), kept so a step does not allocate once grown
         std::vector<std::vector<std::byte>> local_items{}, out_items{};
@@ -445,8 +447,8 @@ public:
     MKN_KUL_FN_SIG_RET std::span<std::size_t const> remote_first() const { return f_.remote_first; }
 
     // done(i) packs patch i's values for every piece it feeds, then i is the caller's again
-    //  (else i is the copy's until finish), and ready / wait tell a destination's arrival: host
-    //  fields, before any done (doc/mpi/copy.md#released)
+    //  (else i is the copy's until finish), and a destination is written by wait (or finish)
+    //  alone: host resources, before any done (doc/mpi/copy.md#released)
     void release_at_done();
 
     // local patch i's sources are final
@@ -462,14 +464,16 @@ public:
                 send_(f_.feeds[k]);
     }
 
-    // release_at_done: local patch d written by the copy, and no longer read by it
+    // release_at_done: every value local patch d waits for in (wait(d) does not wait)
     MKN_KUL_FN_SIG_RET bool ready(std::size_t const d) const
     {
-        return f_.written[d].load(std::memory_order_acquire) != 0;
+        return release_ and f_.arrived[d] != 0;
     }
-    // release_at_done: until ready(d), receiving what d waits for; throws if d, or a local
-    //  source of d, is not done (it would never be)
+    // release_at_done: until ready(d), receiving what d waits for, then d written (once); throws
+    //  unless can_wait(d) (it would never be ready)
     void wait(std::size_t d);
+    // release_at_done: d local and done, and its local sources too
+    MKN_KUL_FN_SIG_RET bool can_wait(std::size_t d) const;
 
     // benchmarks on one node, where messages arrive at once: doc/mpi/copy.md#in-flight
     void simulate_latency(std::function<double(int, std::size_t)> latency)
@@ -542,10 +546,23 @@ private:
             }
 #endif
 
-        if (release_) // every patch not done, done: its values packed, each message sent once full
+        if (release_) // every patch not done, done (each message sent once full), all received,
+        {             //  every destination not written by wait written
             for (std::size_t i = 0; i < f_.done.size(); ++i)
                 if (!f_.done[i])
                     release_done_(i);
+            for (std::size_t j = 0; j < plan_.from.size(); ++j)
+                if (!f_.received[j])
+                {
+                    wait_(j);
+                    receive_(j);
+                }
+            for (std::size_t d = 0; d < f_.done.size(); ++d)
+                write_(d);
+            DAMN_LOG_SCOPE(2, "damn::mpi::copy::sends");
+            comm::wait_all(f_.sends);
+            return;
+        }
 
         // 1. send: every message not sent yet packed, then sent (a packing failure sends none)
         {
@@ -578,15 +595,6 @@ private:
             wait_moves_();
             if (auto error = std::exchange(move_error_, nullptr))
                 std::rethrow_exception(error);
-        }
-        else if (release_) // items: each destination's as it is ready (mark_done_, receive_)
-        {
-            for (std::size_t j = 0; j < plan_.from.size(); ++j)
-                if (!f_.received[j])
-                {
-                    wait_(j);
-                    receive_(j);
-                }
         }
         else // items: the local in, then the received, then each destination resource once
         {
@@ -758,11 +766,28 @@ private:
             ready_(plan_.pieces[f_.out[k]].dst);
     }
 
+    // release_at_done: d's moves, once, here (its values all in)
+    void write_(std::size_t const d)
+    {
+        if (f_.written[d].load(std::memory_order_relaxed))
+            return;
+        if (!f_.arrived[d])
+            throw std::logic_error("damn::mpi::Copy: a destination written before its values");
+        if (f_.moving[d])
+            move_(d);
+        f_.written[d].store(1, std::memory_order_release);
+    }
+
     // one of d's needs met: its moves run when none are left
     void ready_(std::size_t const d)
     {
         if (--f_.need[d] != 0)
             return;
+        if (release_) // written by wait(d) or finish
+        {
+            f_.arrived[d] = 1;
+            return;
+        }
         if (!f_.moving[d])
             return f_.written[d].store(1, std::memory_order_release);
         if constexpr (arrival == amr::Arrival::Append) // here: appending is not known thread safe
@@ -947,6 +972,7 @@ void Copy<region, arrival, dim, Access, PatchData>::release_at_done()
                 f_.message_bytes[p] += plan_.outgoing[f_.pieces[e]].bytes;
             }
     }
+    f_.arrived.assign(f_.done.size(), 0);
     if constexpr (arrival == amr::Arrival::Append) // counted down from here, as fields' from open
     {
         f_.local_items.resize(plan_.pieces.size());
@@ -969,13 +995,10 @@ void Copy<region, arrival, dim, Access, PatchData>::wait(std::size_t const d)
     auto const never = [&](std::string const& why) {
         throw std::runtime_error("damn::mpi::Copy::wait: patch " + std::to_string(d) + " " + why);
     };
-    if (d >= f_.done.size())
-        never("is not local");
-    if (!f_.done[d])
-        never("is not done");
-    for (auto k = f_.into_at[d]; k < f_.into_at[d + 1]; ++k)
-        if (!f_.done[plan_.pieces[f_.into[k]].src.local])
-            never("has a local source not done");
+    if (!can_wait(d))
+        never(d >= f_.done.size() ? "is not local"
+              : !f_.done[d]       ? "is not done"
+                                  : "has a local source not done");
     while (!ready(d))
     {
         poll();
@@ -992,14 +1015,23 @@ void Copy<region, arrival, dim, Access, PatchData>::wait(std::size_t const d)
                         received = true;
                         break;
                     }
-        if (!received) // its moves on a sibling thread
-            std::this_thread::yield();
-        if (move_error_)
-        {
-            wait_moves_();
-            std::rethrow_exception(std::exchange(move_error_, nullptr));
-        }
+        if (!received)
+            throw std::logic_error("damn::mpi::Copy::wait: patch " + std::to_string(d)
+                                   + " waits for nothing left to receive");
     }
+    write_(d);
+}
+
+template<amr::Region region, amr::Arrival arrival, std::size_t dim, typename Access,
+         typename PatchData>
+bool Copy<region, arrival, dim, Access, PatchData>::can_wait(std::size_t const d) const
+{
+    if (!release_ or d >= f_.done.size() or !f_.done[d])
+        return false;
+    for (auto k = f_.into_at[d]; k < f_.into_at[d + 1]; ++k)
+        if (!f_.done[plan_.pieces[f_.into[k]].src.local])
+            return false;
+    return true;
 }
 
 // access: amr::by_name, or accessors one per pair
