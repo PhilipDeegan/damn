@@ -8,7 +8,7 @@
 
 #include "damn/core/def/damn_config.hpp"
 
-#if DAMN_HAVE_GPU
+#if DAMN_HAVE_MKN_GPU
 
 #include "damn/core/def/detail/mkn_gpu.hpp"
 #include "damn/core/geometry/box.hpp"
@@ -211,6 +211,6 @@ detail::RefineItemTable<dim>& detail::refine_item_table(LevelPlan<dim>& plan, Ac
 
 } // namespace damn::amr
 
-#endif // DAMN_HAVE_GPU
+#endif // DAMN_HAVE_MKN_GPU
 
 #endif /* DAMN_AMR_DEVICE_REFINE_HPP */

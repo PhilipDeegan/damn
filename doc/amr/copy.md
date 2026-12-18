@@ -74,8 +74,8 @@ This follows from its link's `Distance`:
 | `Numa` | as `Local`, for now |
 | `Node`, `Remote` | `damn::amr::copy` throws; `damn::mpi::copy` (`damn/mpi/copy.hpp`) sends them, with the pieces packed by `pack_piece` and unpacked by `unpack_piece` |
 
-GPU builds do the copy on the device (`device_copy.hpp`) when every piece's resources are on the
-device, for `Assign`, `Sum` and `Append`; otherwise the host path does it.
+Builds with mkn.gpu do the copy on the device (`device_copy.hpp`) when every piece's resources
+are device resources (`doc/amr/device_copy.md#device-resources`), for `Assign`, `Sum` and `Append`; otherwise the host path does it.
 
 A `BoxData` whose values are a C ordered array over a box (`SpanBoxData`: `box_span` gives its
 data and the box of its points) is copied span by span, a run along the last direction being

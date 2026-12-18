@@ -511,15 +511,16 @@ TEST(MpiCopy, repeatedCopiesReuseThePlanAndBuffers)
 }
 
 
-#if DAMN_HAVE_GPU
+#if DAMN_HAVE_MKN_GPU
 // fields in unified memory: the device copies and their messages give the host's bits
 namespace
 {
-    // values in C order over the ghost box
+    // values in C order over the ghost box; device: in managed memory, which alone takes the
+    //  device path (no on_device)
     template<bool device>
     struct CField
     {
-        bool static constexpr on_device = device;
+        auto static constexpr alloc_mode = device ? AllocatorMode::GPU_UNIFIED : AllocatorMode::CPU;
         std::array<bool, 2> primal{};
         int gw = 2;
         std::conditional_t<device, core::gpu::Vec_t<double>, std::vector<double>> v{};
@@ -902,8 +903,8 @@ TEST(MpiDeviceCopy, leavingItemsOnTheDeviceAreTheHosts)
 {
     static_assert(DeviceItemSource<DeviceParticles, 2>
                   and DeviceItemDestination<DeviceParticles, 2>);
-    for (auto const [periodic, split] : {std::pair{false, false}, std::pair{true, false},
-                                         std::pair{false, true}, std::pair{true, true}})
+    for (auto const& [periodic, split] : {std::pair{false, false}, std::pair{true, false},
+                                          std::pair{false, true}, std::pair{true, true}})
     {
         auto const h    = make_hierarchy({periodic, periodic}, mpi_size());
         auto const make = [split](Patch<2> const& patch) {
@@ -1121,7 +1122,9 @@ TEST(MpiDeviceRefine, splitOnTheDeviceIsTheHosts)
         run.template operator()<false>();
         EXPECT_EQ(sum_over_ranks(blocks), on_device); // the host's: none
         if (mpi_size() == 1)
+        {
             EXPECT_GT(on_device, 0u);
+        }
 
         std::size_t arrived = 0;
         for_each_patch(fine, [&](auto const& patch, auto& d) {
@@ -1133,7 +1136,7 @@ TEST(MpiDeviceRefine, splitOnTheDeviceIsTheHosts)
         EXPECT_GT(sum_over_ranks(arrived), 0u);
     }
 }
-#endif // DAMN_HAVE_GPU
+#endif // DAMN_HAVE_MKN_GPU
 
 } // namespace damn::amr
 

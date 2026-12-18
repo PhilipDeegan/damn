@@ -7,9 +7,10 @@
 // damn::mpi::Copy spreads the steps over the level's work: doc/mpi/copy.md#in-flight
 
 #include "damn/core/def.hpp"
-#include "damn/core/def/damn_config.hpp"
+#include "damn/core/def/detail/mkn_gpu.hpp"
 #include "damn/core/exec/thread_pool.hpp"
 #include "damn/core/logger.hpp"
+#include "damn/core/memory/scratch.hpp"
 
 #include "damn/amr/copy.hpp"
 #include "damn/amr/neighbours.hpp"
@@ -126,7 +127,6 @@ MKN_KUL_FN_SIG_RET inline std::span<std::byte> bytes_of(void* const at, std::siz
     return {static_cast<std::byte*>(at), n};
 }
 
-#if DAMN_HAVE_GPU
 // device buffers handed over as they are: a transport that does not read them on the device
 //  would read them on the host
 inline void check_device_aware()
@@ -134,7 +134,6 @@ inline void check_device_aware()
     if (!comm::takes_device_buffers())
         throw std::runtime_error("damn::mpi::copy: device resources need a GPU aware MPI");
 }
-#endif // DAMN_HAVE_GPU
 
 // one damn::mpi::Copy per rank at a time: its messages matched by peer and copy_tag (#57)
 inline bool copy_in_flight = false;
@@ -305,10 +304,8 @@ struct Copy<DAO>::Impl
     void simulate_latency(std::function<double(int, std::size_t)> latency);
     void poll();
     void finish();
-#if DAMN_HAVE_GPU
+#if DAMN_HAVE_MKN_GPU
     void fields_on_device(amr::detail::DeviceTable<dim>& table);
-#endif
-#if DAMN_HAVE_GPU && DAMN_HAVE_THRUST
     void items_on_device(amr::detail::ItemTable<dim>& table);
 #endif
     void abandon() noexcept;
@@ -354,21 +351,16 @@ Copy<DAO>::Impl::Impl(DAO const& in)
 
     // on the device or not, from the resources' sides (a host and device mix throws here); the
     //  table, the resources' addresses, made by finish(), after the work (a plan's first use)
-    DAMN_WITH_GPU({
+    DAMN_WITH_MKN_GPU({
         if constexpr (region != amr::Region::Leaving)
             on_device_ = plan_.device ? amr::detail::device_table(copy_.res, plan_).usable
                                       : amr::detail::plan_sides(copy_.res, plan_).device > 0;
+        else
+            on_device_ = plan_.device ? amr::detail::item_table(copy_.res, plan_).usable
+                                      : amr::detail::item_plan_sides(copy_.res, plan_).device > 0;
     })
-#if DAMN_HAVE_GPU && DAMN_HAVE_THRUST
-    if constexpr (region == amr::Region::Leaving)
-        on_device_ = plan_.device ? amr::detail::item_table(copy_.res, plan_).usable
-                                  : amr::detail::item_plan_sides(copy_.res, plan_).device > 0;
-#endif
-
-    DAMN_WITH_GPU({
-        if (on_device_ and (!f_.ranks.empty() or !plan_.from.empty()))
-            detail::check_device_aware(); // before the lane: nothing exchanged
-    })
+    if (on_device_ and (!f_.ranks.empty() or !plan_.from.empty()))
+        detail::check_device_aware(); // before the lane: nothing exchanged
     f_.waiting = f_.feeders;
     f_.sent.assign(f_.ranks.size(), 0);
     f_.done.assign(ld_.patches.size(), 0);
@@ -445,7 +437,7 @@ void Copy<DAO>::Impl::finish()
     using namespace amr;
     DAMN_LOG_SCOPE(2, "damn::mpi::copy<" + std::string{name(copy_.op)} + ">");
 
-    DAMN_WITH_GPU({
+    DAMN_WITH_MKN_GPU({
         if constexpr (region != Region::Leaving)
             if (on_device_)
             {
@@ -456,20 +448,18 @@ void Copy<DAO>::Impl::finish()
                 counted(table, Outbox::Kind::data);
                 return;
             }
+        if constexpr (region == Region::Leaving)
+            if (on_device_)
+            {
+                auto& table = amr::detail::item_table(copy_.res, plan_);
+                exchanging_ = true;
+                items_on_device(table);
+                exchanging_ = false;
+                counted(table, Outbox::Kind::counts);
+                counted(table, Outbox::Kind::data);
+                return;
+            }
     })
-#if DAMN_HAVE_GPU && DAMN_HAVE_THRUST
-    if constexpr (region == Region::Leaving)
-        if (on_device_)
-        {
-            auto& table = amr::detail::item_table(copy_.res, plan_);
-            exchanging_ = true;
-            items_on_device(table);
-            exchanging_ = false;
-            counted(table, Outbox::Kind::counts);
-            counted(table, Outbox::Kind::data);
-            return;
-        }
-#endif
 
     // 1. send: every message not sent yet packed, then sent (a packing failure sends none)
     {
@@ -534,7 +524,7 @@ void Copy<DAO>::Impl::finish()
     comm::wait_all(f_.sends);
 }
 
-#if DAMN_HAVE_GPU
+#if DAMN_HAVE_MKN_GPU
 // the device path: field messages' sizes are the plan's, so receives are posted first
 template<typename DAO>
 void Copy<DAO>::Impl::fields_on_device(amr::detail::DeviceTable<dim>& table)
@@ -587,9 +577,7 @@ void Copy<DAO>::Impl::fields_on_device(amr::detail::DeviceTable<dim>& table)
     DAMN_LOG_SCOPE(2, "damn::mpi::copy::sends"); // until the peers have received them
     comm::wait_all(sends);
 }
-#endif // DAMN_HAVE_GPU
 
-#if DAMN_HAVE_GPU && DAMN_HAVE_THRUST
 // leaving items on the device: per peer a counts message (host, its size the plan's), then
 //  its blocks (device), received at the place the counts give
 template<typename DAO>
@@ -669,7 +657,7 @@ void Copy<DAO>::Impl::items_on_device(amr::detail::ItemTable<dim>& table)
     DAMN_LOG_SCOPE(2, "damn::mpi::copy::sends"); // until the peers have received them
     comm::wait_all(sends);
 }
-#endif // DAMN_HAVE_GPU && DAMN_HAVE_THRUST
+#endif // DAMN_HAVE_MKN_GPU
 
 // the sends posted parked (room kept by open: no allocation); a peer not sent to, or a
 //  message not received, breaks the lane: its next copies would match them

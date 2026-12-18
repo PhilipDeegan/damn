@@ -7,7 +7,7 @@
 
 #include "damn/core/def/damn_config.hpp"
 
-#if DAMN_HAVE_GPU
+#if DAMN_HAVE_MKN_GPU
 
 #include "damn/core/exec/kernels.hpp"
 #include "damn/core/geometry/box.hpp"
@@ -382,6 +382,6 @@ bool detail::refine_fields_on_device(Op& op, LevelPlan<dim>& plan, Access const&
 
 } // namespace damn::amr
 
-#endif // DAMN_HAVE_GPU
+#endif // DAMN_HAVE_MKN_GPU
 
 #endif /* DAMN_AMR_DEVICE_FIELD_REFINE_HPP */

@@ -104,13 +104,11 @@ template<typename Op_t, typename Route_t, typename Resources_t>
 void unpack_piece(CopyDAO<Op_t, Route_t, Resources_t> const& in, Piece<Route_t::dim> const& piece,
                   std::byte const*& at);
 
-#if DAMN_HAVE_GPU
-// device_copy.hpp / device_items.hpp: false (nothing done) for host resources
+// device_copy.hpp / device_items.hpp (with mkn.gpu): false (nothing done) for host resources
 template<Arrival arrival, typename Resources_t>
 bool copy_on_device(Resources_t const& res, Plan<Resources_t::dim>& plan);
 template<typename Resources_t>
 bool items_on_device(Resources_t const& res, Plan<Resources_t::dim>& plan);
-#endif
 
 } // namespace damn::amr
 
@@ -690,15 +688,14 @@ void assign_piece(Resources_t const& res, Piece<Resources_t::dim> const& piece)
 
 template<typename Copy_t>
 bool on_device([[maybe_unused]] Copy_t const& in,
-               [[maybe_unused]] Plan<Copy_t::dim>& plan) // used by GPU builds only
+               [[maybe_unused]] Plan<Copy_t::dim>& plan) // used with mkn.gpu only
 {
-    DAMN_WITH_GPU({
-        if constexpr (Copy_t::arrival == Arrival::Append)
-            return amr::items_on_device(in.res, plan);
-        else
-            return amr::copy_on_device<Copy_t::arrival>(in.res, plan);
-    })
-    return false;
+    if constexpr (!CompileOptions::WithGpu)
+        return false;
+    else if constexpr (Copy_t::arrival == Arrival::Append)
+        return amr::items_on_device(in.res, plan);
+    else
+        return amr::copy_on_device<Copy_t::arrival>(in.res, plan);
 }
 
 template<typename Resources_t>
