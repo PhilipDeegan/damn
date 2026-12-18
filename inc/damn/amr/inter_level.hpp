@@ -562,8 +562,8 @@ template<std::size_t dim, bool items, typename CoarseLD, typename FineLD, typena
 void detail::with_any_resource(CoarseLD& coarse_ld, FineLD& fine_ld, std::string const& name,
                                Fn&& fn)
 {
-    // a rank without patches of one level still plans the other's sends: that level's
-    //  resources from its prototype (two patch data types: the names differ)
+    // a rank without patches of one level still plans the other's sends: the other level's
+    //  resources, else a prototype's (two patch data types: the names differ)
     auto const try_in = [&](auto& ld) {
         auto* const any = any_patch_data(ld);
         if (!any)
@@ -584,7 +584,11 @@ void detail::with_any_resource(CoarseLD& coarse_ld, FineLD& fine_ld, std::string
                 throw std::runtime_error("damn::amr::inter_level: " + name + " is not BoxData");
         });
     };
-    if (!try_in(fine_ld) and !try_in(coarse_ld))
+    // a level with patches first: a prototype's resources may be views of nothing (a tiled
+    //  field's untiled temporaries, leased on the patches only)
+    auto const with_patches = [&](auto& ld) { return !ld.data.empty() and try_in(ld); };
+    if (!with_patches(fine_ld) and !with_patches(coarse_ld) and !try_in(fine_ld)
+        and !try_in(coarse_ld))
         throw std::runtime_error("damn::amr::inter_level: no resource " + name);
 }
 
