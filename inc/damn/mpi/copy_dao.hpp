@@ -9,6 +9,7 @@
 #include "damn/comm/comm.hpp"
 
 #include <cstddef>
+#include <cstdint>
 #include <vector>
 
 namespace damn::amr
