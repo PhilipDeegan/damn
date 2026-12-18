@@ -29,7 +29,7 @@ Leaving items (Append) have their own device path: `doc/amr/device_items.md`.
 
 | Function | Copy | How |
 |---|---|---|
-| `copy_on_device<arrival>(plan, access, ld)` | Assign, Sum, Max on one rank | `finish_on_device`; false for host resources |
+| `copy_on_device<arrival>(res, plan)` | Assign, Sum, Max on one rank | `finish_on_device`; false for host resources |
 | `pack_on_device(table)` | messages | the outgoing pieces into the table's send buffer, one launch |
 | `finish_on_device<arrival>(plan, table, ld)` | Assign, Sum, Max | Assign: every piece's points in one launch, a thread per point, `dst(p) = src(p - shift)`; Sum and Max: every piece's source values snapshot into a device buffer (one launch), then a thread per destination point folds the contributions |
 

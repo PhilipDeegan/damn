@@ -7,13 +7,14 @@ patches of any rank. It is collective over the ranks holding the level's patches
 damn::mpi::copy(damn::amr::fill_ghosts, neighbours, damn::amr::same_names("Bx"), level_data);
 ```
 
-The resources are reached through `access`: `amr::by_name`, or accessors one per pair, as in
-`damn::amr::copy`; without one, by name. `amr::same_names("Bx", "rho")`: each field into the field
-of the same name.
+The resources are reached through `access`, after the level data: `amr::by_name` (the default),
+or accessors one per pair, as in `damn::amr::copy`. `amr::same_names("Bx", "rho")`: each field
+into the field of the same name.
 
-`copy` and `Copy` take their arguments as a DAO (`mpi/copy_dao.hpp`: `CopyDAO`, `CopyByNameDAO`),
-or its members as plain arguments in order, the DAO made from them (`DAMN_DAO_FN`,
-`doc/core/def.md`). `Copy`'s template argument is its `CopyDAO` type, deduced from the arguments.
+`copy` and `Copy` take a `CopyDAO` (`mpi/copy_dao.hpp`): an `amr::CopyDAO` (`doc/amr/copy.md#arguments`)
+and the communicator (`comm::world()` by default). Or the leaves as plain arguments in order
+(`op, n, pairs, ld[, access[, comm]]`), or an amr copy's DAO and a communicator, the DAO deduced
+from them (`DAMN_DAO_FN`, `doc/core/def.md`). `Copy`'s template argument is its `CopyDAO` type.
 
 ## Messages
 
@@ -60,7 +61,7 @@ bytes. Leaving items move as columns, a counts message before their blocks:
 patches still compute (`damn::mpi::copy` is a `Copy` finished at once):
 
 ```cpp
-damn::mpi::Copy c{damn::amr::sum_borders, n, pairs, damn::amr::by_name, ld};
+damn::mpi::Copy c{damn::amr::sum_borders, n, pairs, ld};
 pool.patch_exec(n_patches, make_view, work,
                 damn::core::ThreadPool::PatchHooks{.order   = c.remote_first(),
                                                    .on_done = [&](auto i) { c.done(i); },

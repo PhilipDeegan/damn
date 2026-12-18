@@ -16,9 +16,19 @@
 
 // fn(Dao const&) also callable as fn(args...): doc/core/def.md
 // Dao is a template name deduced from the braces: it cannot be parenthesised
+// a DAO of DAOs is filled flat (brace elision), which clang's -Wmissing-braces flags
+#if defined(__clang__)
+#define DAMN_DAO_ELISION_BEGIN_                                                                    \
+    _Pragma("clang diagnostic push") _Pragma("clang diagnostic ignored \"-Wmissing-braces\"")
+#define DAMN_DAO_ELISION_END_ _Pragma("clang diagnostic pop")
+#else
+#define DAMN_DAO_ELISION_BEGIN_
+#define DAMN_DAO_ELISION_END_
+#endif
 // NOLINTBEGIN(bugprone-macro-parentheses)
 #define DAMN_DAO_FN_IMPL_(attr, spec, fn, Dao, check)                                              \
-    attr spec auto fn(auto&& first, auto&&... args)                                                \
+    DAMN_DAO_ELISION_BEGIN_                                                                        \
+    attr spec decltype(auto) fn(auto&& first, auto&&... args)                                      \
         requires(not std::is_same_v<std::decay_t<decltype(first)>,                                 \
                                     decltype(Dao{std::forward<decltype(first)>(first),             \
                                                  std::forward<decltype(args)>(args)...})>)         \
@@ -29,7 +39,8 @@
                                  "DAMN_DAO_FN");                                                   \
         return fn(                                                                                 \
             Dao{std::forward<decltype(first)>(first), std::forward<decltype(args)>(args)...});     \
-    }
+    }                                                                                              \
+    DAMN_DAO_ELISION_END_
 #define DAMN_DAO_FN(spec, fn, Dao) DAMN_DAO_FN_IMPL_(, spec, fn, Dao, true)
 #define DAMN_DAO_RET_FN(spec, fn, Dao)                                                             \
     DAMN_DAO_FN_IMPL_([[nodiscard]], spec, fn, Dao, not std::is_void_v<Result_t>)

@@ -7,6 +7,7 @@
 #include "damn/core/memory/scratch.hpp"
 
 #include "damn/amr/copy.hpp"
+#include "damn/amr/copy_dao.hpp"
 #include "damn/amr/inter_level.hpp"
 #include "damn/amr/level_map.hpp"
 #include "damn/amr/neighbours.hpp"

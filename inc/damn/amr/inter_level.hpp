@@ -17,6 +17,7 @@
 #include "damn/amr/cell_item_data.hpp"
 #include "damn/amr/cell_items.hpp"
 #include "damn/amr/copy.hpp"
+#include "damn/amr/copy_dao.hpp"
 #include "damn/amr/level_data.hpp"
 #include "damn/amr/level_map.hpp"
 #include "damn/amr/neighbours.hpp"
@@ -181,54 +182,53 @@ void pack_coarse_piece(LevelPlan<dim> const& plan, LevelPiece<dim> const& piece,
     auto const& cbox  = piece.coarse.patch.box;
     auto const shift  = piece.coarse.shift;
 
-    bool found
-        = detail::with_side<Side::coarse>(access, coarse_data, pair, pi, [&](auto const& src) {
-              using R = std::decay_t<decltype(src)>;
-              if constexpr (CellItemData<R, dim>)
-              {
-                  DAMN_LOG_SCOPE(3, "damn::amr::refine::pack::items");
-                  cell_items::pack(src, piece.box, shift, out);
-              }
-              else if constexpr (BoxData<R, dim>)
-              {
-                  DAMN_LOG_SCOPE(3, "damn::amr::refine::pack::values");
-                  using T = box_data_value_t<R, dim>;
-                  out.reserve(out.size() + piece.bytes);
-                  if (pair.coarse_new.empty() or alpha == 0)
-                  {
-                      core::for_each_point(piece.box, [&](auto const& p) {
-                          detail::write(out, T{value(src, cbox, p - shift)});
-                      });
-                      return;
-                  }
-                  // at alpha 1 coarse_new only: coarse may not be set yet (0 * NaN is NaN)
-                  bool const found_new = detail::with_side<Side::coarse_new>(
-                      access, coarse_data, pair, pi, [&](auto& nsrc) {
-                          if constexpr (std::is_same_v<std::decay_t<decltype(nsrc)>, R>)
-                          {
-                              if (alpha == 1)
-                                  core::for_each_point(piece.box, [&](auto const& p) {
-                                      detail::write(out, T{value(nsrc, cbox, p - shift)});
-                                  });
-                              else
-                                  core::for_each_point(piece.box, [&](auto const& p) {
-                                      detail::write(
-                                          out, detail::interpolate(T{value(src, cbox, p - shift)},
-                                                                   T{value(nsrc, cbox, p - shift)},
-                                                                   alpha));
-                                  });
-                          }
-                          else
-                              throw std::runtime_error("damn::amr::refine: " + pair.coarse_new
-                                                       + " is not of " + pair.coarse + "'s kind");
-                      });
-                  if (!found_new)
-                      throw std::runtime_error("damn::amr::refine: no resource " + pair.coarse_new);
-              }
-              else
-                  throw std::runtime_error("damn::amr::refine: " + pair.coarse
-                                           + " is neither BoxData nor CellItemData");
-          });
+    bool found = detail::with_side<Side::coarse>(
+        access, coarse_data, pair, pi, [&](auto const& src) {
+            using R = std::decay_t<decltype(src)>;
+            if constexpr (CellItemData<R, dim>)
+            {
+                DAMN_LOG_SCOPE(3, "damn::amr::refine::pack::items");
+                cell_items::pack(src, piece.box, shift, out);
+            }
+            else if constexpr (BoxData<R, dim>)
+            {
+                DAMN_LOG_SCOPE(3, "damn::amr::refine::pack::values");
+                using T = box_data_value_t<R, dim>;
+                out.reserve(out.size() + piece.bytes);
+                if (pair.coarse_new.empty() or alpha == 0)
+                {
+                    core::for_each_point(piece.box, [&](auto const& p) {
+                        detail::write(out, T{value(src, cbox, p - shift)});
+                    });
+                    return;
+                }
+                // at alpha 1 coarse_new only: coarse may not be set yet (0 * NaN is NaN)
+                bool const found_new = detail::with_side<Side::coarse_new>(
+                    access, coarse_data, pair, pi, [&](auto& nsrc) {
+                        if constexpr (std::is_same_v<std::decay_t<decltype(nsrc)>, R>)
+                        {
+                            if (alpha == 1)
+                                core::for_each_point(piece.box, [&](auto const& p) {
+                                    detail::write(out, T{value(nsrc, cbox, p - shift)});
+                                });
+                            else
+                                core::for_each_point(piece.box, [&](auto const& p) {
+                                    detail::write(out, detail::interpolate(
+                                                           T{value(src, cbox, p - shift)},
+                                                           T{value(nsrc, cbox, p - shift)}, alpha));
+                                });
+                        }
+                        else
+                            throw std::runtime_error("damn::amr::refine: " + pair.coarse_new
+                                                     + " is not of " + pair.coarse + "'s kind");
+                    });
+                if (!found_new)
+                    throw std::runtime_error("damn::amr::refine: no resource " + pair.coarse_new);
+            }
+            else
+                throw std::runtime_error("damn::amr::refine: " + pair.coarse
+                                         + " is neither BoxData nor CellItemData");
+        });
     if (!found)
         throw std::runtime_error("damn::amr::refine: no resource " + pair.coarse);
 }
@@ -242,36 +242,36 @@ void unpack_coarse_piece(LevelPlan<dim>& plan, LevelPiece<dim> const& piece, Acc
     auto const& pair   = plan.pairs[target.pair];
     auto& fine_data    = fine_ld.data[target.fine_local];
 
-    bool found = detail::with_side<
-        detail::Side::fine>(access, fine_data, pair, target.pair, [&](auto& dst) {
-        using R = std::decay_t<decltype(dst)>;
-        if constexpr (CellItemData<R, dim>)
-        {
-            using Item       = typename R::value_type;
-            auto const items = cell_items::read(dst, at); // the coarse items
-            if constexpr (std::invocable<decltype(op)&, R&, core::Box<int, dim> const&,
-                                         core::Box<int, dim> const&, std::span<Item const>,
-                                         core::Point<int, dim> const&>)
+    bool found = detail::with_side<detail::Side::fine>(
+        access, fine_data, pair, target.pair, [&](auto& dst) {
+            using R = std::decay_t<decltype(dst)>;
+            if constexpr (CellItemData<R, dim>)
             {
-                DAMN_LOG_SCOPE(3, "damn::amr::refine::split");
-                op(dst, target.fine.box, target.box, std::span<Item const>{items},
-                   piece.coarse.shift);
+                using Item       = typename R::value_type;
+                auto const items = cell_items::read(dst, at); // the coarse items
+                if constexpr (std::invocable<decltype(op)&, R&, core::Box<int, dim> const&,
+                                             core::Box<int, dim> const&, std::span<Item const>,
+                                             core::Point<int, dim> const&>)
+                {
+                    DAMN_LOG_SCOPE(3, "damn::amr::refine::split");
+                    op(dst, target.fine.box, target.box, std::span<Item const>{items},
+                       piece.coarse.shift);
+                }
+                else
+                    throw std::runtime_error("damn::amr::refine: the operator does not refine "
+                                             + pair.fine);
             }
-            else
-                throw std::runtime_error("damn::amr::refine: the operator does not refine "
-                                         + pair.fine);
-        }
-        else if constexpr (BoxData<R, dim>)
-        {
-            using T = box_data_value_t<R, dim>;
-            BoxValues<T, dim> coarse{
-                target.coarse_box,
-                reinterpret_cast<T*>(reinterpret_cast<std::byte*>(plan.scratch.data())
-                                     + target.offset)};
-            core::for_each_point(piece.box,
-                                 [&](auto const& p) { coarse(p) = detail::read<T>(at); });
-        }
-    });
+            else if constexpr (BoxData<R, dim>)
+            {
+                using T = box_data_value_t<R, dim>;
+                BoxValues<T, dim> coarse{
+                    target.coarse_box,
+                    reinterpret_cast<T*>(reinterpret_cast<std::byte*>(plan.scratch.data())
+                                         + target.offset)};
+                core::for_each_point(piece.box,
+                                     [&](auto const& p) { coarse(p) = detail::read<T>(at); });
+            }
+        });
     if (!found)
         throw std::runtime_error("damn::amr::refine: no resource " + pair.fine);
 }
@@ -691,8 +691,8 @@ detail::level_plan(LevelRegion const region, int const stencil, LevelMap<dim> co
 
     for (std::size_t pi = 0; pi < pairs.size(); ++pi)
     {
-        auto const& pair     = pairs[pi];
-        bool const items     = [&] {
+        auto const& pair = pairs[pi];
+        bool const items = [&] {
             bool is          = false;
             auto const probe = [&](auto& ld) {
                 auto* const any = any_patch_data(ld);
