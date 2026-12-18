@@ -209,6 +209,30 @@ MKN_KUL_FN_SIG_RET bool is_current(Neighbours<dim> const& n, Level<dim> const& l
     return n.level == level.number and n.built_on == level.patches;
 }
 
+// n's links from a patch src into a patch dst for which keep(dst, src) (amr::Patch's), no plans:
+//  copies between some patches only (a cluster's). keep alike on every rank, as both ends of a
+//  transfer make its pieces from the links
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET Neighbours<dim> subgraph(Neighbours<dim> const& n, auto const& keep)
+{
+    Neighbours<dim> sub{n.level, n.rank, n.reach, n.built_on, n.local, {}, {}, {}};
+    auto const kept = [&](Patch<dim> const& dst, std::vector<Link<dim>> const& links) {
+        std::vector<Link<dim>> out;
+        for (auto const& link : links)
+            if (keep(dst, link.patch))
+                out.push_back(link);
+        return out;
+    };
+    sub.of.reserve(n.of.size());
+    for (std::size_t i = 0; i < n.of.size(); ++i)
+        sub.of.push_back(kept(n.local[i], n.of[i]));
+    for (auto const& [patch, links] : n.remote)
+        if (auto out = kept(patch, links);
+            std::ranges::any_of(out, [](auto const& l) { return l.local != not_local; }))
+            sub.remote.emplace_back(patch, std::move(out));
+    return sub;
+}
+
 // the farthest any local patch's data has to come from
 template<std::size_t dim>
 MKN_KUL_FN_SIG_RET Distance farthest(Neighbours<dim> const& n)

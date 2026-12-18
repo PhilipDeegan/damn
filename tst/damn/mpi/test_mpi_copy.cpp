@@ -159,6 +159,48 @@ TEST_P(MpiGhostFill, theRanksDoNotMatter)
     }
 }
 
+// a subgraph's copy fills a ghost point from the kept sources' images only, the rest unwritten
+TEST_P(MpiGhostFill, aSubgraphMovesItsLinksOnly)
+{
+    auto const& [name, periodic] = GetParam();
+    World s{periodic};
+    auto const keep
+        = [](auto const& dst, auto const& src) { return src.id % 2 == 0 and dst.id % 3 != 0; };
+    auto sub = subgraph(s.n, keep);
+
+    for_each_patch(s.ld, [&](auto const& patch, auto& data) {
+        auto& f = field(data, name);
+        core::for_each_point(domain_box(f, patch.box),
+                             [&](auto const& p) { value(f, patch.box, p) = f_of(s.h, p); });
+    });
+
+    mpi::copy(fill_ghosts, sub, same_names(name), s.ld);
+
+    std::size_t n_filled = 0, n_left = 0;
+    for_each_patch(s.ld, [&](auto const& patch, auto& data) {
+        auto& f         = field(data, name);
+        auto const imgs = images(s.h, [&](auto const& p) { return domain_box(f, p.box); });
+        core::for_each_point(ghost_box(f, patch.box), [&](auto const& p) {
+            bool covered = isIn(p, domain_box(f, patch.box)); // its own, not a link
+            for (auto const& [src, b] : imgs)
+                covered = covered or (keep(patch, src) and isIn(p, b));
+            auto const v = value(f, patch.box, p);
+            if (covered)
+            {
+                EXPECT_EQ(v, f_of(s.h, p)) << name << " patch " << patch.id << " " << p;
+                ++n_filled;
+            }
+            else
+            {
+                EXPECT_TRUE(std::isnan(v)) << name << " patch " << patch.id << " " << p;
+                ++n_left;
+            }
+        });
+    });
+    EXPECT_GT(sum_over_ranks(n_filled), 0u);
+    EXPECT_GT(sum_over_ranks(n_left), 0u);
+}
+
 INSTANTIATE_TEST_SUITE_P(Mpi, MpiGhostFill,
                          ::testing::Combine(::testing::Values("Bx", "rho", "Ez", "alpha_density"),
                                             ::testing::Bool()));
