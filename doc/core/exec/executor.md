@@ -44,6 +44,13 @@ Between rounds with nothing to run, the calling thread blocks on a condition var
 `poll_interval` while polls are pending; it never spins a core. A task's exception stops the
 tasks after it and is rethrown by `wait` once the run's running tasks have ended.
 
+## Granularity
+
+A task should cost well above what the executor adds to it (`overheadPerTask` prints it: queueing
+independent tasks, and handing a chain over between threads), and a phase should have a few tasks
+per worker, so its tail is short. Operations too small for a task of their own (a cluster's old
+fields copied at its step's start) run inside the next task of the same cluster.
+
 ## Tests
 
 `tst/damn/core/exec/test_executor.cpp` stands in for work with `spin(d)`: arithmetic until a

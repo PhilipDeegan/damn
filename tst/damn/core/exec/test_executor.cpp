@@ -281,6 +281,35 @@ TEST(Executor, threadsChangeNothingButTime)
     EXPECT_EQ(values(0), values(3));
 }
 
+// what a task costs the executor beyond its work: empty tasks, independent (queueing) and as a
+//  chain (each a hand over to whichever thread takes the next). A task should be well above it
+//  (doc/core/exec/executor.md#granularity); the bound only catches a pathological regression
+TEST(Executor, overheadPerTask)
+{
+    std::size_t constexpr n = 20000;
+    auto const per_task     = [&](std::size_t const threads, bool const chain) {
+        Executor ex{{{.threads = threads}}};
+        TaskGraph g;
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            g.add([] {});
+            if (chain and i)
+                g.after(i, i - 1);
+        }
+        auto const t0 = Clock::now();
+        ex.wait(ex.submit(std::move(g)));
+        return ms_since(t0) * 1e3 / double(n); // us
+    };
+    for (std::size_t const threads : {0, 2})
+        for (bool const chain : {false, true})
+        {
+            auto const us = per_task(threads, chain);
+            std::printf("overhead: %zu threads, %s: %.2f us a task\n", threads,
+                        chain ? "chain" : "independent", us);
+            EXPECT_LT(us, 100.);
+        }
+}
+
 } // namespace damn::core
 
 int main(int argc, char** argv)
