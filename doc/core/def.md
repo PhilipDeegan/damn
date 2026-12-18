@@ -1,31 +1,22 @@
 # Build macros (`def.hpp`)
 
-## DAO overloads: `DAMN_DAO_FN`, `DAMN_DAO_RET_FN`
+## DAO overloads: `MKN_KUL_DAO_FN`
 
 A function taking a parameter set as a DAO, `fn(Dao const&)`, is also callable with the DAO's
-members as plain arguments, `fn(args...)`. The macro writes that second overload: it builds
-`Dao{args...}` and calls `fn` with it. Call sites then pass plain arguments and need not know the
-DAO.
+members as plain arguments, `fn(args...)`: mkn.kul's `MKN_KUL_DAO_FN(ret, fn, Dao)`
+(`mkn/kul/dao/fn.hpp`, mkn.kul's `doc/mkn/kul/dao.md`) writes that overload. Call sites then pass
+plain arguments and need not know the DAO. In damn:
 
-| Macro | Overload |
-|---|---|
-| `DAMN_DAO_FN(spec, fn, Dao)` | `spec decltype(auto) fn(first, args...)`, `spec` its specifiers (e.g. `inline`, `DAMN_ALL`) |
-| `DAMN_DAO_RET_FN(spec, fn, Dao)` | the same, `[[nodiscard]]`: `fn`'s result is the point of calling it. `fn` returning `void` is a compile error |
-
-They follow mkn.kul's `MKN_KUL_FN_SIG` / `MKN_KUL_FN_SIG_RET`.
-
-### Rules
-
-- `Dao{args...}` is aggregate initialization: the members in order, missing trailing ones
-  defaulted. A DAO of DAOs takes its nodes' members flat (brace elision): a tree of parameter
-  groups, each at most three wide, filled from one argument list (`amr/copy_dao.hpp`).
+- `ret` is `decltype(auto)` where `fn` is a template (its return type names template parameters
+  the overload does not have), `[[nodiscard]] decltype(auto)` (or `MKN_KUL_FN_SIG_RET
+  decltype(auto)`) where `fn`'s result is the point of calling it, and `void` for steps.
+- A DAO of DAOs takes its nodes' members flat (brace elision): a tree of parameter groups, each at
+  most three wide, filled from one argument list (`amr/copy_dao.hpp`). Code filling one flat
+  outside the macro (a forwarding constructor) sits between `MKN_KUL_DAO_ELISION_BEGIN` and
+  `MKN_KUL_DAO_ELISION_END`.
 - `Dao` is a template name; its template arguments come from aggregate deduction (C++20), or from
   deduction guides where nested nodes need them. Each template argument must appear in some
   member's type, or a guide must give it.
-- `fn`'s result is returned as `fn` returns it (`decltype(auto)`): a reference stays one.
-- `Dao` cannot be parenthesised in the macro: it is deduced from the braces that follow it.
-- The overload is not used when the first argument already is a `Dao` (`Dao{dao}` would be a
-  copy of the same type), so it never shadows `fn(Dao const&)`.
 - A DAO used on the device holds views, not references.
 
 ## Inlining
