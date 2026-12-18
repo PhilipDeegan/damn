@@ -7,8 +7,9 @@
 
 #include "damn/core/def/damn_config.hpp"
 
-#if DAMN_HAVE_GPU
+#if DAMN_HAVE_MKN_GPU
 
+#include "damn/core/def/detail/mkn_gpu.hpp"
 #include "damn/core/exec/kernels.hpp"
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/point.hpp"
@@ -17,8 +18,8 @@
 
 #include "damn/amr/box_data.hpp"
 #include "damn/amr/device_copy.hpp"
-#include "damn/amr/inter_level.hpp"
-#include "damn/amr/level_map.hpp"
+#include "damn/amr/inter_level.hpp" // IWYU pragma: keep (declares what this defines; detail::Side)
+#include "damn/amr/neighbours.hpp"
 
 #include <algorithm>
 #include <concepts>
@@ -26,7 +27,6 @@
 #include <limits>
 #include <memory>
 #include <stdexcept>
-#include <string>
 #include <type_traits>
 #include <typeinfo>
 #include <utility>
@@ -34,6 +34,9 @@
 
 namespace damn::amr
 {
+template<std::size_t dim>
+struct LevelPlan;
+
 // an operator refining device resource R from coarse values in device memory: per target
 //  op.device_target(fine resource, fine patch box, box, coarse values) gives what its points need
 //  (plain data), Op::refine_point(that, fine point) sets one on the device
@@ -382,6 +385,6 @@ bool detail::refine_fields_on_device(Op& op, LevelPlan<dim>& plan, Access const&
 
 } // namespace damn::amr
 
-#endif // DAMN_HAVE_GPU
+#endif // DAMN_HAVE_MKN_GPU
 
 #endif /* DAMN_AMR_DEVICE_FIELD_REFINE_HPP */

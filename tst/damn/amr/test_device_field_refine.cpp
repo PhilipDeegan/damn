@@ -14,7 +14,7 @@ TEST(DeviceFieldRefine, theBlendInTimeRoundsOneWay)
     EXPECT_EQ(damn::amr::detail::interpolate(1. / 3, .1, .51), 0.21433333333333335);
 }
 
-#if DAMN_HAVE_GPU
+#if DAMN_HAVE_MKN_GPU
 
 #include "damn/core/exec/kernels.hpp" // IWYU pragma: keep (gpu::Vec_t)
 #include "damn/core/memory/box_span.hpp"
@@ -329,7 +329,7 @@ TEST(DeviceFieldRefine, needsAGpuBuild)
     GTEST_SKIP() << "no GPU in this build";
 }
 
-#endif // DAMN_HAVE_GPU
+#endif // DAMN_HAVE_MKN_GPU
 
 int main(int argc, char** argv)
 {

@@ -13,13 +13,6 @@
 #include <utility>
 #include <vector>
 
-namespace damn::amr
-{
-struct ResourcePair;
-template<std::size_t dim>
-struct Neighbours;
-} // namespace damn::amr
-
 namespace damn::mpi
 {
 // Copy_: an amr::CopyDAO. Its referents and comm outlive a Copy; lane: doc/mpi/copy.md#outbox.

@@ -6,18 +6,16 @@
 
 #include "damn/core/def/damn_config.hpp"
 
-#if DAMN_HAVE_GPU
+#if DAMN_HAVE_MKN_GPU
 
 #include "damn/core/def/detail/mkn_gpu.hpp"
 #include "damn/core/exec/kernels.hpp"
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/point.hpp"
 
-#include "damn/amr/cell_item_data.hpp"
 #include "damn/amr/device_copy.hpp"
-#include "damn/amr/level_data.hpp"
-#include "damn/amr/neighbours.hpp"
 
+#include "mkn/gpu.hpp"
 #include "mkn/gpu/scan.hpp"
 #include "mkn/kul/span/nested.hpp"
 
@@ -28,13 +26,16 @@
 #include <map>
 #include <memory>
 #include <stdexcept>
-#include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace damn::amr
 {
+template<std::size_t dim>
+struct Piece;
+template<std::size_t dim>
+struct Plan;
+
 inline constexpr std::size_t max_item_columns = 16;
 
 // the bytes of one value of each of a resource's columns, the cell columns left out
@@ -722,6 +723,6 @@ bool items_on_device(Resources_t const& res, Plan<Resources_t::dim>& plan)
 
 } // namespace damn::amr
 
-#endif // DAMN_HAVE_GPU
+#endif // DAMN_HAVE_MKN_GPU
 
 #endif /* DAMN_AMR_DEVICE_ITEMS_HPP */

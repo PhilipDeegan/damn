@@ -7,15 +7,18 @@
 
 #include "damn/core/def/damn_config.hpp"
 
-#if DAMN_HAVE_GPU
+#if DAMN_HAVE_MKN_GPU
 
+#include "damn/core/def/detail/mkn_gpu.hpp"
 #include "damn/core/exec/kernels.hpp"
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/point.hpp"
+#include "damn/core/memory/allocators.hpp"
 
 #include "damn/amr/box_data.hpp"
-#include "damn/amr/level_data.hpp"
-#include "damn/amr/neighbours.hpp"
+#include "damn/amr/copy_dao.hpp"
+
+#include "mkn/gpu.hpp"
 
 #include <algorithm>
 #include <concepts>
@@ -30,11 +33,35 @@
 
 namespace damn::amr
 {
+template<std::size_t dim, typename PatchData>
+struct LevelData;
+template<std::size_t dim>
+struct Plan;
+
+
+// a resource the device path takes (doc/amr/device_copy.md#device-resources): one saying its
+//  memory is the device's (on_device, which decides when given), or one in managed memory
+//  (alloc_mode GPU_UNIFIED, or an mkn::gpu::ManagedAllocator container): the same paths on GPU
+//  hardware and on mkn.gpu's CPU backend
+template<typename R>
+consteval bool device_resident()
+{
+    using T = std::remove_cvref_t<R>;
+    if constexpr (requires { T::on_device; })
+        return T::on_device;
+    else if constexpr (requires { T::alloc_mode; })
+        return T::alloc_mode == AllocatorMode::GPU_UNIFIED;
+    else if constexpr (requires { typename T::allocator_type; })
+        return std::is_same_v<typename T::allocator_type,
+                              mkn::gpu::ManagedAllocator<typename T::value_type>>;
+    else
+        return false;
+}
 
 template<typename R, std::size_t dim>
 concept DeviceBoxSpan
     = BoxData<std::remove_cvref_t<R>, dim> and requires(R& r, core::Box<int, dim> const& box) {
-          requires std::remove_cvref_t<R>::on_device;
+          requires device_resident<R>();
           { box_span(r, box).ptr };
           { box_span(r, box).box };
       };
@@ -121,7 +148,7 @@ namespace detail
     }
 
     template<typename R>
-    concept OnDevice = requires { requires std::remove_cvref_t<R>::on_device; };
+    concept OnDevice = device_resident<R>();
 
     // the device kernels' resources: a source read through a pointer to (const) double, a
     //  destination written through a pointer to double
@@ -537,6 +564,6 @@ bool copy_on_device(Resources_t const& res, Plan<Resources_t::dim>& plan)
 
 } // namespace damn::amr
 
-#endif // DAMN_HAVE_GPU
+#endif // DAMN_HAVE_MKN_GPU
 
 #endif /* DAMN_AMR_DEVICE_COPY_HPP */
