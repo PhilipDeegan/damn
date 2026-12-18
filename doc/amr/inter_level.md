@@ -51,9 +51,9 @@ At `alpha` 0 only `coarse` is read, at `alpha` 1 only `coarse_new`, so the other
 
 ### On the device
 
-In GPU builds (`DAMN_HAVE_GPU`), a field refine runs in kernels, with no host access to the
-data, when the operator has a call for it and every side of the plan is on the device: fine
-resources whose `box_span` is in device memory, coarse ones `on_device`, all pieces local. It
+With mkn.gpu (on GPU hardware or its CPU backend), a field refine runs in kernels, with no host
+access to the data, when the operator has a call for it and every side of the plan is on the
+device: device resources (`doc/amr/device_copy.md#device-resources`), all pieces local. It
 then gives the host path's bits. Otherwise it runs on the host as above.
 
 | Call | Does |

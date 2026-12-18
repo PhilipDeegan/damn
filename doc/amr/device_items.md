@@ -1,12 +1,12 @@
 # Leaving items on the device
 
-GPU builds move a `gather_leaving` copy's items in unified memory on the device
+Builds with mkn.gpu move a `gather_leaving` copy's items in managed memory on the device
 (`inc/damn/amr/device_items.hpp`), the host never touching them. damn sees an item resource as
 columns, whatever the items are.
 
 ## Hooks
 
-A resource on the device (`on_device`) gives, found by ADL:
+A device resource (`doc/amr/device_copy.md#device-resources`) gives, found by ADL:
 
 ```cpp
 DeviceItems<dim>    device_items(src const&);              // its items, grouped by cell

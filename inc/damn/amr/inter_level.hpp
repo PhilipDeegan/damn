@@ -7,6 +7,7 @@
 
 #include "damn/core/def.hpp"
 #include "damn/core/def/damn_config.hpp"
+#include "damn/core/def/detail/mkn_gpu.hpp"
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/box_spans.hpp"
 #include "damn/core/geometry/point.hpp"
@@ -17,6 +18,7 @@
 #include "damn/amr/cell_item_data.hpp"
 #include "damn/amr/cell_items.hpp"
 #include "damn/amr/copy.hpp"
+#include "damn/amr/copy_dao.hpp"
 #include "damn/amr/level_data.hpp"
 #include "damn/amr/level_map.hpp"
 #include "damn/amr/neighbours.hpp"
@@ -832,7 +834,7 @@ void detail::check_local(LevelPlan<dim> const& plan)
                 "damn::amr::inter_level: patches of other ranks, damn::mpi's refine/coarsen");
 }
 
-#if !DAMN_HAVE_GPU
+#if !DAMN_HAVE_MKN_GPU
 template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD, typename Op>
 std::vector<bool> const& detail::refine_items_on_device(LevelPlan<dim>&, Access const&, CoarseLD&,
                                                         FineLD&, Op&)

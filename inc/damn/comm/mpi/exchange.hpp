@@ -10,7 +10,7 @@
 #include "damn/comm/mpi/comm.hpp"
 #include "damn/comm/mpi/mpi_header.hpp"
 
-#include "mkn/gpu/def.hpp"
+#include "mkn/gpu/def.hpp" // IWYU pragma: keep (MKN_GPU_CUDA, MKN_GPU_ROCM: GPU hardware builds)
 
 #if DAMN_HAVE_GPU && __has_include(<mpi-ext.h>)
 #include <mpi-ext.h> // MPIX_Query_cuda_support, MPIX_Query_rocm_support (Open MPI)
@@ -138,11 +138,14 @@ inline std::optional<int> receive_any(int const tag, std::vector<std::byte>& buf
     return status.MPI_SOURCE;
 }
 
+// "device" buffers without GPU hardware (mkn.gpu's CPU backend) are the host's: any MPI takes them
 inline bool device_aware()
 {
-#if DAMN_HAVE_GPU && MKN_GPU_CUDA && defined(MPIX_CUDA_AWARE_SUPPORT) && MPIX_CUDA_AWARE_SUPPORT
+#if !DAMN_HAVE_GPU
+    return true;
+#elif MKN_GPU_CUDA && defined(MPIX_CUDA_AWARE_SUPPORT) && MPIX_CUDA_AWARE_SUPPORT
     return MPIX_Query_cuda_support() == 1;
-#elif DAMN_HAVE_GPU && MKN_GPU_ROCM && defined(MPIX_ROCM_AWARE_SUPPORT) && MPIX_ROCM_AWARE_SUPPORT
+#elif MKN_GPU_ROCM && defined(MPIX_ROCM_AWARE_SUPPORT) && MPIX_ROCM_AWARE_SUPPORT
     return MPIX_Query_rocm_support() == 1;
 #else
     return false;

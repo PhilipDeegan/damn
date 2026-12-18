@@ -6,18 +6,16 @@
 
 #include "damn/core/def/damn_config.hpp"
 
-#if DAMN_HAVE_GPU
+#if DAMN_HAVE_MKN_GPU
 
 #include "damn/core/def/detail/mkn_gpu.hpp"
 #include "damn/core/exec/kernels.hpp"
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/point.hpp"
 
-#include "damn/amr/cell_item_data.hpp"
 #include "damn/amr/device_copy.hpp"
-#include "damn/amr/level_data.hpp"
-#include "damn/amr/neighbours.hpp"
 
+#include "mkn/gpu.hpp"
 #include "mkn/gpu/scan.hpp"
 #include "mkn/kul/span/nested.hpp"
 
@@ -28,13 +26,16 @@
 #include <map>
 #include <memory>
 #include <stdexcept>
-#include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace damn::amr
 {
+template<std::size_t dim>
+struct Piece;
+template<std::size_t dim>
+struct Plan;
+
 inline constexpr std::size_t max_item_columns = 16;
 
 // the bytes of one value of each of a resource's columns, the cell columns left out
@@ -327,34 +328,34 @@ namespace detail
         throw std::logic_error("damn::amr::copy: a device piece without a device destination");
     }
 
-    template<std::size_t dim, typename Access, typename PatchData>
-    Sides item_plan_sides(Plan<dim> const& plan, Access const& access,
-                          LevelData<dim, PatchData>& ld)
+    template<typename Resources_t>
+    Sides item_plan_sides(Resources_t const& res, Plan<Resources_t::dim> const& plan)
     {
+        constexpr auto dim = Resources_t::dim;
         Sides sides;
         for (auto const& piece : plan.pieces)
-            dst_of<dim, true>(access, ld.data[piece.dst], piece, [&](auto& dst) {
+            dst_of<true>(res, piece, [&](auto& dst) {
                 sides.add(item_destination_side<dim>(dst), piece.names.dst);
                 if (is_local(piece))
-                    src_of<dim, true>(access, ld.data[piece.src.local], piece,
-                                      [&](auto const& src) {
-                                          sides.add(item_source_side<dim>(src), piece.names.src);
-                                      });
+                    src_of<true>(res, piece, [&](auto const& src) {
+                        sides.add(item_source_side<dim>(src), piece.names.src);
+                    });
             });
         for (auto const& piece : plan.outgoing)
-            src_of<dim, true>(access, ld.data[piece.src.local], piece, [&](auto const& src) {
+            src_of<true>(res, piece, [&](auto const& src) {
                 sides.add(item_source_side<dim>(src), piece.names.src);
             });
         return sides;
     }
 
-    template<std::size_t dim, typename Access, typename PatchData>
-    ItemTable<dim>& item_table(Plan<dim>& plan, Access const& access, LevelData<dim, PatchData>& ld)
+    template<typename Resources_t>
+    ItemTable<Resources_t::dim>& item_table(Resources_t const& res, Plan<Resources_t::dim>& plan)
     {
+        constexpr auto dim = Resources_t::dim;
         if (plan.device)
             return *static_cast<ItemTable<dim>*>(plan.device.get());
         auto table    = std::make_shared<ItemTable<dim>>();
-        table->usable = item_plan_sides(plan, access, ld).device > 0;
+        table->usable = item_plan_sides(res, plan).device > 0;
         plan.device   = table;
 
         // what the plan fixes: pieces per peer, destinations
@@ -504,10 +505,11 @@ namespace detail
 // the leaving items of the plan's local and outgoing pieces packed into the table's send
 //  buffer: the local pieces' blocks first, then per peer (rank order) a counts message (host)
 //  and its blocks
-template<std::size_t dim, typename Access, typename PatchData>
-void pack_items_on_device(Plan<dim> const& plan, Access const& access,
-                          LevelData<dim, PatchData>& ld, detail::ItemTable<dim>& table)
+template<typename Resources_t>
+void pack_items_on_device(Resources_t const& res, Plan<Resources_t::dim> const& plan,
+                          detail::ItemTable<Resources_t::dim>& table)
 {
+    constexpr auto dim = Resources_t::dim;
     using namespace detail;
     auto& pack = table.pack;
     pack.clear();
@@ -516,7 +518,7 @@ void pack_items_on_device(Plan<dim> const& plan, Access const& access,
     std::size_t cells = 0;
     SourceItems<dim> sources;
     auto const add = [&](Piece<dim> const& piece) {
-        src_of<dim, true>(access, ld.data[piece.src.local], piece, [&](auto const& src) {
+        src_of<true>(res, piece, [&](auto const& src) {
             auto const& items = sources(piece.src.local, piece.pair, src);
             pack.push_back({items.cells,
                             piece.box,
@@ -635,10 +637,11 @@ bool place_received(Plan<dim> const& plan, detail::ItemTable<dim>& table, std::s
 
 // every plan piece's block (table.block) appended to its destination, then cell_items::appended
 //  per destination is the caller's
-template<std::size_t dim, typename Access, typename PatchData>
-void unpack_items_on_device(Plan<dim> const& plan, Access const& access,
-                            LevelData<dim, PatchData>& ld, detail::ItemTable<dim>& table)
+template<typename Resources_t>
+void unpack_items_on_device(Resources_t const& res, Plan<Resources_t::dim> const& plan,
+                            detail::ItemTable<Resources_t::dim>& table)
 {
+    constexpr auto dim = Resources_t::dim;
     using namespace detail;
     auto const& pieces = plan.pieces;
 
@@ -651,8 +654,8 @@ void unpack_items_on_device(Plan<dim> const& plan, Access const& access,
         if (slot.total)
         {
             auto const& piece = pieces[slot.piece];
-            dst_of<dim, true>(access, ld.data[piece.dst], piece,
-                              [&](auto& dst) { slot.out = appended_of<dim>(dst, slot.total); });
+            dst_of<true>(res, piece,
+                         [&](auto& dst) { slot.out = appended_of<dim>(dst, slot.total); });
         }
 
     auto& unpack = table.unpack;
@@ -707,19 +710,19 @@ void unpack_items_on_device(Plan<dim> const& plan, Access const& access,
 }
 
 // a copy of leaving items on one rank on the device: false (nothing done) for host resources
-template<std::size_t dim, typename Access, typename PatchData>
-bool items_on_device(Plan<dim>& plan, Access const& access, LevelData<dim, PatchData>& ld)
+template<typename Resources_t>
+bool items_on_device(Resources_t const& res, Plan<Resources_t::dim>& plan)
 {
-    auto& table = detail::item_table(plan, access, ld);
+    auto& table = detail::item_table(res, plan);
     if (!table.usable)
         return false;
-    pack_items_on_device(plan, access, ld, table);
-    unpack_items_on_device(plan, access, ld, table);
+    pack_items_on_device(res, plan, table);
+    unpack_items_on_device(res, plan, table);
     return true;
 }
 
 } // namespace damn::amr
 
-#endif // DAMN_HAVE_GPU
+#endif // DAMN_HAVE_MKN_GPU
 
 #endif /* DAMN_AMR_DEVICE_ITEMS_HPP */

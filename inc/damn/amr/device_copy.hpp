@@ -7,15 +7,18 @@
 
 #include "damn/core/def/damn_config.hpp"
 
-#if DAMN_HAVE_GPU
+#if DAMN_HAVE_MKN_GPU
 
+#include "damn/core/def/detail/mkn_gpu.hpp"
 #include "damn/core/exec/kernels.hpp"
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/point.hpp"
+#include "damn/core/memory/allocators.hpp"
 
 #include "damn/amr/box_data.hpp"
-#include "damn/amr/level_data.hpp"
-#include "damn/amr/neighbours.hpp"
+#include "damn/amr/copy_dao.hpp"
+
+#include "mkn/gpu.hpp"
 
 #include <algorithm>
 #include <concepts>
@@ -30,11 +33,35 @@
 
 namespace damn::amr
 {
+template<std::size_t dim, typename PatchData>
+struct LevelData;
+template<std::size_t dim>
+struct Plan;
+
+
+// a resource the device path takes (doc/amr/device_copy.md#device-resources): one saying its
+//  memory is the device's (on_device, which decides when given), or one in managed memory
+//  (alloc_mode GPU_UNIFIED, or an mkn::gpu::ManagedAllocator container): the same paths on GPU
+//  hardware and on mkn.gpu's CPU backend
+template<typename R>
+consteval bool device_resident()
+{
+    using T = std::remove_cvref_t<R>;
+    if constexpr (requires { T::on_device; })
+        return T::on_device;
+    else if constexpr (requires { T::alloc_mode; })
+        return T::alloc_mode == AllocatorMode::GPU_UNIFIED;
+    else if constexpr (requires { typename T::allocator_type; })
+        return std::is_same_v<typename T::allocator_type,
+                              mkn::gpu::ManagedAllocator<typename T::value_type>>;
+    else
+        return false;
+}
 
 template<typename R, std::size_t dim>
 concept DeviceBoxSpan
     = BoxData<std::remove_cvref_t<R>, dim> and requires(R& r, core::Box<int, dim> const& box) {
-          requires std::remove_cvref_t<R>::on_device;
+          requires device_resident<R>();
           { box_span(r, box).ptr };
           { box_span(r, box).box };
       };
@@ -121,7 +148,7 @@ namespace detail
     }
 
     template<typename R>
-    concept OnDevice = requires { requires std::remove_cvref_t<R>::on_device; };
+    concept OnDevice = device_resident<R>();
 
     // the device kernels' resources: a source read through a pointer to (const) double, a
     //  destination written through a pointer to double
@@ -250,31 +277,33 @@ namespace detail
         throw std::logic_error("damn::amr::copy: a piece of no peer");
     }
 
-    template<std::size_t dim, typename Access, typename PatchData>
-    Sides plan_sides(Plan<dim> const& plan, Access const& access, LevelData<dim, PatchData>& ld)
+    template<typename Resources_t>
+    Sides plan_sides(Resources_t const& res, Plan<Resources_t::dim> const& plan)
     {
+        constexpr auto dim = Resources_t::dim;
         Sides sides;
         for (auto const& piece : plan.pieces)
-            dst_of<dim, false>(access, ld.data[piece.dst], piece, [&](auto& dst) {
+            dst_of<false>(res, piece, [&](auto& dst) {
                 sides.add(destination_side<dim>(dst), piece.names.dst);
                 if (is_local(piece))
-                    src_of<dim, false>(access, ld.data[piece.src.local], piece,
-                                       [&](auto const& src) {
-                                           sides.add(source_side<dim>(src), piece.names.src);
-                                       });
+                    src_of<false>(res, piece, [&](auto const& src) {
+                        sides.add(source_side<dim>(src), piece.names.src);
+                    });
             });
         for (auto const& piece : plan.outgoing)
-            src_of<dim, false>(access, ld.data[piece.src.local], piece, [&](auto const& src) {
+            src_of<false>(res, piece, [&](auto const& src) {
                 sides.add(source_side<dim>(src), piece.names.src);
             });
         return sides;
     }
 
     // the pieces of a plan whose resources are all the device's
-    template<std::size_t dim, typename Access, typename PatchData>
-    void fill_table(DeviceTable<dim>& table, Plan<dim> const& plan, Access const& access,
-                    LevelData<dim, PatchData>& ld)
+    template<typename Resources_t>
+    void fill_table(Resources_t const& res, Plan<Resources_t::dim> const& plan,
+                    DeviceTable<Resources_t::dim>& table)
     {
+        constexpr auto dim = Resources_t::dim;
+        auto& ld           = res.ld;
         std::map<int, std::size_t> out, in;
         for (auto const& piece : plan.outgoing)
             out[piece.dst_rank] += piece.box.size();
@@ -294,7 +323,7 @@ namespace detail
             in_at[k] = table.from[k].begin;
 
         for (auto const& piece : plan.outgoing)
-            src_of<dim, false>(access, ld.data[piece.src.local], piece, [&](auto const& src) {
+            src_of<false>(res, piece, [&](auto const& src) {
                 auto& at = out_at[peer_at(table.to, piece.dst_rank)];
                 add_source(table.outgoing, table.total_out, src, piece.src.patch.box,
                            table.send.data() + at, piece.box, piece);
@@ -302,15 +331,14 @@ namespace detail
             });
 
         for (auto const& piece : plan.pieces)
-            dst_of<dim, false>(access, ld.data[piece.dst], piece, [&](auto& dst) {
+            dst_of<false>(res, piece, [&](auto& dst) {
                 auto const& dst_patch_box = ld.patches[piece.dst].box;
                 if (is_local(piece))
                 {
-                    src_of<dim, false>(access, ld.data[piece.src.local], piece,
-                                       [&](auto const& src) {
-                                           add_source(table.pieces, table.total, src,
-                                                      piece.src.patch.box, nullptr, {}, piece);
-                                       });
+                    src_of<false>(res, piece, [&](auto const& src) {
+                        add_source(table.pieces, table.total, src, piece.src.patch.box, nullptr, {},
+                                   piece);
+                    });
                     table.pieces.back() = with_destination(table.pieces.back(), dst, dst_patch_box);
                     return;
                 }
@@ -330,16 +358,17 @@ namespace detail
     }
 
     // the plan's table, built on first use
-    template<std::size_t dim, typename Access, typename PatchData>
-    DeviceTable<dim>& device_table(Plan<dim>& plan, Access const& access,
-                                   LevelData<dim, PatchData>& ld)
+    template<typename Resources_t>
+    DeviceTable<Resources_t::dim>& device_table(Resources_t const& res,
+                                                Plan<Resources_t::dim>& plan)
     {
+        constexpr auto dim = Resources_t::dim;
         if (plan.device)
             return *static_cast<DeviceTable<dim>*>(plan.device.get());
         auto table    = std::make_shared<DeviceTable<dim>>();
-        table->usable = plan_sides(plan, access, ld).device > 0;
+        table->usable = plan_sides(res, plan).device > 0;
         if (table->usable)
-            fill_table(*table, plan, access, ld);
+            fill_table(res, plan, *table);
         plan.device = table;
         return *table;
     }
@@ -523,18 +552,18 @@ void finish_on_device(Plan<dim> const& plan, detail::DeviceTable<dim>& table,
 }
 
 // a copy on one rank on the device: false (nothing done) for host resources
-template<Arrival arrival, std::size_t dim, typename Access, typename PatchData>
-bool copy_on_device(Plan<dim>& plan, Access const& access, LevelData<dim, PatchData>& ld)
+template<Arrival arrival, typename Resources_t>
+bool copy_on_device(Resources_t const& res, Plan<Resources_t::dim>& plan)
 {
-    auto& table = detail::device_table(plan, access, ld);
+    auto& table = detail::device_table(res, plan);
     if (!table.usable)
         return false;
-    finish_on_device<arrival>(plan, table, ld);
+    finish_on_device<arrival>(plan, table, res.ld);
     return true;
 }
 
 } // namespace damn::amr
 
-#endif // DAMN_HAVE_GPU
+#endif // DAMN_HAVE_MKN_GPU
 
 #endif /* DAMN_AMR_DEVICE_COPY_HPP */

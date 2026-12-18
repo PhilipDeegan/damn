@@ -136,7 +136,7 @@ TEST_P(MpiGhostFill, theRanksDoNotMatter)
     auto one      = allocate(h1.levels[0], 0, make_patch_data);
     auto n1       = neighbours_of(h1);
     set(h1, one);
-    copy(fill_ghosts, n1, {name}, one);
+    copy(fill_ghosts, n1, same_names(name), one);
 
     for (std::size_t i = 0; i < size(s.ld); ++i)
     {
@@ -279,7 +279,7 @@ TEST_P(MpiLeaving, releasedAtDoneGivesWhatCopyGives)
 
     auto const n = size(b.ld);
     {
-        mpi::Copy c{gather_leaving, b.n, pairs, by_name, b.ld};
+        mpi::Copy c{gather_leaving, b.n, pairs, b.ld};
         c.release_at_done();
         for (std::size_t k = 0; k < n; ++k)
         {
@@ -350,12 +350,12 @@ TEST(MpiCopy, accessorsGiveWhatNamesGive)
         mpi::copy(fill_ghosts, a.n, same_names("Bx"), a.ld);
         mpi::copy(sum_borders, a.n, same_names("rho"), a.ld);
         mpi::copy(gather_leaving, a.n, std::vector<ResourcePair>{{"patch_ghost", "domain"}}, a.ld);
-        mpi::copy(fill_ghosts, b.n, same_names("Bx"), std::array{Member<&toy::PatchData::Bx>{}},
-                  b.ld);
-        mpi::copy(sum_borders, b.n, same_names("rho"), std::array{Member<&toy::PatchData::rho>{}},
-                  b.ld);
-        mpi::copy(gather_leaving, b.n, std::vector<ResourcePair>{{"patch_ghost", "domain"}},
-                  std::array{GhostsToDomain{}}, b.ld);
+        mpi::copy(fill_ghosts, b.n, same_names("Bx"), b.ld,
+                  std::array{Member<&toy::PatchData::Bx>{}});
+        mpi::copy(sum_borders, b.n, same_names("rho"), b.ld,
+                  std::array{Member<&toy::PatchData::rho>{}});
+        mpi::copy(gather_leaving, b.n, std::vector<ResourcePair>{{"patch_ghost", "domain"}}, b.ld,
+                  std::array{GhostsToDomain{}});
 
         for (std::size_t i = 0; i < size(a.ld); ++i)
         {
@@ -427,7 +427,7 @@ TEST_P(MpiCopySiblings, inFlightGivesWhatCopyGives)
 
         auto const in_flight = [&](auto const op, std::vector<ResourcePair> const& pairs,
                                    bool const first) {
-            mpi::Copy c{op, b.n, pairs, by_name, b.ld};
+            mpi::Copy c{op, b.n, pairs, b.ld};
             if (first) // feeders first, each patch once
             {
                 std::vector<std::size_t> sorted{c.remote_first().begin(), c.remote_first().end()};
@@ -475,11 +475,10 @@ TEST_P(MpiCopySiblings, inFlightGivesWhatCopyGives)
 TEST(MpiCopy, oneCopyInFlightPerLane)
 {
     World s{true};
-    mpi::Copy c{sum_borders, s.n, same_names("rho"), by_name, s.ld};
-    EXPECT_THROW((mpi::Copy{fill_ghosts, s.n, same_names("Bx"), by_name, s.ld}),
-                 std::runtime_error);
-    mpi::Copy other{fill_ghosts, s.n,           same_names({"Bx"}), by_name,
-                    s.ld,        comm::world(), mpi::Lane{1}};
+    mpi::Copy c{sum_borders, s.n, same_names("rho"), s.ld};
+    EXPECT_THROW((mpi::Copy{fill_ghosts, s.n, same_names("Bx"), s.ld}), std::runtime_error);
+    mpi::Copy other{fill_ghosts, s.n,           same_names({"Bx"}), s.ld,
+                    by_name,     comm::world(), mpi::Lane{1}};
     other.finish();
     c.finish();
 }
@@ -504,9 +503,9 @@ TEST(MpiCopy, lanesInFlightTogether)
         mpi::copy(sum_borders, a.n, same_names("rho"), a.ld);
 
         auto const& world = comm::world();
-        mpi::Copy ghosts{fill_ghosts, b.n, same_names({"Bx"}), by_name, b.ld, world, mpi::Lane{2}};
-        mpi::Copy again{fill_ghosts, b.n, same_names({"Bx"}), by_name, b.ld, world, mpi::Lane{3}};
-        mpi::Copy sums{sum_borders, b.n, same_names({"rho"}), by_name, b.ld, world, mpi::Lane{5}};
+        mpi::Copy ghosts{fill_ghosts, b.n, same_names({"Bx"}), b.ld, by_name, world, mpi::Lane{2}};
+        mpi::Copy again{fill_ghosts, b.n, same_names({"Bx"}), b.ld, by_name, world, mpi::Lane{3}};
+        mpi::Copy sums{sum_borders, b.n, same_names({"rho"}), b.ld, by_name, world, mpi::Lane{5}};
         for (std::size_t i = 0; i < size(b.ld); ++i)
             ghosts.done(i), again.done(i), sums.done(i);
         if (world.rank() % 2)
@@ -567,7 +566,7 @@ TEST(MpiCopy, releasedAtDoneGivesWhatCopyGives)
 
         auto const n        = size(b.ld);
         auto const released = [&](auto const op, char const* const name, auto&& after_done) {
-            mpi::Copy c{op, b.n, same_names({name}), by_name, b.ld};
+            mpi::Copy c{op, b.n, same_names({name}), b.ld};
             c.release_at_done();
             for (std::size_t k = 0; k < n; ++k)
             {
@@ -628,7 +627,7 @@ TEST(MpiCopy, anAbandonedCopyBreaksItsLaneUntilReset)
 
     set(b, 1e9); // what the abandoned copy sends
     {
-        mpi::Copy c{fill_ghosts, b.n, same_names("Bx"), by_name, b.ld};
+        mpi::Copy c{fill_ghosts, b.n, same_names("Bx"), b.ld};
         for (std::size_t i = 0; i < size(b.ld); ++i)
             c.done(i);
     }
@@ -691,15 +690,16 @@ TEST(MpiCopy, repeatedCopiesReuseThePlanAndBuffers)
 }
 
 
-#if DAMN_HAVE_GPU
+#if DAMN_HAVE_MKN_GPU
 // fields in unified memory: the device copies and their messages give the host's bits
 namespace
 {
-    // values in C order over the ghost box
+    // values in C order over the ghost box; device: in managed memory, which alone takes the
+    //  device path (no on_device)
     template<bool device>
     struct CField
     {
-        bool static constexpr on_device = device;
+        auto static constexpr alloc_mode = device ? AllocatorMode::GPU_UNIFIED : AllocatorMode::CPU;
         std::array<bool, 2> primal{};
         int gw = 2;
         std::conditional_t<device, core::gpu::Vec_t<double>, std::vector<double>> v{};
@@ -793,9 +793,9 @@ TEST(MpiDeviceCopy, theDeviceGivesTheHostsBits)
 
         auto run = [&]<bool device>() { // plans of their own: a plan keeps its device table
             auto n = make_neighbours(h, 0, mpi_rank(), mpi::topology(), reach);
-            mpi::copy(fill_ghosts, n, same_names("Bx"), std::array{Side<device, 0>{}}, ld);
-            mpi::copy(sum_borders, n, same_names("rho"), std::array{Side<device, 1>{}}, ld);
-            mpi::copy(max_borders, n, same_names("Bx"), std::array{Side<device, 0>{}}, ld);
+            mpi::copy(fill_ghosts, n, same_names("Bx"), ld, std::array{Side<device, 0>{}});
+            mpi::copy(sum_borders, n, same_names("rho"), ld, std::array{Side<device, 1>{}});
+            mpi::copy(max_borders, n, same_names("Bx"), ld, std::array{Side<device, 0>{}});
             // a plan with pieces runs on the device in the device run (its table made); one with
             //  none (a rank holding no patch of the level, at enough ranks) has nothing to copy
             //  either way
@@ -870,7 +870,7 @@ TEST(MpiDeviceCopy, aDeviceResourceTheDeviceCannotTakeThrows)
     };
     auto ld = allocate(h.levels[0], 0, make);
     auto n  = neighbours_of(h);
-    EXPECT_THROW(copy(fill_ghosts, n, {"Bx"}, ld), std::runtime_error);
+    EXPECT_THROW(copy(fill_ghosts, n, same_names("Bx"), ld), std::runtime_error);
 }
 // items in unified memory, grouped by cell: the device's gather over ranks gives the host's items
 namespace
@@ -1082,8 +1082,8 @@ TEST(MpiDeviceCopy, leavingItemsOnTheDeviceAreTheHosts)
 {
     static_assert(DeviceItemSource<DeviceParticles, 2>
                   and DeviceItemDestination<DeviceParticles, 2>);
-    for (auto const [periodic, split] : {std::pair{false, false}, std::pair{true, false},
-                                         std::pair{false, true}, std::pair{true, true}})
+    for (auto const& [periodic, split] : {std::pair{false, false}, std::pair{true, false},
+                                          std::pair{false, true}, std::pair{true, true}})
     {
         auto const h    = make_hierarchy({periodic, periodic}, mpi_size());
         auto const make = [split](Patch<2> const& patch) {
@@ -1118,8 +1118,8 @@ TEST(MpiDeviceCopy, leavingItemsOnTheDeviceAreTheHosts)
 
         auto run = [&]<bool device>() {
             auto n = make_neighbours(h, 0, mpi_rank(), mpi::topology(), reach);
-            mpi::copy(gather_leaving, n, std::vector<ResourcePair>{{"patch_ghost", "domain"}},
-                      std::array{Leaving<device>{}}, ld);
+            mpi::copy(gather_leaving, n, std::vector<ResourcePair>{{"patch_ghost", "domain"}}, ld,
+                      std::array{Leaving<device>{}});
             // a plan with pieces runs on the device in the device run (its table made); one with
             //  none (a rank holding no patch of the level, at enough ranks) has nothing to copy
             //  either way
@@ -1301,7 +1301,9 @@ TEST(MpiDeviceRefine, splitOnTheDeviceIsTheHosts)
         run.template operator()<false>();
         EXPECT_EQ(sum_over_ranks(blocks), on_device); // the host's: none
         if (mpi_size() == 1)
+        {
             EXPECT_GT(on_device, 0u);
+        }
 
         std::size_t arrived = 0;
         for_each_patch(fine, [&](auto const& patch, auto& d) {
@@ -1313,7 +1315,7 @@ TEST(MpiDeviceRefine, splitOnTheDeviceIsTheHosts)
         EXPECT_GT(sum_over_ranks(arrived), 0u);
     }
 }
-#endif // DAMN_HAVE_GPU
+#endif // DAMN_HAVE_MKN_GPU
 
 } // namespace damn::amr
 

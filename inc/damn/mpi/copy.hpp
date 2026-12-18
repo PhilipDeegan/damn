@@ -7,17 +7,21 @@
 // damn::mpi::Copy spreads the steps over the level's work: doc/mpi/copy.md#in-flight
 
 #include "damn/core/def.hpp"
-#include "damn/core/def/damn_config.hpp"
+#include "damn/core/def/detail/mkn_gpu.hpp"
 #include "damn/core/exec/thread_pool.hpp"
 #include "damn/core/logger.hpp"
+#include "damn/core/memory/scratch.hpp"
 
 #include "damn/amr/copy.hpp"
+#include "damn/amr/copy_dao.hpp"
 #include "damn/amr/neighbours.hpp"
 
 #include "damn/comm/comm.hpp"
 #include "damn/comm/exchange.hpp"
 #include "damn/mpi/copy_dao.hpp"
 #include "damn/mpi/outbox.hpp"
+
+#include "mkn/kul/dao/fn.hpp"
 
 #include <algorithm>
 #include <array>
@@ -38,15 +42,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <type_traits>
-#include <utility>
 #include <vector>
-
-namespace damn::amr
-{
-template<std::size_t dim, typename PatchData>
-struct LevelData;
-} // namespace damn::amr
 
 namespace damn::mpi
 {
@@ -61,8 +57,6 @@ public:
     static constexpr auto region  = DAO::region;
     static constexpr auto arrival = DAO::arrival;
     static constexpr auto dim     = DAO::dim;
-    using Access                  = DAO::Access_t;
-    using PatchData               = DAO::PatchData_t;
 
     explicit Copy(DAO const& in)
         : impl_{in}
@@ -70,12 +64,14 @@ public:
     }
 
     // the DAO's members as plain arguments, in order
+    MKN_KUL_DAO_ELISION_BEGIN
     Copy(auto&& first, auto&&... args)
         requires(not std::is_same_v<std::decay_t<decltype(first)>, DAO>
                  and not std::is_same_v<std::decay_t<decltype(first)>, Copy>)
         : Copy(DAO{std::forward<decltype(first)>(first), std::forward<decltype(args)>(args)...})
     {
     }
+    MKN_KUL_DAO_ELISION_END
 
     Copy(Copy const&)            = delete;
     Copy& operator=(Copy const&) = delete;
@@ -127,20 +123,13 @@ private:
 template<typename... Args>
 Copy(Args&&...) -> Copy<decltype(CopyDAO{std::declval<Args>()...})>;
 
-template<amr::Region region, amr::Arrival arrival, std::size_t dim, typename Access,
-         typename PatchData>
-void copy(CopyDAO<region, arrival, dim, Access, PatchData> const& in)
+// copy(op, n, pairs, ld[, access[, comm[, lane]]]), or (an amr copy's DAO[, comm[, lane]])
+template<typename Copy_t>
+void copy(CopyDAO<Copy_t> const& in)
 {
     Copy{in}.finish();
 }
-DAMN_DAO_FN(, copy, CopyDAO)
-
-template<amr::Region region, amr::Arrival arrival, std::size_t dim, typename PatchData>
-void copy(CopyByNameDAO<region, arrival, dim, PatchData> const& in)
-{
-    copy(in.op, in.n, in.pairs, amr::by_name, in.ld, in.comm, in.lane);
-}
-DAMN_DAO_FN(, copy, CopyByNameDAO)
+MKN_KUL_DAO_FN(void, copy, CopyDAO)
 
 } // namespace damn::mpi
 
@@ -157,7 +146,6 @@ MKN_KUL_FN_SIG_RET inline std::span<std::byte> bytes_of(void* const at, std::siz
     return {static_cast<std::byte*>(at), n};
 }
 
-#if DAMN_HAVE_GPU
 // device buffers handed over as they are: a transport that does not read them on the device
 //  would read them on the host
 inline void check_device_aware()
@@ -165,7 +153,6 @@ inline void check_device_aware()
     if (!comm::takes_device_buffers())
         throw std::runtime_error("damn::mpi::copy: device resources need a GPU aware MPI");
 }
-#endif // DAMN_HAVE_GPU
 
 // one damn::mpi::Copy per lane at a time: its messages matched by peer and the lane's tags (#57)
 inline std::array<bool, static_cast<std::size_t>(Lane::count)> copy_in_flight{};
@@ -352,10 +339,8 @@ struct Copy<DAO>::Impl
     void simulate_latency(std::function<double(int, std::size_t)> latency);
     void poll();
     void finish();
-#if DAMN_HAVE_GPU
+#if DAMN_HAVE_MKN_GPU
     void fields_on_device(amr::detail::DeviceTable<dim>& table);
-#endif
-#if DAMN_HAVE_GPU && DAMN_HAVE_THRUST
     void items_on_device(amr::detail::ItemTable<dim>& table);
 #endif
     void abandon() noexcept;
@@ -374,9 +359,8 @@ struct Copy<DAO>::Impl
     MKN_KUL_FN_SIG_RET Clock::time_point due_of(std::size_t j) const;
     void receive(std::size_t j);
 
-    amr::CopyOp<region, arrival> op_;
-    Access const& access_;
-    amr::LevelData<dim, PatchData>& ld_;
+    typename DAO::Copy_t copy_; // op, route, resources
+    typename DAO::Copy_t::Resources_t::LevelData_t& ld_ = copy_.res.ld;
     comm::Comm const& comm_;
     std::size_t lane_;
     Outbox& outbox_;
@@ -395,15 +379,12 @@ struct Copy<DAO>::Impl
 
 template<typename DAO>
 Copy<DAO>::Impl::Impl(DAO const& in)
-    : op_{in.op}
-    , access_{in.access}
-    , ld_{in.ld}
+    : copy_{in.copy}
     , comm_{in.comm}
     , lane_{static_cast<std::size_t>(in.lane)}
     , outbox_{outbox(in.lane)}
-    , plan_{(amr::check_access(in.access, in.pairs.size()),
-             amr::plan_for(region, in.n, in.ld, in.pairs, lane_))}
-    , f_{detail::in_flight(plan_, in.ld.patches.size())}
+    , plan_{amr::plan_for(copy_, lane_)}
+    , f_{detail::in_flight(plan_, ld_.patches.size())}
 {
     // before the plan's per copy state is reset: another Copy may be on the same plan
     if (detail::copy_in_flight[lane_])
@@ -411,21 +392,16 @@ Copy<DAO>::Impl::Impl(DAO const& in)
 
     // on the device or not, from the resources' sides (a host and device mix throws here); the
     //  table, the resources' addresses, made by finish(), after the work (a plan's first use)
-#if DAMN_HAVE_GPU
-    if constexpr (region != amr::Region::Leaving)
-        on_device_ = plan_.device ? amr::detail::device_table(plan_, access_, ld_).usable
-                                  : amr::detail::plan_sides(plan_, access_, ld_).device > 0;
-#endif
-#if DAMN_HAVE_GPU && DAMN_HAVE_THRUST
-    if constexpr (region == amr::Region::Leaving)
-        on_device_ = plan_.device ? amr::detail::item_table(plan_, access_, ld_).usable
-                                  : amr::detail::item_plan_sides(plan_, access_, ld_).device > 0;
-#endif
-
-#if DAMN_HAVE_GPU
+    DAMN_WITH_MKN_GPU({
+        if constexpr (region != amr::Region::Leaving)
+            on_device_ = plan_.device ? amr::detail::device_table(copy_.res, plan_).usable
+                                      : amr::detail::plan_sides(copy_.res, plan_).device > 0;
+        else
+            on_device_ = plan_.device ? amr::detail::item_table(copy_.res, plan_).usable
+                                      : amr::detail::item_plan_sides(copy_.res, plan_).device > 0;
+    })
     if (on_device_ and (!f_.ranks.empty() or !plan_.from.empty()))
         detail::check_device_aware(); // before the lane: nothing exchanged
-#endif
     f_.waiting = f_.feeders;
     f_.sent.assign(f_.ranks.size(), 0);
     f_.done.assign(ld_.patches.size(), 0);
@@ -588,31 +564,31 @@ template<typename DAO>
 void Copy<DAO>::Impl::finish()
 {
     using namespace amr;
-    DAMN_LOG_SCOPE(2, "damn::mpi::copy<" + std::string{name(op_)} + ">");
+    DAMN_LOG_SCOPE(2, "damn::mpi::copy<" + std::string{name(copy_.op)} + ">");
 
-#if DAMN_HAVE_GPU
-    if constexpr (region != Region::Leaving)
-        if (on_device_)
-        {
-            auto& table = amr::detail::device_table(plan_, access_, ld_);
-            exchanging_ = true;
-            fields_on_device(table);
-            exchanging_ = false;
-            return counted(table, Outbox::Kind::data);
-        }
-#endif
-#if DAMN_HAVE_GPU && DAMN_HAVE_THRUST
-    if constexpr (region == Region::Leaving)
-        if (on_device_)
-        {
-            auto& table = amr::detail::item_table(plan_, access_, ld_);
-            exchanging_ = true;
-            items_on_device(table);
-            exchanging_ = false;
-            counted(table, Outbox::Kind::counts);
-            return counted(table, Outbox::Kind::data);
-        }
-#endif
+    DAMN_WITH_MKN_GPU({
+        if constexpr (region != Region::Leaving)
+            if (on_device_)
+            {
+                auto& table = amr::detail::device_table(copy_.res, plan_);
+                exchanging_ = true;
+                fields_on_device(table);
+                exchanging_ = false;
+                counted(table, Outbox::Kind::data);
+                return;
+            }
+        if constexpr (region == Region::Leaving)
+            if (on_device_)
+            {
+                auto& table = amr::detail::item_table(copy_.res, plan_);
+                exchanging_ = true;
+                items_on_device(table);
+                exchanging_ = false;
+                counted(table, Outbox::Kind::counts);
+                counted(table, Outbox::Kind::data);
+                return;
+            }
+    })
 
     if (release_) // every patch not done, done (each message sent once full), all received,
     {             //  every destination not written by wait written
@@ -668,7 +644,7 @@ void Copy<DAO>::Impl::finish()
     {
         {
             DAMN_LOG_SCOPE(2, "damn::mpi::copy::local");
-            amr::detail::append_items(plan_, access_, ld_);
+            amr::detail::append_items(copy_.res, plan_);
         }
         for (std::size_t j = 0; j < plan_.from.size(); ++j)
         {
@@ -683,19 +659,19 @@ void Copy<DAO>::Impl::finish()
             auto const& buffer  = plan_.received[peer];
             std::byte const* at = buffer.data();
             for (auto const i : indices)
-                unpack_piece<arrival>(region, plan_.pieces[i], access_, ld_, at);
+                amr::unpack_piece(copy_, plan_.pieces[i], at);
             if (at != buffer.data() + buffer.size())
                 throw std::runtime_error("damn::mpi::copy: rank " + std::to_string(peer)
                                          + "'s message does not match this rank's plan");
         }
         DAMN_LOG_SCOPE(2, "damn::mpi::copy::finish");
-        amr::detail::appended(plan_, access_, ld_);
+        amr::detail::appended(copy_.res, plan_);
     }
     DAMN_LOG_SCOPE(2, "damn::mpi::copy::sends"); // until the peers have received them
     comm::wait_all(f_.sends);
 }
 
-#if DAMN_HAVE_GPU
+#if DAMN_HAVE_MKN_GPU
 // the device path: field messages' sizes are the plan's, so receives are posted first
 template<typename DAO>
 void Copy<DAO>::Impl::fields_on_device(amr::detail::DeviceTable<dim>& table)
@@ -748,9 +724,7 @@ void Copy<DAO>::Impl::fields_on_device(amr::detail::DeviceTable<dim>& table)
     DAMN_LOG_SCOPE(2, "damn::mpi::copy::sends"); // until the peers have received them
     comm::wait_all(sends);
 }
-#endif // DAMN_HAVE_GPU
 
-#if DAMN_HAVE_GPU && DAMN_HAVE_THRUST
 // leaving items on the device: per peer a counts message (host, its size the plan's), then
 //  its blocks (device), received at the place the counts give
 template<typename DAO>
@@ -773,7 +747,7 @@ void Copy<DAO>::Impl::items_on_device(amr::detail::ItemTable<dim>& table)
     sends.resize(2 * table.to.size());
     {
         DAMN_LOG_SCOPE(2, "damn::mpi::copy::pack_send");
-        amr::pack_items_on_device(plan_, access_, ld_, table); // done when it returns
+        amr::pack_items_on_device(copy_.res, plan_, table); // done when it returns
         auto const* const send = reinterpret_cast<std::byte const*>(table.send.data());
         for (std::size_t k = 0; k < table.to.size(); ++k)
         {
@@ -824,13 +798,13 @@ void Copy<DAO>::Impl::items_on_device(amr::detail::ItemTable<dim>& table)
 
     {
         DAMN_LOG_SCOPE(2, "damn::mpi::copy::finish");
-        amr::unpack_items_on_device(plan_, access_, ld_, table);
-        amr::detail::appended(plan_, access_, ld_); // local and received items in, each once
+        amr::unpack_items_on_device(copy_.res, plan_, table);
+        amr::detail::appended(copy_.res, plan_); // local and received items in, each once
     }
     DAMN_LOG_SCOPE(2, "damn::mpi::copy::sends"); // until the peers have received them
     comm::wait_all(sends);
 }
-#endif // DAMN_HAVE_GPU && DAMN_HAVE_THRUST
+#endif // DAMN_HAVE_MKN_GPU
 
 // the sends posted parked (room kept by open: no allocation); a peer not sent to, or a
 //  message not received, breaks the lane: its next copies would match them
@@ -881,11 +855,11 @@ void Copy<DAO>::Impl::release_done(std::size_t const i)
                 if constexpr (arrival == amr::Arrival::Append) // whole at post
                 {
                     f_.out_items[e].clear();
-                    amr::pack_piece(region, piece, access_, ld_, f_.out_items[e]);
+                    amr::pack_piece(copy_, piece, f_.out_items[e]);
                     continue;
                 }
                 one.clear();
-                amr::pack_piece(region, piece, access_, ld_, one);
+                amr::pack_piece(copy_, piece, one);
                 if (one.size() != piece.bytes)
                     throw std::runtime_error("damn::mpi::Copy: a piece's values are not its "
                                              "plan's size");
@@ -932,7 +906,7 @@ void Copy<DAO>::Impl::pack(std::size_t const p)
     for (auto k = f_.pieces_at[p]; k < f_.pieces_at[p + 1]; ++k)
     {
         DAMN_LOG_SCOPE(3, "damn::mpi::copy::pack_send::piece"); // one patch overlap
-        amr::pack_piece(region, plan_.outgoing[f_.pieces[k]], access_, ld_, buffer);
+        amr::pack_piece(copy_, plan_.outgoing[f_.pieces[k]], buffer);
     }
 }
 
@@ -981,12 +955,11 @@ void Copy<DAO>::Impl::mark_done(std::size_t const i)
         for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
         {
             f_.local_items[f_.out[k]].clear();
-            amr::pack_piece(region, plan_.pieces[f_.out[k]], access_, ld_,
-                            f_.local_items[f_.out[k]]);
+            amr::pack_piece(copy_, plan_.pieces[f_.out[k]], f_.local_items[f_.out[k]]);
         }
     else if (arrival == amr::Arrival::Sum or arrival == amr::Arrival::Max or release_)
         for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
-            amr::detail::pack_local_piece(plan_, plan_.pieces[f_.out[k]], access_, ld_);
+            amr::detail::pack_local_piece(copy_.res, plan_, plan_.pieces[f_.out[k]]);
     ready(i);
     for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
         ready(plan_.pieces[f_.out[k]].dst);
@@ -1038,7 +1011,7 @@ void Copy<DAO>::Impl::move(std::size_t const d)
         for (auto k = f_.remote_at[d]; k < f_.remote_at[d + 1]; ++k)
         {
             std::byte const* at = plan_.sources[f_.remote[k]];
-            amr::unpack_piece<arrival>(region, pieces[f_.remote[k]], access_, ld_, at);
+            amr::unpack_piece(copy_, pieces[f_.remote[k]], at);
         }
     };
     if constexpr (arrival == Arrival::Append) // as finish: local, received, then appended
@@ -1046,24 +1019,24 @@ void Copy<DAO>::Impl::move(std::size_t const d)
         for (auto k = f_.into_at[d]; k < f_.into_at[d + 1]; ++k)
         {
             std::byte const* at = f_.local_items[f_.into[k]].data();
-            amr::unpack_piece<arrival>(region, pieces[f_.into[k]], access_, ld_, at);
+            amr::unpack_piece(copy_, pieces[f_.into[k]], at);
         }
         received();
-        amr::detail::appended(plan_, access_, ld_, d);
+        amr::detail::appended(copy_.res, plan_, d);
     }
     else if constexpr (arrival == Arrival::Sum)
         for (auto g = f_.groups_at[d]; g < f_.groups_at[d + 1]; ++g)
-            amr::detail::fold_group(plan_, g, access_, ld_);
+            amr::detail::fold_group(copy_.res, plan_, g);
     else if constexpr (arrival == Arrival::Assign)
     {
         for (auto k = f_.into_at[d]; k < f_.into_at[d + 1]; ++k)
             if (release_) // the source's values as they were at its done
             {
                 std::byte const* at = plan_.sources[f_.into[k]];
-                amr::unpack_piece<arrival>(region, pieces[f_.into[k]], access_, ld_, at);
+                amr::unpack_piece(copy_, pieces[f_.into[k]], at);
             }
             else
-                amr::detail::assign_piece(pieces[f_.into[k]], access_, ld_);
+                amr::detail::assign_piece(copy_.res, pieces[f_.into[k]]);
         received();
     }
     else if constexpr (arrival == Arrival::Max)
@@ -1072,7 +1045,7 @@ void Copy<DAO>::Impl::move(std::size_t const d)
         for (auto k = f_.into_at[d]; k < f_.into_at[d + 1]; ++k)
         {
             std::byte const* at = plan_.sources[f_.into[k]];
-            amr::unpack_piece<arrival>(region, pieces[f_.into[k]], access_, ld_, at);
+            amr::unpack_piece(copy_, pieces[f_.into[k]], at);
         }
     }
 }
