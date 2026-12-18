@@ -6,16 +6,36 @@
 //  Functions take the node they use; a copy is also callable with the leaves as plain arguments,
 //  in order (DAMN_DAO_FN): doc/amr/copy.md#arguments
 
+#include "damn/amr/neighbours.hpp"
+
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <ranges>
 #include <vector>
 
 namespace damn::amr
 {
-struct ResourcePair;
-template<std::size_t dim>
-struct Neighbours;
+// how the received values land: written, summed, maxed, or appended (items)
+enum class Arrival : std::uint8_t { Assign, Sum, Max, Append };
+
+template<Region region_, Arrival arrival_>
+struct CopyOp
+{
+    auto static constexpr region  = region_;
+    auto static constexpr arrival = arrival_;
+
+    static_assert((region == Region::Ghosts and arrival == Arrival::Assign)
+                      or (region == Region::Borders
+                          and (arrival == Arrival::Sum or arrival == Arrival::Max))
+                      or (region == Region::Leaving and arrival == Arrival::Append),
+                  "damn::amr::CopyOp: not a supported region and arrival");
+};
+
+inline constexpr CopyOp<Region::Ghosts, Arrival::Assign> fill_ghosts{};
+inline constexpr CopyOp<Region::Borders, Arrival::Sum> sum_borders{};
+inline constexpr CopyOp<Region::Borders, Arrival::Max> max_borders{};
+inline constexpr CopyOp<Region::Leaving, Arrival::Append> gather_leaving{};
 
 // resources by name, or the caller's accessors (no lookup): doc/amr/copy.md
 struct ByName

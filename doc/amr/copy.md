@@ -26,6 +26,7 @@ A copy's arguments are a tree (`amr/copy_dao.hpp`), each node at most three wide
 | Node | Members | What |
 |---|---|---|
 | `CopyDAO` | `op`, `route`, `res` | the copy |
+| `CopyOp` | `region`, `arrival` (compile time) | what kind: `fill_ghosts`, `sum_borders`, `max_borders`, `gather_leaving` |
 | `Route` | `n`, `pairs` | what moves along which links: the neighbours and the resource pairs |
 | `Resources` | `ld`, `access` | the level's data, and how it is reached (`by_name` by default) |
 

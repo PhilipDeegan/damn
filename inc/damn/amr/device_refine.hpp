@@ -11,27 +11,33 @@
 #if DAMN_HAVE_MKN_GPU
 
 #include "damn/core/def/detail/mkn_gpu.hpp"
+#include "damn/core/exec/kernels.hpp"
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/point.hpp"
+#include "damn/core/logger.hpp"
 #include "damn/core/memory/allocators.hpp"
 #include "damn/core/memory/scratch.hpp"
 
+#include "damn/amr/device_copy.hpp"
 #include "damn/amr/device_items.hpp"
-#include "damn/amr/inter_level.hpp"
-#include "damn/amr/level_map.hpp"
+#include "damn/amr/inter_level.hpp" // IWYU pragma: keep (declares what this defines; detail::Side)
+
+#include "mkn/gpu.hpp"
 
 #include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <stdexcept>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace damn::amr
 {
+template<std::size_t dim>
+struct LevelPlan;
+
 // a piece's coarse items packed on the device: per cell of box (C order, the fine patch's frame:
 //  shifted) its first item (offsets, box.size() + 1 of them), then the items' columns
 template<std::size_t dim>

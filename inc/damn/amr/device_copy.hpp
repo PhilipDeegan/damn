@@ -9,14 +9,16 @@
 
 #if DAMN_HAVE_MKN_GPU
 
+#include "damn/core/def/detail/mkn_gpu.hpp"
 #include "damn/core/exec/kernels.hpp"
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/point.hpp"
 #include "damn/core/memory/allocators.hpp"
 
 #include "damn/amr/box_data.hpp"
-#include "damn/amr/level_data.hpp"
-#include "damn/amr/neighbours.hpp"
+#include "damn/amr/copy_dao.hpp"
+
+#include "mkn/gpu.hpp"
 
 #include <algorithm>
 #include <concepts>
@@ -31,6 +33,11 @@
 
 namespace damn::amr
 {
+template<std::size_t dim, typename PatchData>
+struct LevelData;
+template<std::size_t dim>
+struct Plan;
+
 
 // a resource the device path takes (doc/amr/device_copy.md#device-resources): one saying its
 //  memory is the device's (on_device, which decides when given), or one in managed memory

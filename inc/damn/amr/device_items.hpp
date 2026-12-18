@@ -13,11 +13,9 @@
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/point.hpp"
 
-#include "damn/amr/cell_item_data.hpp"
 #include "damn/amr/device_copy.hpp"
-#include "damn/amr/level_data.hpp"
-#include "damn/amr/neighbours.hpp"
 
+#include "mkn/gpu.hpp"
 #include "mkn/gpu/scan.hpp"
 #include "mkn/kul/span/nested.hpp"
 
@@ -28,13 +26,16 @@
 #include <map>
 #include <memory>
 #include <stdexcept>
-#include <string>
-#include <type_traits>
 #include <utility>
 #include <vector>
 
 namespace damn::amr
 {
+template<std::size_t dim>
+struct Piece;
+template<std::size_t dim>
+struct Plan;
+
 inline constexpr std::size_t max_item_columns = 16;
 
 // the bytes of one value of each of a resource's columns, the cell columns left out

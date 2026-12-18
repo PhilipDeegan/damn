@@ -13,6 +13,7 @@
 #include "damn/core/memory/scratch.hpp"
 
 #include "damn/amr/copy.hpp"
+#include "damn/amr/copy_dao.hpp"
 #include "damn/amr/neighbours.hpp"
 
 #include "damn/comm/comm.hpp"
