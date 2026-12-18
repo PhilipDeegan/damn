@@ -96,9 +96,10 @@ message from `peer` counts as received `fn(peer, bytes)` seconds after this rank
 
 ## Released
 
-`c.release_at_done()` (host resources, before any `done`): `done(i)` packs patch `i`'s values for
-every piece it feeds at once, into their places in their messages (a message is sent once all
-its pieces are in) and, for local ones, into the plan's buffer (ghosts too: a local ghost piece
+`c.release_at_done()` (host resources, before any `done`, on every rank of the copy alike: a
+released copy's item messages frame each piece, one without it reads them unframed): `done(i)`
+packs patch `i`'s values for every piece it feeds at once, into their places in their
+messages (a message is sent once all its pieces are in) and, for local ones, into the plan's buffer (ghosts too: a local ghost piece
 goes through it instead of straight from its source). From then on `i` is no source of the copy:
 it may change. As a destination it is written by `wait(i)` (or `finish`) alone, on the calling
 thread: nothing writes a patch while the caller is elsewhere (its resources may be leased
@@ -114,7 +115,10 @@ size in the message; a destination's arrivals appended once all are in, in the o
 without it appends them.
 
 Without it a patch feeding a peer is the copy's until every patch feeding that peer is done; with
-it a destination waits only for its own sources. That is what lets a level's clusters run their
+it a destination waits only for its own sources on this rank. A peer still sends one message to
+this rank, once every patch it holds feeding this rank is done: `wait(d)` waits for all of them,
+also those feeding only other destinations here. A cluster's work that feeds this rank's other
+destinations is not to be put after `wait(d)` on another rank's `d`. That is what lets a level's clusters run their
 stages apart (one cluster done with stage `k` and on to `k + 1` while another has not reached
 `k`, each stage's copy on its lane). The cost: local ghost values copied twice, through the
 buffer.
@@ -136,7 +140,8 @@ buffer a send still reads. If it had a peer not sent to, or a message not receiv
 is broken: the next `Copy` on it throws, since it would match those messages. Abandoned within a
 device copy's exchange, its channel is lost: what it posted is not known.
 
-`damn::mpi::reset(comm)`, collective over `comm`, on every rank, broken or not: the ranks share
+`damn::mpi::reset(comm, lane)`, collective over `comm`, on every rank, broken or not, on the
+lane of the copy abandoned (`reset(comm)`: `Lane::level`'s): the ranks share
 their counts, each receives and drops the messages still owed to it, waits for its parked sends,
 and the channel is clean again. A lost channel on any rank throws on every rank (a fresh job).
 
@@ -148,11 +153,16 @@ what the abandoned copies left.
 A channel is found by its communicator's MPI handle, and MPI gives a freed communicator's handle
 to the next one: an attribute deleted with the communicator drops its channel then (with parked
 sends, once MPI is done with them, at a later `open`), so the next starts clean and freed
-communicators leave nothing behind.
+communicators leave nothing behind. A send parked there may still need its peer's receive, which
+freeing does not post: reset an affected lane on every rank before freeing its communicator.
 
-Lanes are copies in flight together (the DAO's `lane`: `level`, and `Lane{k}` up to `Lane::count`), a
+Lanes are copies in flight together (the DAO's `lane`: `level`, and `Lane{k}` for `k` below
+`Lane::count`, the number of lanes), a
 channel per communicator each: one `Copy` in flight per lane, its own tags and its own plan
 (`amr::plan_for`'s slot: buffers and schedule), so copies of the same resources may be in flight
-at once, finished in any order. Every rank posts a lane's copies in the same order: e.g. a level
+at once, finished in any order, as long as no two write the same cells while both are in flight:
+without `release_at_done` a destination's moves run on sibling threads as its values arrive, so
+two such copies filling the same ghosts race (released, `wait(d)` and `finish` write on the
+calling thread). Every rank posts a lane's copies in the same order: e.g. a level
 step's stages a lane each, while clusters run apart. Tags, not a communicator per lane: making
 one is collective, and ranks may first reach a lane in different orders.

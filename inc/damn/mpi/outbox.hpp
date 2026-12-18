@@ -163,10 +163,8 @@ public:
                 for (auto owed = all[p * width + k * ch.n + me] - ch.taken[k * ch.n + p]; owed > 0;
                      --owed)
                     comm::receive_message(static_cast<int>(p), tags[k], dropped, comm);
-        std::vector<comm::Request> requests;
-        for (auto& s : ch.sends)
-            requests.push_back(s.request);
-        comm::wait_all(requests);
+        for (auto& s : ch.sends) // in place: nothing allocated once the messages are dropped
+            comm::wait_all(std::span{&s.request, 1});
         ch.sends = {};
         std::ranges::fill(ch.sent, 0);
         std::ranges::fill(ch.taken, 0);

@@ -11,7 +11,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
-#include <ranges>
+#include <iterator>
 #include <vector>
 
 namespace damn::amr
@@ -43,9 +43,13 @@ struct ByName
 };
 inline constexpr ByName by_name{};
 
-// by name, or accessors one per resource pair
+// by name, or accessors one per resource pair: what the copy uses of them, their count and each
+//  by index (a vector, an array, a span)
 template<typename Access>
-concept Accessors = std::same_as<Access, ByName> or std::ranges::sized_range<Access const>;
+concept Accessors = std::same_as<Access, ByName> or requires(Access const& access) {
+    std::size(access);
+    access[std::size_t{0}];
+};
 
 // how a level's resources are reached: its data, by name or by accessors one per pair
 template<typename LevelData_, Accessors Access = ByName>

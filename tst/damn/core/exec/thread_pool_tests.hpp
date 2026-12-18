@@ -378,6 +378,16 @@ TEST(ThreadPool, patchExecHooks)
                                             .on_done = [](std::size_t) {},
                                             .idle    = [] {}}),
                  std::runtime_error);
+    for (auto const bad : {std::size_t{0}, n}) // a patch twice (one missing), one out of range
+    {
+        auto wrong = order;
+        wrong[1]   = bad == 0 ? wrong[0] : n;
+        EXPECT_THROW(ThreadPool::INSTANCE().patch_exec(
+                         n, [](std::size_t const i) { return View{i}; }, [](View const&) {},
+                         ThreadPool::PatchHooks{
+                             .order = wrong, .on_done = [](std::size_t) {}, .idle = [] {}}),
+                     std::runtime_error);
+    }
 }
 
 // a hook throwing after a task did: the hook's exception leaves, the task's is dropped (the next

@@ -110,8 +110,8 @@ Args parse(int const argc, char** argv)
     take("pin_stride", args.pin_stride);
     if (!kv.empty())
         throw std::runtime_error("copy_overlap: unknown argument " + kv.begin()->first);
-    if (args.steps < 1)
-        throw std::runtime_error("copy_overlap: steps above 0 (the timings' medians)");
+    if (args.steps < 1 or args.steps > 1'000'000) // with the warm-up steps, within an int
+        throw std::runtime_error("copy_overlap: steps 1 to 1e6 (the timings' medians)");
     if (args.mode != "both" and args.mode != "whole_patch"
         and args.mode != "distance_first_overlaps")
         throw std::runtime_error(
@@ -152,7 +152,7 @@ struct Pinning
                 cpus.push_back(std::stoi(c) + rank * args.pin_stride);
             return cpus;
         };
-        workers = cpus_of(args.pin_workers);
+        workers  = cpus_of(args.pin_workers);
         int last = 0;
         for (auto const c : damn::core::cpus::allowed())
             last = (std::max)(last, c);
