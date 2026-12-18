@@ -22,6 +22,7 @@
 #include <chrono>
 #include <cstddef>
 #include <exception>
+#include <latch>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -80,7 +81,8 @@ struct ThreadPool
     }
 
     // pinned: each compute and sibling thread on its CPU as it starts, the calling thread on
-    //  pin.main now
+    //  pin.main after (so threads without a CPU do not start on it). Throws if a thread could not
+    //  be pinned (no pools left)
     void configure(Layout const& layout)
     {
         if (layout.pools == 0 or layout.threads == 0)
@@ -92,17 +94,28 @@ struct ThreadPool
             throw std::runtime_error("ThreadPool: a CPU per sibling thread, or none");
 
         stop();
-        if (!cpus::pin(pin.main))
-            throw std::runtime_error("ThreadPool: the calling thread not pinned");
         n_pools          = layout.pools;
         threads_per_pool = layout.threads;
         mutices          = std::vector<std::mutex>(n_pools);
-        thread_pools.reserve(n_pools);
-        for (std::size_t i = 0; i < n_pools; ++i)
-            thread_pools.emplace_back(make_pool_(threads_per_pool, pin.compute, i));
-        if (layout.siblings > 0)
-            sibling_pool = make_pool_(layout.siblings, pin.siblings, 0);
-        sibling_threads_ = layout.siblings;
+        try
+        {
+            thread_pools.reserve(n_pools);
+            for (std::size_t i = 0; i < n_pools; ++i)
+                thread_pools.emplace_back(make_pool_(threads_per_pool, pin.compute, i));
+            if (layout.siblings > 0)
+                sibling_pool = make_pool_(layout.siblings, pin.siblings, 0);
+            sibling_threads_ = layout.siblings;
+            if (pin.main >= 0 and !main_pinned_)
+                unpinned_ = cpus::allowed();
+            if (!cpus::pin(pin.main))
+                throw std::runtime_error("ThreadPool: the calling thread not pinned");
+            main_pinned_ = main_pinned_ or pin.main >= 0;
+        }
+        catch (...)
+        {
+            stop();
+            throw;
+        }
     }
 
     // joins and destroys every pool's threads, configure() is needed before further use. A task's
@@ -404,23 +417,50 @@ struct ThreadPool
     std::size_t sibling_threads_ = 0;
 
 private:
-    // n threads, thread t on cpus[first * n + t] as it starts (cpus empty: unpinned)
+    // n threads, thread t on cpus[first * n + t] as it starts (cpus empty: unpinned, on the
+    //  CPUs the calling thread had before configure first pinned it). Throws if one could not be
+    template<typename P = Pool>
     std::shared_ptr<Pool> make_pool_(std::size_t const n, std::vector<int> const& cpus,
                                      std::size_t const first)
     {
         if constexpr (synchronous)
-            return std::make_shared<Pool>(n);
+            return std::make_shared<P>(n);
         else
         {
-            if (cpus.empty())
-                return std::make_shared<Pool>(n);
-            auto const at = static_cast<std::ptrdiff_t>(first * n);
-            std::vector<int> mine(cpus.begin() + at,
-                                  cpus.begin() + at + static_cast<std::ptrdiff_t>(n));
-            return std::make_shared<Pool>(
-                n, [mine = std::move(mine)](std::size_t const t) { cpus::pin(mine[t]); });
+            std::vector<std::vector<int>> mine;
+            if (!cpus.empty())
+                for (std::size_t t = 0; t < n; ++t)
+                    mine.push_back({cpus[first * n + t]});
+            else if (main_pinned_) // else they would start on the calling thread's CPU
+                mine.assign(n, unpinned_);
+            if (mine.empty())
+                return std::make_shared<P>(n);
+
+            struct Started
+            {
+                explicit Started(std::size_t const n)
+                    : left{static_cast<std::ptrdiff_t>(n)}
+                {
+                }
+                std::latch left;
+                std::atomic<bool> failed{false};
+            };
+            auto const started = std::make_shared<Started>(n);
+            auto pool
+                = std::make_shared<P>(n, [mine = std::move(mine), started](std::size_t const t) {
+                      if (!cpus::pin(mine[t]))
+                          started->failed = true;
+                      started->left.count_down();
+                  });
+            started->left.wait();
+            if (started->failed)
+                throw std::runtime_error("ThreadPool: a thread not pinned");
+            return pool;
         }
     }
+
+    bool main_pinned_ = false;    // configure has pinned the calling thread
+    std::vector<int> unpinned_{}; // its CPUs before
 
     // per View type, not per call site: calls don't nest, each empties its slots before
     //  returning (n: a slot a thread, patch_exec, or a pool, tile_exec)

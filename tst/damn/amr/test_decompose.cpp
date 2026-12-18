@@ -245,7 +245,7 @@ TEST(Decompose, MinusIsDisjointAndOrdered)
 TEST(Decompose, SplitUnderCoversTheBoxesOnce)
 {
     auto const [under, rest]
-        = detail::split_under<2>({box(0, 0, 19, 19)}, {box(10, 10, 29, 29)}, 2);
+        = detail::split_under<2>({box(0, 0, 19, 19)}, {box(10, 10, 29, 29)}, 0, 2);
     ASSERT_EQ(under.size(), 1u);
     EXPECT_EQ(under[0], box(5, 5, 14, 14));
     std::size_t cells = under[0].size();
@@ -255,6 +255,12 @@ TEST(Decompose, SplitUnderCoversTheBoxesOnce)
         EXPECT_FALSE(b * under[0]);
     }
     EXPECT_EQ(cells, 400u);
+
+    // a refined level's: out to whole coarser cells
+    auto const [under1, rest1]
+        = detail::split_under<2>({box(0, 0, 19, 19)}, {box(10, 10, 29, 29)}, 1, 2);
+    ASSERT_EQ(under1.size(), 1u);
+    EXPECT_EQ(under1[0], box(4, 4, 15, 15));
 }
 
 TEST(Decompose, UnderSizeChopsTheCellsUnderTheFinerLevel)
@@ -577,6 +583,34 @@ TEST(Coupling, ClassSizesOnEveryPartition)
                                      h.max_levels, h.ratio, {levels[0]}};
             auto const level1 = decompose_level(with0, 1, fine, in, &fine2);
             expect_class_sizes(with0, 1, level1, fine2, c, {4, 6, 16}, what + " alone");
+        }
+}
+
+// coupling off: shape.coupled sizes the cells under the finer level's boxes, rounded out to whole
+//  coarser cells as every refined level's patch is
+TEST(Coupling, CoupledSizeOffInWholeCoarseCells)
+{
+    auto const h = hierarchy(box(0, 0, 63, 47));
+    std::vector<Box2> const fine{box(8, 8, 47, 47)};
+    std::vector<Box2> const fine2{box(26, 26, 61, 61)}; // under level 1's 13..30: odd lower
+    for (auto const& partition : {"levels", "finest", "aligned"})
+        for (int const n_ranks : {1, 3})
+        {
+            auto const what = std::string{partition} + " " + std::to_string(n_ranks);
+            Decompose<2> in{single_node(n_ranks), by_cells(), {{16, 16}}};
+            in.partition      = partition;
+            in.shape.coupled  = {{8, 8}};
+            auto const level0 = decompose(h, 0, {{h.domain}}, in);
+            Hierarchy<2> const with0{h.domain,     h.dx,    h.origin,   h.periodic,
+                                     h.max_levels, h.ratio, {level0[0]}};
+            Level<2> level1;
+            ASSERT_NO_THROW(level1 = decompose_level(with0, 1, fine, in, &fine2)) << what;
+            for (auto const& p : level1.patches)
+                for (std::size_t d = 0; d < 2; ++d)
+                {
+                    EXPECT_EQ(p.box.lower[d] % 2, 0) << what;
+                    EXPECT_EQ(p.box.shape()[d] % 2, 0) << what;
+                }
         }
 }
 

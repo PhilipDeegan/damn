@@ -216,10 +216,8 @@ TEST(ThreadPool, siblingTasksRunOnTheirOwnThreads)
 TEST(ThreadPool, pinnedThreadsRunOnTheirCpus)
 {
     auto const cores = cpus::cores();
-    auto const smt
-        = std::count_if(cores.begin(), cores.end(), [](auto const& c) { return c.size() > 1; });
-    if (cores.size() < 2 or smt < 2)
-        GTEST_SKIP() << "needs 2 cores with SMT siblings";
+    if (cores.size() < 2 or cores[0].size() < 2 or cores[1].size() < 2)
+        GTEST_SKIP() << "needs the first 2 cores with SMT siblings";
     auto const before = cpus::allowed();
     auto const pin    = cpus::split(2, 2);
     auto& tp          = ThreadPool::INSTANCE();
@@ -255,6 +253,46 @@ TEST(ThreadPool, pinnedThreadsRunOnTheirCpus)
     }
     for (std::size_t k = 0; k < pin.compute.size(); ++k) // a core's two CPUs
         EXPECT_EQ(cpus::core_of(pin.compute[k]), cpus::core_of(pin.siblings[k]));
+}
+
+// only the calling thread pinned: the threads keep the CPUs it had, not its new one
+TEST(ThreadPool, threadsWithoutACpuKeepTheCallersFormerCpus)
+{
+    auto const before = cpus::allowed();
+    if (before.size() < 2)
+        GTEST_SKIP() << "needs 2 CPUs";
+    auto& tp = ThreadPool::INSTANCE();
+    tp.configure(ThreadPool::Layout{
+        .pools = 2, .threads = 1, .siblings = 1, .pin = {.main = before.back()}});
+    EXPECT_EQ(cpus::allowed(), std::vector{before.back()});
+
+    std::mutex mutex;
+    std::vector<std::vector<int>> seen;
+    tp.patch_exec(
+        4, [](std::size_t const i) { return View{i}; },
+        [&](View const&) {
+            std::scoped_lock lock{mutex};
+            seen.push_back(cpus::allowed());
+        });
+    tp.sibling_task([&] {
+        std::scoped_lock lock{mutex};
+        seen.push_back(cpus::allowed());
+    });
+    tp.sibling_wait();
+    tp.configure(2, 1); // threads made again while the caller is still pinned
+    tp.patch_exec(
+        4, [](std::size_t const i) { return View{i}; },
+        [&](View const&) {
+            std::scoped_lock lock{mutex};
+            seen.push_back(cpus::allowed());
+        });
+    tp.configure(1, 1);
+    EXPECT_TRUE(cpus::pin(before));
+    if constexpr (!ThreadPool::synchronous)
+    {
+        for (auto const& cpus : seen)
+            EXPECT_EQ(cpus, before);
+    }
 }
 
 namespace

@@ -68,9 +68,10 @@ MKN_KUL_FN_SIG_RET inline std::vector<std::vector<int>> cores()
     return out;
 }
 
-// compute threads on the first CPU of as many cores, sibling threads on those cores' second
-//  CPUs, the main thread on the first core's second CPU (no SMT: its first). Throws if there are
-//  too few cores or siblings; no CPUs known: nothing pinned
+// compute threads on the first CPU of as many cores, sibling thread k on compute thread k's
+//  core's second CPU, the main thread on the first core's second CPU (no SMT: its first). Throws
+//  if there are too few cores, or the compute cores have too few siblings; no CPUs known:
+//  nothing pinned
 MKN_KUL_FN_SIG_RET inline Placement split(std::size_t const compute, std::size_t const siblings)
 {
     auto const by_core = cores();
@@ -83,13 +84,15 @@ MKN_KUL_FN_SIG_RET inline Placement split(std::size_t const compute, std::size_t
     Placement p;
     for (std::size_t c = 0; c < compute; ++c)
         p.compute.push_back(by_core[c][0]);
-    for (std::size_t c = 0; c < by_core.size() and p.siblings.size() < siblings; ++c)
+    for (std::size_t c = 0; c < compute and p.siblings.size() < siblings; ++c)
         if (by_core[c].size() > 1)
             p.siblings.push_back(by_core[c][1]);
+        else
+            break; // sibling k stays on compute thread k's core
     if (p.siblings.size() < siblings)
         throw std::runtime_error("damn::core::cpus::split: " + std::to_string(siblings)
                                  + " sibling threads, " + std::to_string(p.siblings.size())
-                                 + " SMT siblings allowed");
+                                 + " SMT siblings on the compute cores");
     p.main = by_core[0].size() > 1 ? by_core[0][1] : by_core[0][0];
     return p;
 }
