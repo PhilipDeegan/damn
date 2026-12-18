@@ -90,16 +90,19 @@ namespace detail
     }
 
     // boxes split into (under, rest): under, their parts below the finer level's boxes
-    // (coarsened by r), finer box after finer box; rest, the others
+    // (coarsened by r; level ln > 0: out to whole coarser cells, as its patches are), finer box
+    // after finer box; rest, the others
     template<std::size_t dim>
     std::pair<std::vector<core::Box<int, dim>>, std::vector<core::Box<int, dim>>>
     split_under(std::vector<core::Box<int, dim>> const& boxes,
-                std::vector<core::Box<int, dim>> const& finer, int const r)
+                std::vector<core::Box<int, dim>> const& finer, int const ln, int const r)
     {
         std::vector<core::Box<int, dim>> under, rest = boxes;
         for (auto const& f : finer)
         {
-            auto const c = core::coarsen(f, r);
+            auto c = core::coarsen(f, r);
+            if (ln > 0)
+                c = core::refine(core::coarsen(c, r), r);
             std::vector<core::Box<int, dim>> left;
             for (auto const& b : rest)
             {
@@ -272,7 +275,7 @@ namespace detail
                 chop(boxes, sizes.rest, patches);
             else
             {
-                auto const [below, rest] = split_under(boxes, *finer, r);
+                auto const [below, rest] = split_under(boxes, *finer, ln, r);
                 chop(below, sizes.coupled, patches);
                 chop(rest, sizes.rest, patches);
             }

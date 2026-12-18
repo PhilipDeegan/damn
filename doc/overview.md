@@ -67,7 +67,8 @@ build. `ThreadPool` maps patches to pools and tiles to a pool's threads;
 counters and debugging. Beside the compute pools, an optional sibling pool runs data movement
 (copies' local moves), isolated from compute. `ThreadPool::Layout` pins each thread to a logical
 CPU: `cpus::split` puts compute threads on a core each and sibling threads on those cores' SMT
-siblings, the configuring (MPI) thread on the first core's sibling.
+siblings (sibling k on compute thread k's core), the configuring (MPI) thread on the first core's
+sibling; it is pinned after the threads start, and a thread that cannot be pinned fails `configure`.
 
 ## Instrumentation
 

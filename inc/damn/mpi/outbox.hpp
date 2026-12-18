@@ -20,10 +20,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <deque>
 #include <initializer_list>
+#include <list>
 #include <span>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace damn::mpi
@@ -92,6 +93,7 @@ public:
                 "damn::mpi::reset(comm) on every rank first");
         std::erase_if(ch.sends, [](auto& s) { return comm::done(s.request); });
         ch.sends.reserve(ch.sends.size() + peers);
+        release_retired_();
         return ch;
     }
 
@@ -102,20 +104,29 @@ public:
             if (ch.handle == handle)
                 return ch;
         auto const n = static_cast<std::size_t>(comm.size());
-        auto& ch     = channels_.emplace_back(Channel{.handle = handle, .n = n});
-        ch.sent.assign(tags.size() * n, 0);
-        ch.taken.assign(tags.size() * n, 0);
+        Channel ch{.handle = handle,
+                   .n      = n,
+                   .sent   = std::vector<std::uint64_t>(tags.size() * n, 0),
+                   .taken  = std::vector<std::uint64_t>(tags.size() * n, 0)};
         detail::watch(handle);
-        return ch;
+        // found only once whole: nothing above left half made
+        return channels_.emplace_back(std::move(ch));
     }
 
+    // the channels kept, freed communicators' with parked sends included
+    MKN_KUL_FN_SIG_RET std::size_t size() const { return channels_.size(); }
+
     // handle's communicator freed: its channels never found again (a Copy on it is the
-    //  caller's error); their parked sends kept, MPI finishes them
+    //  caller's error), released now, or with parked sends once MPI is done with them (the next
+    //  open). No MPI call: this runs within MPI_Comm_free
     void forget(comm::mpi::Handle const handle)
     {
-        for (auto& ch : channels_)
-            if (ch.handle == handle)
-                ch.handle = comm::mpi::null();
+        std::erase_if(channels_, [&](Channel& ch) {
+            if (ch.handle != handle)
+                return false;
+            ch.handle = comm::mpi::null();
+            return ch.sends.empty();
+        });
     }
 
     // collective over comm, every rank (broken or not): the messages abandoned copies posted
@@ -147,7 +158,18 @@ public:
     }
 
 private:
-    std::deque<Channel> channels_{}; // a Copy holds its channel: no reallocation
+    // freed communicators' channels whose parked sends are all done
+    void release_retired_()
+    {
+        std::erase_if(channels_, [](Channel& ch) {
+            if (ch.handle != comm::mpi::null())
+                return false;
+            std::erase_if(ch.sends, [](auto& s) { return comm::done(s.request); });
+            return ch.sends.empty();
+        });
+    }
+
+    std::list<Channel> channels_{}; // a Copy holds its channel: erasing others leaves it be
 };
 
 // the rank's outbox of a lane

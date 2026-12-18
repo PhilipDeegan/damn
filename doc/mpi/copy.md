@@ -112,6 +112,11 @@ for messages the others will not send, and a peer may already have applied what 
 rank sent before it failed. Agreeing on a step's failure is the caller's; `reset` then retires
 what the abandoned copies left.
 
+A channel is found by its communicator's MPI handle, and MPI gives a freed communicator's handle
+to the next one: an attribute deleted with the communicator drops its channel then (with parked
+sends, once MPI is done with them, at a later `open`), so the next starts clean and freed
+communicators leave nothing behind.
+
 Lanes are priorities of copies (`Lane`), a channel per communicator each. One today, `level`: a
 level's step's copies. Coupled and far lanes (the coupled clusters' copies first, the far ones'
 behind, joined at the final coarsen) come with the clusters' schedule, each on its own

@@ -27,7 +27,7 @@ takes it as given.
 |---|---|
 | `largest` | the largest patch, in the level's cells, on every level unless `per_level` is given: the decoupled cells' |
 | `per_level` | a patch size per level; the last one applies to the finer levels |
-| `coupled` | per level, the coupled cells' patch size (Coupling below), chopped apart from the rest; coupling off: the cells under the next finer level (band 0), so a coarse patch sits under one fine patch; zeros: as the rest |
+| `coupled` | per level, the coupled cells' patch size (Coupling below), chopped apart from the rest; coupling off: the cells under the next finer level (band 0; a refined level's in whole coarser cells), so a coarse patch sits under one fine patch; zeros: as the rest |
 | `edge` | per level, the edge cells' patch size; zeros: as the rest |
 | `smallest` | the smallest patch per direction, every level (3): `chop_evenly`'s floor, level 0's smallest cut block |
 | `coupling` | `band`, `edge`: a level's coupled, edge and decoupled cells chopped apart (below); `band` negative: off |

@@ -139,8 +139,9 @@ double max_over_ranks(double const local)
 // the pools' layout from the arguments (rank r's CPUs: + r x pin_stride), and the CPUs tasks ran on
 struct Pinning
 {
-    std::vector<int> workers;          // this rank's
-    std::atomic<std::uint64_t> ran{0}; // the CPUs tasks ran on (below 64)
+    std::vector<int> workers;             // this rank's
+    std::vector<std::atomic<bool>> ran{}; // per CPU: a task ran on it
+    std::atomic<bool> unknown{false};     // a task ran on a CPU past ran's
 
     damn::core::ThreadPool::Layout layout(Args const& args, int const rank)
     {
@@ -152,6 +153,12 @@ struct Pinning
             return cpus;
         };
         workers = cpus_of(args.pin_workers);
+        int last = 0;
+        for (auto const c : damn::core::cpus::allowed())
+            last = (std::max)(last, c);
+        for (auto const c : workers)
+            last = (std::max)(last, c);
+        ran = std::vector<std::atomic<bool>>(static_cast<std::size_t>(last) + 1);
         return {.pools    = args.pools,
                 .threads  = args.threads,
                 .siblings = args.siblings,
@@ -162,8 +169,23 @@ struct Pinning
 
     void on_task()
     {
-        if (auto const cpu = damn::core::cpus::current(); cpu >= 0 and cpu < 64)
-            ran |= std::uint64_t{1} << cpu;
+        auto const cpu = damn::core::cpus::current();
+        if (cpu < 0)
+            return;
+        if (static_cast<std::size_t>(cpu) < ran.size())
+            ran[static_cast<std::size_t>(cpu)].store(true, std::memory_order_relaxed);
+        else
+            unknown.store(true, std::memory_order_relaxed);
+    }
+
+    // the CPUs tasks ran on, ascending
+    std::vector<int> ran_on() const
+    {
+        std::vector<int> out;
+        for (std::size_t c = 0; c < ran.size(); ++c)
+            if (ran[c].load())
+                out.push_back(static_cast<int>(c));
+        return out;
     }
 
     // every task on a listed CPU (unpinned: true), every rank
@@ -172,10 +194,9 @@ struct Pinning
         bool ok = true;
         if (!workers.empty())
         {
-            std::uint64_t listed = 0;
-            for (auto const c : workers)
-                listed |= std::uint64_t{1} << c;
-            ok = (ran.load() & ~listed) == 0;
+            ok = !unknown.load();
+            for (auto const c : ran_on())
+                ok = ok and std::find(workers.begin(), workers.end(), c) != workers.end();
         }
         return damn::comm::min(static_cast<int>(ok));
     }
@@ -374,9 +395,14 @@ struct Bench
         }
         bool const held = pinning.held();
         if (rank_of() == 0)
-            std::printf("  pinned: %s, rank 0's tasks on CPUs mask 0x%llx\n",
-                        pinning.workers.empty() ? "no" : (held ? "held" : "NOT HELD"),
-                        static_cast<unsigned long long>(pinning.ran.load()));
+        {
+            std::string on;
+            for (auto const c : pinning.ran_on())
+                on += (on.empty() ? "" : ",") + std::to_string(c);
+            std::printf("  pinned: %s, rank 0's tasks on CPUs %s%s\n",
+                        pinning.workers.empty() ? "no" : (held ? "held" : "NOT HELD"), on.c_str(),
+                        pinning.unknown.load() ? " and others" : "");
+        }
         return agree ? 0 : 1;
     }
 };
