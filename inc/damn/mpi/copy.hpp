@@ -639,7 +639,11 @@ void Copy<DAO>::Impl::finish()
         // 2. local moves: each destination's as its sources are final (here, those not done)
         for (std::size_t i = 0; i < f_.done.size(); ++i)
             if (!f_.done[i])
+            {
                 mark_done(i);
+                if (receiving_) // MPI moves a large message only within its calls
+                    poll();
+            }
 
         // 3. receive: each message's pieces moved as their destinations are ready
         for (std::size_t j = 0; j < plan_.from.size(); ++j)
