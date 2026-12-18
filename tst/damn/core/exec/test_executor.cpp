@@ -97,6 +97,43 @@ TEST(Executor, mainAndPollsOnTheCallingThread)
     EXPECT_EQ(on_main, 4 + 3);
 }
 
+// polls pending together run lowest priority first, whatever their submission order
+TEST(Executor, pollsByPriority)
+{
+    Executor ex{{{.threads = 0}}};
+    TaskGraph g;
+    Trace trace;
+    g.add_poll([&] { return trace(0), true; }, 10);
+    g.add_poll([&] { return trace(1), true; }, -10);
+    ex.wait(ex.submit(std::move(g)));
+    EXPECT_EQ(trace.order, (std::vector<std::size_t>{1, 0}));
+}
+
+// progress() calls a pending poll once, even one that readies a main task each time
+TEST(Executor, progressCallsAPollOnce)
+{
+    Executor ex{{{.threads = 0}}};
+    std::vector<Executor::Run> mains;
+    int polls = 0, ran = 0;
+    bool stop = false;
+    TaskGraph g;
+    g.add_poll([&] {
+        ++polls;
+        TaskGraph m;
+        m.add([&] { ++ran; }, {.runs = Runs::main});
+        mains.push_back(ex.submit(std::move(m)));
+        return stop;
+    });
+    auto const run = ex.submit(std::move(g));
+    ex.progress();
+    EXPECT_EQ(polls, 1);
+    EXPECT_EQ(ran, 1);
+    EXPECT_FALSE(run.finished());
+    stop = true;
+    ex.wait(run);
+    EXPECT_TRUE(run.finished());
+}
+
 // independent work over n threads: close to total / n, nothing serialised
 TEST(Executor, makespanNearTheBound)
 {

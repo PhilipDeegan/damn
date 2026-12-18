@@ -163,6 +163,8 @@ inline std::size_t detail::count(MPI_Status const& status)
 {
     int n = 0;
     MPI_Get_count(&status, MPI_BYTE, &n);
+    if (n == MPI_UNDEFINED or n < 0) // a native peer's message over 2GB: not supported
+        throw std::runtime_error("damn::comm::mpi: a message over 2GB");
     return static_cast<std::size_t>(n);
 }
 

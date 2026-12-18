@@ -298,8 +298,8 @@ TEST_P(MpiLeaving, releasedAtDoneGivesWhatCopyGives)
     {
         auto const& x = a.ld.data[i].domain.items;
         auto const& y = b.ld.data[i].domain.items;
-        ASSERT_EQ(x.size(), y.size()) << i;
-        for (std::size_t k = 0; k < x.size(); ++k)
+        EXPECT_EQ(x.size(), y.size()) << i; // every rank on to the sum below
+        for (std::size_t k = 0; k < (std::min)(x.size(), y.size()); ++k)
         {
             EXPECT_EQ(x[k].cell, y[k].cell) << i << " " << k;
             EXPECT_EQ(x[k].origin, y[k].origin) << i << " " << k;

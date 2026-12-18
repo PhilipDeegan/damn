@@ -476,7 +476,7 @@ void Copy<DAO>::Impl::release_at_done()
 template<typename DAO>
 bool Copy<DAO>::Impl::arrived(std::size_t const d) const
 {
-    return release_ and f_.arrived[d] != 0;
+    return release_ and d < f_.arrived.size() and f_.arrived[d] != 0;
 }
 
 template<typename DAO>
@@ -948,18 +948,22 @@ bool Copy<DAO>::Impl::moves() const
 template<typename DAO>
 void Copy<DAO>::Impl::mark_done(std::size_t const i)
 {
-    f_.done[i] = 1;
-    if (!moves() and !release_)
+    bool const moving = moves() or release_;
+    if (moving)
+    {
+        if constexpr (arrival == amr::Arrival::Append) // released: its local pieces' items
+            for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
+            {
+                f_.local_items[f_.out[k]].clear();
+                amr::pack_piece(copy_, plan_.pieces[f_.out[k]], f_.local_items[f_.out[k]]);
+            }
+        else if (arrival == amr::Arrival::Sum or arrival == amr::Arrival::Max or release_)
+            for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
+                amr::detail::pack_local_piece(copy_.res, plan_, plan_.pieces[f_.out[k]]);
+    }
+    f_.done[i] = 1; // its local pieces packed: an accessor's throw above leaves it not done
+    if (!moving)
         return;
-    if constexpr (arrival == amr::Arrival::Append) // released: its local pieces' items
-        for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
-        {
-            f_.local_items[f_.out[k]].clear();
-            amr::pack_piece(copy_, plan_.pieces[f_.out[k]], f_.local_items[f_.out[k]]);
-        }
-    else if (arrival == amr::Arrival::Sum or arrival == amr::Arrival::Max or release_)
-        for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
-            amr::detail::pack_local_piece(copy_.res, plan_, plan_.pieces[f_.out[k]]);
     ready(i);
     for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
         ready(plan_.pieces[f_.out[k]].dst);
@@ -1101,28 +1105,32 @@ void Copy<DAO>::Impl::receive(std::size_t const j)
         return;
 
     // each piece's values in the message, in plan order, then their destinations nearer
+    auto const mismatch = [&] {
+        return std::runtime_error("damn::mpi::copy: rank " + std::to_string(peer)
+                                  + "'s message does not match this rank's plan");
+    };
     auto const& buffer  = plan_.received[peer];
     std::byte const* at = buffer.data();
+    auto const left = [&] { return static_cast<std::size_t>(buffer.data() + buffer.size() - at); };
     for (auto const i : plan_.from[j].second)
     {
         auto bytes = plan_.pieces[i].bytes;
         if constexpr (arrival == amr::Arrival::Append) // released: each piece's bytes first
         {
             std::uint64_t n = 0;
-            if (at + sizeof(n) > buffer.data() + buffer.size())
-                break;
+            if (left() < sizeof(n))
+                throw mismatch();
             std::memcpy(&n, at, sizeof(n));
             at += sizeof(n);
             bytes = static_cast<std::size_t>(n);
         }
-        if (at + bytes > buffer.data() + buffer.size())
-            break; // checked below
+        if (left() < bytes)
+            throw mismatch();
         plan_.sources[i] = at;
         at += bytes;
     }
-    if (at != buffer.data() + buffer.size())
-        throw std::runtime_error("damn::mpi::copy: rank " + std::to_string(peer)
-                                 + "'s message does not match this rank's plan");
+    if (left() != 0) // the whole message checked before any destination is ready
+        throw mismatch();
     for (auto const i : plan_.from[j].second)
         ready(plan_.pieces[i].dst);
 }

@@ -32,7 +32,13 @@ other configuration (`threadsChangeNothingButTime`).
 
 - `wait(run, tasks)`: until those tasks are done; the rest of the run goes on after it returns
   (deferred work outliving a level's substeps). `wait(run)` is all of it.
-- `progress()`: what main tasks and polls are ready, once, without waiting.
+- `progress()`: the pending polls once each, then the main tasks ready, without waiting: a poll
+  that keeps returning `false` is called once per `progress()`.
+
+Each round of the calling thread calls every pending poll once, lowest `priority` first
+(submission order on ties), then runs the first ready main task: polls are not ordered against
+main tasks. `Run::done(task)` and `Run::finished()` may be asked from any thread while the run
+goes on; a task seen done has its writes visible.
 
 Between rounds with nothing to run, the calling thread blocks on a condition variable, up to
 `poll_interval` while polls are pending; it never spins a core. A task's exception stops the

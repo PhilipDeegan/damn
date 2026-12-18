@@ -250,8 +250,8 @@ struct ThreadPool
         using View                 = std::remove_cvref_t<decltype(make_view(std::size_t{0}))>;
         constexpr bool tracks_done = !std::is_same_v<OnDone, NoDone>;
         constexpr bool hooked      = tracks_done or !std::is_same_v<Idle, Yield>;
-        if (!hooks.order.empty() and hooks.order.size() != n_patches)
-            throw std::runtime_error("ThreadPool::patch_exec: an order not of n_patches");
+        if (!hooks.order.empty())
+            check_order_(hooks.order, n_patches);
         auto& slots = view_slots_<View>(n_pools * threads_per_pool);
         auto& used  = slots_used_(slots.size()); // none: calls don't nest, each ends joined
 
@@ -417,6 +417,17 @@ struct ThreadPool
     std::size_t sibling_threads_ = 0;
 
 private:
+    // a dispatch order is each of the n patches once
+    static void check_order_(std::span<std::size_t const> const order, std::size_t const n)
+    {
+        if (order.size() != n)
+            throw std::runtime_error("ThreadPool::patch_exec: an order not of n_patches");
+        std::vector<char> seen(n, 0);
+        for (auto const i : order)
+            if (i >= n or std::exchange(seen[i], 1))
+                throw std::runtime_error("ThreadPool::patch_exec: an order not each patch once");
+    }
+
     // n threads, thread t on cpus[first * n + t] as it starts (cpus empty or -1: unpinned, on the
     //  CPUs the calling thread had before configure first pinned it). Throws if one could not be
     template<typename P = Pool>
