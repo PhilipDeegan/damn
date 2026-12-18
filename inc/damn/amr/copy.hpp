@@ -189,9 +189,11 @@ namespace detail
     template<std::size_t dim, typename Access, typename PatchData>
     void append_items(Plan<dim> const& plan, Access const& access, LevelData<dim, PatchData>& ld);
 
-    // after a copy appended to them: each destination resource once (cell_items::appended)
+    // after a copy appended to them: each destination resource once (cell_items::appended);
+    //  only: those of that local patch alone
     template<std::size_t dim, typename Access, typename PatchData>
-    void appended(Plan<dim> const& plan, Access const& access, LevelData<dim, PatchData>& ld);
+    void appended(Plan<dim> const& plan, Access const& access, LevelData<dim, PatchData>& ld,
+                  std::size_t only = not_local);
 
     // sums and maxes: every local source read into the buffer, then (unpack) written
     template<std::size_t dim, typename Access, typename PatchData>
@@ -241,21 +243,21 @@ void unpack_piece(Region region, Piece<dim> const& piece, Access const& access,
                   LevelData<dim, PatchData>& ld, std::byte const*& at);
 
 
-// made on first use, kept in the Neighbours
+// made on first use, kept in the Neighbours; slot: a plan of its own for the same copy
 template<std::size_t dim, typename PatchData>
 Plan<dim>& plan_for(Region const region, Neighbours<dim>& n, LevelData<dim, PatchData>& ld,
-                    std::vector<ResourcePair> const& pairs)
+                    std::vector<ResourcePair> const& pairs, std::size_t const slot = 0)
 {
     if (ld.level != n.level or ld.patches != n.local)
         throw std::runtime_error("damn::amr::copy: the neighbours are not the level data's"
                                  " (rebuild them after a regrid)");
 
-    auto found = n.plans.find(std::forward_as_tuple(region, pairs));
+    auto found = n.plans.find(std::forward_as_tuple(region, pairs, slot));
     if (found == n.plans.end())
     {
         DAMN_LOG_SCOPE(2, "damn::amr::plan_for"); // once per region and resources
         found = n.plans
-                    .emplace(typename Neighbours<dim>::PlanKey{region, pairs},
+                    .emplace(typename Neighbours<dim>::PlanKey{region, pairs, slot},
                              region == Region::Leaving ? detail::item_plan(n, ld, pairs)
                                                        : detail::box_plan(region, n, ld, pairs))
                     .first;
@@ -427,19 +429,19 @@ Plan<dim> detail::item_plan(Neighbours<dim> const& n, LevelData<dim, PatchData>&
                             std::vector<ResourcePair> const& pairs)
 {
     Plan<dim> plan{Region::Leaving};
-    auto const pieces = [&](auto const& res, Patch<dim> const& dst, std::size_t const d,
-                            auto const& links, ResourcePair const& pair, std::uint32_t const k,
-                            auto& out) {
-        auto const dst_domain = domain_box(res, dst.box);
-        for (auto const& link : links)
-        {
-            if (d == not_local and link.local == not_local)
-                continue; // another rank's patch to another rank's: not mine to send
-            if (auto const overlap
-                = dst_domain * core::shift(ghost_box(res, link.patch.box), link.shift))
-                out.push_back({d, link, pair, *overlap, 0, 0, dst.rank, k});
-        }
-    };
+    auto const pieces
+        = [&](auto const& res, Patch<dim> const& dst, std::size_t const d, auto const& links,
+              ResourcePair const& pair, std::uint32_t const k, auto& out) {
+              auto const dst_domain = domain_box(res, dst.box);
+              for (auto const& link : links)
+              {
+                  if (d == not_local and link.local == not_local)
+                      continue; // another rank's patch to another rank's: not mine to send
+                  if (auto const overlap
+                      = dst_domain * core::shift(ghost_box(res, link.patch.box), link.shift))
+                      out.push_back({d, link, pair, *overlap, 0, 0, dst.rank, k});
+              }
+          };
 
     for (std::uint32_t k = 0; k < pairs.size(); ++k)
     {
@@ -465,55 +467,57 @@ Plan<dim> detail::box_plan(Region const region, Neighbours<dim> const& n,
     Plan<dim> plan{region};
     std::size_t buffered = 0; // local borders' buffer
 
-    auto const pieces = [&](auto const& res, Patch<dim> const& dst, std::size_t const d,
-                            auto const& links, ResourcePair const& pair, std::uint32_t const k,
-                            auto& out) {
-        using T               = box_data_value_t<decltype(res), dim>;
-        auto const dst_ghost  = ghost_box(res, dst.box);
-        auto const dst_domain = domain_box(res, dst.box);
-        // Ghosts: a primal node on a patch border is a domain point of each patch sharing it
-        //  (and of its periodic image); the first link covering a ghost point fills it, so
-        //  one piece writes it, and every rank plans the same one (links are in level order)
-        std::vector<core::Box<int, dim>> covered;
+    auto const pieces
+        = [&](auto const& res, Patch<dim> const& dst, std::size_t const d, auto const& links,
+              ResourcePair const& pair, std::uint32_t const k, auto& out) {
+              using T               = box_data_value_t<decltype(res), dim>;
+              auto const dst_ghost  = ghost_box(res, dst.box);
+              auto const dst_domain = domain_box(res, dst.box);
+              // Ghosts: a primal node on a patch border is a domain point of each patch sharing it
+              //  (and of its periodic image); the first link covering a ghost point fills it, so
+              //  one piece writes it, and every rank plans the same one (links are in level order)
+              std::vector<core::Box<int, dim>> covered;
 
-        for (auto const& link : links)
-        {
-            auto const src_box = region == Region::Ghosts ? domain_box(res, link.patch.box)
-                                                          : ghost_box(res, link.patch.box);
-            auto const overlap = dst_ghost * core::shift(src_box, link.shift);
-            if (!overlap)
-                continue;
-            bool const mine = d != not_local or link.local != not_local;
+              for (auto const& link : links)
+              {
+                  auto const src_box = region == Region::Ghosts ? domain_box(res, link.patch.box)
+                                                                : ghost_box(res, link.patch.box);
+                  auto const overlap = dst_ghost * core::shift(src_box, link.shift);
+                  if (!overlap)
+                      continue;
+                  bool const mine = d != not_local or link.local != not_local;
 
-            auto const add = [&](auto const& box) {
-                auto const bytes = static_cast<std::size_t>(box.size()) * sizeof(T);
-                out.push_back({d, link, pair, box, 0, bytes, dst.rank, k});
-                if (region == Region::Borders and d != not_local and link.local != not_local)
-                {
-                    out.back().offset = buffered;
-                    buffered += bytes;
-                }
-            };
-            if (region == Region::Ghosts) // never into dst's own domain, nor twice
-            {
-                auto boxes = overlap->remove(dst_domain);
-                for (auto const& earlier : covered)
-                {
-                    std::vector<core::Box<int, dim>> left;
-                    for (auto const& box : boxes)
-                        for (auto const& rest : box.remove(earlier))
-                            left.push_back(rest);
-                    boxes = std::move(left);
-                }
-                covered.push_back(*overlap);
-                if (mine)
-                    for (auto const& box : boxes)
-                        add(box);
-            }
-            else if (mine)
-                add(*overlap);
-        }
-    };
+                  auto const add = [&](auto const& box) {
+                      auto const bytes = static_cast<std::size_t>(box.size()) * sizeof(T);
+                      out.push_back({d, link, pair, box, 0, bytes, dst.rank, k});
+                      // local pieces' values through the buffer: sums and maxes always, ghosts
+                      //  in a copy releasing its sources when done (mpi::Copy)
+                      if (d != not_local and link.local != not_local)
+                      {
+                          out.back().offset = buffered;
+                          buffered += bytes;
+                      }
+                  };
+                  if (region == Region::Ghosts) // never into dst's own domain, nor twice
+                  {
+                      auto boxes = overlap->remove(dst_domain);
+                      for (auto const& earlier : covered)
+                      {
+                          std::vector<core::Box<int, dim>> left;
+                          for (auto const& box : boxes)
+                              for (auto const& rest : box.remove(earlier))
+                                  left.push_back(rest);
+                          boxes = std::move(left);
+                      }
+                      covered.push_back(*overlap);
+                      if (mine)
+                          for (auto const& box : boxes)
+                              add(box);
+                  }
+                  else if (mine)
+                      add(*overlap);
+              }
+          };
 
     for (std::uint32_t k = 0; k < pairs.size(); ++k)
     {
@@ -753,63 +757,62 @@ void detail::fold_group(Plan<dim> const& plan, std::size_t const g, Access const
     auto const& group   = plan.fold_groups[g];
     auto const& first   = pieces[order[group.begin]];
     auto const& dst_box = ld.patches[first.dst].box;
-    dst_of<dim, false>(
-        access, ld.data[first.dst], first, [&](auto& dst) {
-            using T = box_data_value_t<std::remove_cvref_t<decltype(dst)>, dim>;
+    dst_of<dim, false>(access, ld.data[first.dst], first, [&](auto& dst) {
+        using T = box_data_value_t<std::remove_cvref_t<decltype(dst)>, dim>;
 
-            // fn(values, n) span by span, or point by point: the same operations, same order
-            auto const each = [&](auto const& box, auto&& fn) {
-                if constexpr (SpanBoxData<decltype(dst), dim>)
-                {
-                    auto const d = box_span(dst, dst_box);
-                    core::for_each_span(
-                        box, [&](auto const& p, std::uint32_t const n) { fn(row<dim>(d, p), n); });
-                }
-                else
-                    core::for_each_point(
-                        box, [&](auto const& p) { fn(&value(dst, dst_box, p), std::uint32_t{1}); });
-            };
+        // fn(values, n) span by span, or point by point: the same operations, same order
+        auto const each = [&](auto const& box, auto&& fn) {
+            if constexpr (SpanBoxData<decltype(dst), dim>)
+            {
+                auto const d = box_span(dst, dst_box);
+                core::for_each_span(
+                    box, [&](auto const& p, std::uint32_t const n) { fn(row<dim>(d, p), n); });
+            }
+            else
+                core::for_each_point(
+                    box, [&](auto const& p) { fn(&value(dst, dst_box, p), std::uint32_t{1}); });
+        };
 
-            // the summed points: the destination's own values kept, then zeroed
-            core::Scratch<T> own{group.points};
-            std::size_t o  = 0;
+        // the summed points: the destination's own values kept, then zeroed
+        core::Scratch<T> own{group.points};
+        std::size_t o = 0;
+        for (auto const& box : group.covered)
+            each(box, [&](T* const v, std::uint32_t const n) {
+                std::copy_n(v, n, own.data() + o);
+                std::fill_n(v, n, T{0});
+                o += n;
+            });
+        auto const add_own = [&]() {
+            std::size_t at = 0;
             for (auto const& box : group.covered)
                 each(box, [&](T* const v, std::uint32_t const n) {
-                    std::copy_n(v, n, own.data() + o);
-                    std::fill_n(v, n, T{0});
-                    o += n;
-                });
-            auto const add_own = [&]() {
-                std::size_t at = 0;
-                for (auto const& box : group.covered)
-                    each(box, [&](T* const v, std::uint32_t const n) {
-                        for (std::uint32_t j = 0; j < n; ++j)
-                            v[j] += own[at + j];
-                        at += n;
-                    });
-            };
-
-            // the contributions in image order, the destination's own at its place
-            bool own_added = false;
-            for (auto k = group.begin; k < group.end; ++k)
-            {
-                auto const i = order[k];
-                if (!own_added and core::lexicographic_less(dst_box, image(i)))
-                {
-                    add_own();
-                    own_added = true;
-                }
-                if (!plan.sources[i])
-                    throw std::runtime_error("damn::amr::copy: a border sum piece not received");
-                std::byte const* at = plan.sources[i];
-                each(pieces[i].box, [&](T* const v, std::uint32_t const n) {
                     for (std::uint32_t j = 0; j < n; ++j)
-                        v[j] += read<T>(at);
+                        v[j] += own[at + j];
+                    at += n;
                 });
-            }
-            if (!own_added)
+        };
+
+        // the contributions in image order, the destination's own at its place
+        bool own_added = false;
+        for (auto k = group.begin; k < group.end; ++k)
+        {
+            auto const i = order[k];
+            if (!own_added and core::lexicographic_less(dst_box, image(i)))
+            {
                 add_own();
-        });
+                own_added = true;
+            }
+            if (!plan.sources[i])
+                throw std::runtime_error("damn::amr::copy: a border sum piece not received");
+            std::byte const* at = plan.sources[i];
+            each(pieces[i].box, [&](T* const v, std::uint32_t const n) {
+                for (std::uint32_t j = 0; j < n; ++j)
+                    v[j] += read<T>(at);
+            });
+        }
+        if (!own_added)
+            add_own();
+    });
 }
 
 template<std::size_t dim, typename Access, typename PatchData>
@@ -826,8 +829,11 @@ void detail::append_items(Plan<dim> const& plan, Access const& access,
 }
 
 template<std::size_t dim, typename Access, typename PatchData>
-void detail::appended(Plan<dim> const& plan, Access const& access, LevelData<dim, PatchData>& ld)
+void detail::appended(Plan<dim> const& plan, Access const& access, LevelData<dim, PatchData>& ld,
+                      std::size_t const only)
 {
+    auto const mine
+        = [&](std::size_t const i) { return only == not_local or plan.pieces[i].dst == only; };
     if constexpr (!std::is_same_v<Access, ByName>)
     { // one accessor type: its destinations together (cell_items::appended_together)
         using Got = decltype(access[0].dst(ld.data[0])); // a reference or a handle
@@ -847,17 +853,19 @@ void detail::appended(Plan<dim> const& plan, Access const& access, LevelData<dim
             std::vector<D> dsts;
             dsts.reserve(plan.appended.size());
             for (auto const i : plan.appended)
-                dsts.push_back(access[plan.pieces[i].pair].dst(ld.data[plan.pieces[i].dst]));
+                if (mine(i))
+                    dsts.push_back(access[plan.pieces[i].pair].dst(ld.data[plan.pieces[i].dst]));
             cell_items::appended_together(std::span<D>{dsts});
         }
     }
     else
         for (auto const i : plan.appended)
-        {
-            auto const& piece = plan.pieces[i];
-            dst_of<dim, true>(access, ld.data[piece.dst], piece,
-                              [&](auto& dst) { cell_items::appended(dst); });
-        }
+            if (mine(i))
+            {
+                auto const& piece = plan.pieces[i];
+                dst_of<dim, true>(access, ld.data[piece.dst], piece,
+                                  [&](auto& dst) { cell_items::appended(dst); });
+            }
 }
 
 

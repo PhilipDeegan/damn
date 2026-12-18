@@ -7,6 +7,7 @@
 #include "damn/amr/copy.hpp"
 
 #include "damn/comm/comm.hpp"
+#include "damn/mpi/outbox.hpp"
 
 #include <cstddef>
 #include <cstdint>
@@ -24,7 +25,8 @@ struct Neighbours;
 
 namespace damn::mpi
 {
-// access: amr::by_name, or accessors one per pair. n, pairs, access, ld and comm outlive a Copy.
+// access: amr::by_name, or accessors one per pair. n, pairs, access, ld and comm outlive a Copy;
+//  lane: doc/mpi/copy.md#outbox.
 //  Also Copy's spec: its template argument
 template<amr::Region region_, amr::Arrival arrival_, std::size_t dim_, typename Access,
          typename PatchData>
@@ -42,6 +44,7 @@ struct CopyDAO
     Access const& access;
     amr::LevelData<dim_, PatchData>& ld;
     comm::Comm const& comm = comm::world();
+    Lane lane              = Lane::level;
 };
 
 // the resources by name (amr::by_name)
@@ -53,6 +56,7 @@ struct CopyByNameDAO
     std::vector<amr::ResourcePair> const& pairs;
     amr::LevelData<dim, PatchData>& ld;
     comm::Comm const& comm = comm::world();
+    Lane lane              = Lane::level;
 };
 
 } // namespace damn::mpi

@@ -92,14 +92,40 @@ work, and kept: the plan's resources stay where they are from then on.
 message from `peer` counts as received `fn(peer, bytes)` seconds after this rank first sees it
 (probed). `poll` leaves it until then, `finish` sleeps until then.
 
+## Released
+
+`c.release_at_done()` (host resources, before any `done`): `done(i)` packs patch `i`'s values for
+every piece it feeds at once, into their places in their messages (a message is sent once all
+its pieces are in) and, for local ones, into the plan's buffer (ghosts too: a local ghost piece
+goes through it instead of straight from its source). From then on `i` is no source of the copy:
+it may change. As a destination it is written by `wait(i)` (or `finish`) alone, on the calling
+thread: nothing writes a patch while the caller is elsewhere (its resources may be leased
+temporaries only then).
+
+| Call | What |
+|---|---|
+| `ready(d)` | every value `d` waits for in: `wait(d)` would not wait |
+| `wait(d)` | until `ready(d)`, receiving the messages `d` waits for, then `d` written (once); throws if `d` or a local source of `d` is not done |
+
+Items (`gather_leaving`) too: a patch's leaving items packed at its `done`, each piece's after its
+size in the message; a destination's arrivals appended once all are in, in the order a copy
+without it appends them.
+
+Without it a patch feeding a peer is the copy's until every patch feeding that peer is done; with
+it a destination waits only for its own sources. That is what lets a level's clusters run their
+stages apart (one cluster done with stage `k` and on to `k + 1` while another has not reached
+`k`, each stage's copy on its lane). The cost: local ghost values copied twice, through the
+buffer.
+
 ## Outbox
 
 `mpi/outbox.hpp`: what a lane of copies keeps beyond any one `Copy`, a channel per communicator.
 
-Every copy's messages use `copy_tag` (device items: their counts `copy_counts_tag` first) on the
-communicator it is given, host or device alike, and are matched by peer and tag: every message a
-finished copy posted was received by its peer's copy. A channel counts, per peer and tag, the
-messages posted and received.
+A copy's messages use its lane's tags (`lane_tags`: `level`'s `copy_tag`, device items' counts
+`copy_counts_tag` first; another lane's beyond every other transfer's) on the communicator it is
+given, host or device alike, and are matched by peer and tag: every message a finished copy
+posted was received by its peer's copy. A channel counts, per peer and tag, the messages posted
+and received.
 
 A `Copy` that ends unfinished (destroyed without `finish()`: an exception) parks the sends it
 posted, their buffers moved out of the plan, in its channel until MPI is done with them (room
@@ -122,7 +148,9 @@ to the next one: an attribute deleted with the communicator drops its channel th
 sends, once MPI is done with them, at a later `open`), so the next starts clean and freed
 communicators leave nothing behind.
 
-Lanes are priorities of copies (`Lane`), a channel per communicator each. One today, `level`: a
-level's step's copies. Coupled and far lanes (the coupled clusters' copies first, the far ones'
-behind, joined at the final coarsen) come with the clusters' schedule, each on its own
-communicator.
+Lanes are copies in flight together (the DAO's `lane`: `level`, and `Lane{k}` up to `Lane::count`), a
+channel per communicator each: one `Copy` in flight per lane, its own tags and its own plan
+(`amr::plan_for`'s slot: buffers and schedule), so copies of the same resources may be in flight
+at once, finished in any order. Every rank posts a lane's copies in the same order: e.g. a level
+step's stages a lane each, while clusters run apart. Tags, not a communicator per lane: making
+one is collective, and ranks may first reach a lane in different orders.
