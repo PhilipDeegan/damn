@@ -240,6 +240,9 @@ namespace detail
         std::vector<std::size_t> at_in_message{}, message_bytes{};
         // per d: its moves written (or none to write) and every read of it done
         std::unique_ptr<std::atomic<std::uint8_t>[]> written{};
+        // release_at_done, items: per local piece its items, per entry of pieces its piece's
+        //  (their sizes vary), kept so a step does not allocate once grown
+        std::vector<std::vector<std::byte>> local_items{}, out_items{};
 
         std::vector<std::size_t> waiting{};
         std::vector<std::size_t> need{};                      // per d, needs counted down
@@ -576,6 +579,15 @@ private:
             if (auto error = std::exchange(move_error_, nullptr))
                 std::rethrow_exception(error);
         }
+        else if (release_) // items: each destination's as it is ready (mark_done_, receive_)
+        {
+            for (std::size_t j = 0; j < plan_.from.size(); ++j)
+                if (!f_.received[j])
+                {
+                    wait_(j);
+                    receive_(j);
+                }
+        }
         else // items: the local in, then the received, then each destination resource once
         {
             {
@@ -650,6 +662,12 @@ private:
             for (auto e = f_.pieces_at[p]; e < f_.pieces_at[p + 1]; ++e)
                 if (auto const& piece = plan_.outgoing[f_.pieces[e]]; piece.src.local == i)
                 {
+                    if constexpr (arrival == amr::Arrival::Append) // whole at post_
+                    {
+                        f_.out_items[e].clear();
+                        amr::pack_piece(region, piece, access_, ld_, f_.out_items[e]);
+                        continue;
+                    }
                     one.clear();
                     amr::pack_piece(region, piece, access_, ld_, one);
                     if (one.size() != piece.bytes)
@@ -689,6 +707,21 @@ private:
 
     void post_(std::size_t const p)
     {
+        if constexpr (arrival == amr::Arrival::Append)
+            if (release_) // its pieces' items in plan order, each after its bytes (a receiver
+            {             //  finds each piece's without unpacking the ones before)
+                auto& buffer = plan_.sent[f_.ranks[p]];
+                buffer.clear();
+                for (auto e = f_.pieces_at[p]; e < f_.pieces_at[p + 1]; ++e)
+                {
+                    auto const& items = f_.out_items[e];
+                    std::uint64_t const bytes{items.size()};
+                    auto const at = buffer.size();
+                    buffer.resize(at + sizeof(bytes));
+                    std::memcpy(buffer.data() + at, &bytes, sizeof(bytes));
+                    buffer.insert(buffer.end(), items.begin(), items.end());
+                }
+            }
         f_.sends[p] = comm::send(plan_.sent[f_.ranks[p]], f_.ranks[p], outbox_.tag(), comm_);
         f_.sent[p]  = 1;
         ch_->posted(f_.ranks[p]);
@@ -708,12 +741,18 @@ private:
     void mark_done_(std::size_t const i)
     {
         f_.done[i] = 1;
-        if (!moves_())
+        if (!moves_() and !release_)
             return;
-        if constexpr (arrival != amr::Arrival::Append)
-            if (arrival == amr::Arrival::Sum or arrival == amr::Arrival::Max or release_)
-                for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
-                    amr::detail::pack_local_piece(plan_, plan_.pieces[f_.out[k]], access_, ld_);
+        if constexpr (arrival == amr::Arrival::Append) // released: its local pieces' items
+            for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
+            {
+                f_.local_items[f_.out[k]].clear();
+                amr::pack_piece(region, plan_.pieces[f_.out[k]], access_, ld_,
+                                f_.local_items[f_.out[k]]);
+            }
+        else if (arrival == amr::Arrival::Sum or arrival == amr::Arrival::Max or release_)
+            for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
+                amr::detail::pack_local_piece(plan_, plan_.pieces[f_.out[k]], access_, ld_);
         ready_(i);
         for (auto k = f_.out_at[i]; k < f_.out_at[i + 1]; ++k)
             ready_(plan_.pieces[f_.out[k]].dst);
@@ -726,6 +765,11 @@ private:
             return;
         if (!f_.moving[d])
             return f_.written[d].store(1, std::memory_order_release);
+        if constexpr (arrival == amr::Arrival::Append) // here: appending is not known thread safe
+        {
+            move_(d);
+            return f_.written[d].store(1, std::memory_order_release);
+        }
         auto& pool = core::ThreadPool::INSTANCE();
         moving_ += pool.siblings() > 0;
         pool.sibling_task([this, d]() noexcept {
@@ -756,7 +800,17 @@ private:
                 amr::unpack_piece<arrival>(region, pieces[f_.remote[k]], access_, ld_, at);
             }
         };
-        if constexpr (arrival == Arrival::Sum)
+        if constexpr (arrival == Arrival::Append) // as finish: local, received, then appended
+        {
+            for (auto k = f_.into_at[d]; k < f_.into_at[d + 1]; ++k)
+            {
+                std::byte const* at = f_.local_items[f_.into[k]].data();
+                amr::unpack_piece<arrival>(region, pieces[f_.into[k]], access_, ld_, at);
+            }
+            received();
+            amr::detail::appended(plan_, access_, ld_, d);
+        }
+        else if constexpr (arrival == Arrival::Sum)
             for (auto g = f_.groups_at[d]; g < f_.groups_at[d + 1]; ++g)
                 amr::detail::fold_group(plan_, g, access_, ld_);
         else if constexpr (arrival == Arrival::Assign)
@@ -825,7 +879,7 @@ private:
         comm::receive_message(peer, outbox_.tag(), plan_.received[peer], comm_);
         f_.received[j] = 1;
         ch_->received(peer);
-        if (!moves_())
+        if (!moves_() and !release_)
             return;
 
         // each piece's values in the message, in plan order, then their destinations nearer
@@ -833,10 +887,20 @@ private:
         std::byte const* at = buffer.data();
         for (auto const i : plan_.from[j].second)
         {
-            if (at + plan_.pieces[i].bytes > buffer.data() + buffer.size())
+            auto bytes = plan_.pieces[i].bytes;
+            if constexpr (arrival == amr::Arrival::Append) // released: each piece's bytes first
+            {
+                std::uint64_t n = 0;
+                if (at + sizeof(n) > buffer.data() + buffer.size())
+                    break;
+                std::memcpy(&n, at, sizeof(n));
+                at += sizeof(n);
+                bytes = static_cast<std::size_t>(n);
+            }
+            if (at + bytes > buffer.data() + buffer.size())
                 break; // checked below
             plan_.sources[i] = at;
-            at += plan_.pieces[i].bytes;
+            at += bytes;
         }
         if (at != buffer.data() + buffer.size())
             throw std::runtime_error("damn::mpi::copy: rank " + std::to_string(peer)
@@ -868,8 +932,8 @@ template<amr::Region region, amr::Arrival arrival, std::size_t dim, typename Acc
          typename PatchData>
 void Copy<region, arrival, dim, Access, PatchData>::release_at_done()
 {
-    if (!moves_())
-        throw std::runtime_error("damn::mpi::Copy::release_at_done: host fields only");
+    if (on_device_)
+        throw std::runtime_error("damn::mpi::Copy::release_at_done: host resources only");
     if (std::ranges::find(f_.done, 1) != f_.done.end())
         throw std::runtime_error("damn::mpi::Copy::release_at_done: before any done");
     if (f_.at_in_message.size() != f_.pieces.size()) // once per plan
@@ -883,8 +947,16 @@ void Copy<region, arrival, dim, Access, PatchData>::release_at_done()
                 f_.message_bytes[p] += plan_.outgoing[f_.pieces[e]].bytes;
             }
     }
-    for (std::size_t p = 0; p < f_.ranks.size(); ++p)
-        plan_.sent[f_.ranks[p]].resize(f_.message_bytes[p]);
+    if constexpr (arrival == amr::Arrival::Append) // counted down from here, as fields' from open
+    {
+        f_.local_items.resize(plan_.pieces.size());
+        f_.out_items.resize(f_.pieces.size());
+        f_.need = f_.needs;
+        plan_.sources.assign(plan_.pieces.size(), nullptr);
+    }
+    else
+        for (std::size_t p = 0; p < f_.ranks.size(); ++p)
+            plan_.sent[f_.ranks[p]].resize(f_.message_bytes[p]);
     release_ = true;
 }
 

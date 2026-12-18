@@ -189,9 +189,11 @@ namespace detail
     template<std::size_t dim, typename Access, typename PatchData>
     void append_items(Plan<dim> const& plan, Access const& access, LevelData<dim, PatchData>& ld);
 
-    // after a copy appended to them: each destination resource once (cell_items::appended)
+    // after a copy appended to them: each destination resource once (cell_items::appended);
+    //  only: those of that local patch alone
     template<std::size_t dim, typename Access, typename PatchData>
-    void appended(Plan<dim> const& plan, Access const& access, LevelData<dim, PatchData>& ld);
+    void appended(Plan<dim> const& plan, Access const& access, LevelData<dim, PatchData>& ld,
+                  std::size_t only = not_local);
 
     // sums and maxes: every local source read into the buffer, then (unpack) written
     template<std::size_t dim, typename Access, typename PatchData>
@@ -827,8 +829,11 @@ void detail::append_items(Plan<dim> const& plan, Access const& access,
 }
 
 template<std::size_t dim, typename Access, typename PatchData>
-void detail::appended(Plan<dim> const& plan, Access const& access, LevelData<dim, PatchData>& ld)
+void detail::appended(Plan<dim> const& plan, Access const& access, LevelData<dim, PatchData>& ld,
+                      std::size_t const only)
 {
+    auto const mine
+        = [&](std::size_t const i) { return only == not_local or plan.pieces[i].dst == only; };
     if constexpr (!std::is_same_v<Access, ByName>)
     { // one accessor type: its destinations together (cell_items::appended_together)
         using Got = decltype(access[0].dst(ld.data[0])); // a reference or a handle
@@ -848,17 +853,19 @@ void detail::appended(Plan<dim> const& plan, Access const& access, LevelData<dim
             std::vector<D> dsts;
             dsts.reserve(plan.appended.size());
             for (auto const i : plan.appended)
-                dsts.push_back(access[plan.pieces[i].pair].dst(ld.data[plan.pieces[i].dst]));
+                if (mine(i))
+                    dsts.push_back(access[plan.pieces[i].pair].dst(ld.data[plan.pieces[i].dst]));
             cell_items::appended_together(std::span<D>{dsts});
         }
     }
     else
         for (auto const i : plan.appended)
-        {
-            auto const& piece = plan.pieces[i];
-            dst_of<dim, true>(access, ld.data[piece.dst], piece,
-                              [&](auto& dst) { cell_items::appended(dst); });
-        }
+            if (mine(i))
+            {
+                auto const& piece = plan.pieces[i];
+                dst_of<dim, true>(access, ld.data[piece.dst], piece,
+                                  [&](auto& dst) { cell_items::appended(dst); });
+            }
 }
 
 

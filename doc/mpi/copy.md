@@ -89,7 +89,7 @@ message from `peer` counts as received `fn(peer, bytes)` seconds after this rank
 
 ## Released
 
-`c.release_at_done()` (host fields, before any `done`): `done(i)` packs patch `i`'s values for
+`c.release_at_done()` (host resources, before any `done`): `done(i)` packs patch `i`'s values for
 every piece it feeds at once, into their places in their messages (a message is sent once all
 its pieces are in) and, for local ones, into the plan's buffer (ghosts too: a local ghost piece
 goes through it instead of straight from its source). From then on `i` is no source of the copy:
@@ -99,6 +99,10 @@ it may change. It is still a destination: written by the copy until `ready(i)`.
 |---|---|
 | `ready(d)` | `d` written by the copy (or nothing to write) and no longer read by it |
 | `wait(d)` | until `ready(d)`: receives the messages `d` waits for, the moves on sibling threads ended; throws if `d` or a local source of `d` is not done |
+
+Items (`gather_leaving`) too: a patch's leaving items packed at its `done`, each piece's after its
+size in the message; a destination's arrivals appended once all are in, in the order a copy
+without it appends them.
 
 Without it a patch feeding a peer is the copy's until every patch feeding that peer is done; with
 it a destination waits only for its own sources. That is what lets a level's clusters run their

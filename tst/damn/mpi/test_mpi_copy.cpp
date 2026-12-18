@@ -261,6 +261,55 @@ TEST_P(MpiLeaving, particlesArriveWhereTheirCellIsOwned)
 
 INSTANTIATE_TEST_SUITE_P(Mpi, MpiLeaving, ::testing::Bool());
 
+// release_at_done: each patch's leaving items packed at its done, so it may change after (here
+//  cleared): every destination's items those of the copy without it, in the same order
+TEST_P(MpiLeaving, releasedAtDoneGivesWhatCopyGives)
+{
+    bool const periodic = GetParam();
+    World a{periodic}, b{periodic};
+    for (auto* w : {&a, &b})
+        for_each_patch(w->ld, [&](auto const& patch, auto& data) {
+            core::for_each_point(ghost_box(data.patch_ghost, patch.box), [&](auto const& c) {
+                if (!isIn(c, patch.box))
+                    data.patch_ghost.items.push_back({{c[0], c[1]}, {c[0], c[1]}, patch.id});
+            });
+        });
+    std::vector<ResourcePair> const pairs{{"patch_ghost", "domain"}};
+    mpi::copy(gather_leaving, a.n, pairs, a.ld);
+
+    auto const n = size(b.ld);
+    {
+        mpi::Copy c{gather_leaving, b.n, pairs, by_name, b.ld};
+        c.release_at_done();
+        for (std::size_t k = 0; k < n; ++k)
+        {
+            c.done(k);
+            b.ld.data[k].patch_ghost.items.clear();
+        }
+        for (std::size_t d = n; d-- > 0;)
+        {
+            c.wait(d);
+            EXPECT_TRUE(c.ready(d)) << d;
+        }
+        c.finish();
+    }
+    std::size_t n_arrived = 0;
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        auto const& x = a.ld.data[i].domain.items;
+        auto const& y = b.ld.data[i].domain.items;
+        ASSERT_EQ(x.size(), y.size()) << i;
+        for (std::size_t k = 0; k < x.size(); ++k)
+        {
+            EXPECT_EQ(x[k].cell, y[k].cell) << i << " " << k;
+            EXPECT_EQ(x[k].origin, y[k].origin) << i << " " << k;
+            EXPECT_EQ(x[k].from_patch, y[k].from_patch) << i << " " << k;
+        }
+        n_arrived += x.size();
+    }
+    EXPECT_GT(sum_over_ranks(n_arrived), 0u);
+}
+
 
 // the caller's accessors over ranks: the same bits as by names (a fill, an order dependent
 //  border sum, particles leaving), the pieces packed and unpacked through them
