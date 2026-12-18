@@ -97,7 +97,7 @@ struct Plan
     std::vector<Piece<dim>> outgoing{};
     std::vector<std::byte> buffer{}; // local sums/maxes, kept between copies
     std::map<int, std::vector<std::byte>> sent{}, received{}; // per peer rank, kept as well
-    std::shared_ptr<void> device{}; // device_copy.hpp's pieces table (GPU builds), kept as well
+    std::shared_ptr<void> device{};    // device_copy.hpp's pieces table (GPU builds), kept as well
     std::shared_ptr<void> in_flight{}; // mpi/copy.hpp's per peer schedule (mpi::Copy), kept as well
 
     // per other rank sending me pieces (rank order): their indices in pieces, in plan order
@@ -115,7 +115,7 @@ template<std::size_t dim>
 struct Neighbours
 {
     // a tuple: found by a tuple of references (std::less<>), the pairs not copied per copy
-    using PlanKey = std::tuple<Region, std::vector<ResourcePair>>;
+    using PlanKey = std::tuple<Region, std::vector<ResourcePair>, std::size_t>; // + its slot
 
     int level = 0;
     int rank  = 0;
@@ -126,7 +126,9 @@ struct Neighbours
     // other ranks' patches near mine, in level order, with all their links: I send them what
     // the links to my patches give, the others decide which image of a point fills a ghost
     std::vector<std::pair<Patch<dim>, std::vector<Link<dim>>>> remote{};
-    std::map<PlanKey, Plan<dim>, std::less<>> plans{}; // copy.hpp's, by region and resources
+    // copy.hpp's, by region, resources and slot (mpi::Copy's lane: copies of the same in flight
+    //  together each their own buffers and schedule)
+    std::map<PlanKey, Plan<dim>, std::less<>> plans{};
 };
 
 

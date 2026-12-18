@@ -91,10 +91,11 @@ message from `peer` counts as received `fn(peer, bytes)` seconds after this rank
 
 `mpi/outbox.hpp`: what a lane of copies keeps beyond any one `Copy`, a channel per communicator.
 
-Every copy's messages use `copy_tag` (device items: their counts `copy_counts_tag` first) on the
-communicator it is given, host or device alike, and are matched by peer and tag: every message a
-finished copy posted was received by its peer's copy. A channel counts, per peer and tag, the
-messages posted and received.
+A copy's messages use its lane's tags (`lane_tags`: `level`'s `copy_tag`, device items' counts
+`copy_counts_tag` first; another lane's beyond every other transfer's) on the communicator it is
+given, host or device alike, and are matched by peer and tag: every message a finished copy
+posted was received by its peer's copy. A channel counts, per peer and tag, the messages posted
+and received.
 
 A `Copy` that ends unfinished (destroyed without `finish()`: an exception) parks the sends it
 posted, their buffers moved out of the plan, in its channel until MPI is done with them (room
@@ -112,7 +113,9 @@ for messages the others will not send, and a peer may already have applied what 
 rank sent before it failed. Agreeing on a step's failure is the caller's; `reset` then retires
 what the abandoned copies left.
 
-Lanes are priorities of copies (`Lane`), a channel per communicator each. One today, `level`: a
-level's step's copies. Coupled and far lanes (the coupled clusters' copies first, the far ones'
-behind, joined at the final coarsen) come with the clusters' schedule, each on its own
-communicator.
+Lanes are copies in flight together (`Lane`: `level`, and `Lane{k}` up to `Lane::count`), a
+channel per communicator each: one `Copy` in flight per lane, its own tags and its own plan
+(`amr::plan_for`'s slot: buffers and schedule), so copies of the same resources may be in flight
+at once, finished in any order. Every rank posts a lane's copies in the same order: e.g. a level
+step's stages a lane each, while clusters run apart. Tags, not a communicator per lane: making
+one is collective, and ranks may first reach a lane in different orders.

@@ -422,13 +422,61 @@ TEST_P(MpiCopySiblings, inFlightGivesWhatCopyGives)
     pool.configure(1, 1);
 }
 
-TEST(MpiCopy, oneCopyInFlight)
+TEST(MpiCopy, oneCopyInFlightPerLane)
 {
     World s{true};
     mpi::Copy c{sum_borders, s.n, same_names({"rho"}), by_name, s.ld};
     EXPECT_THROW((mpi::Copy{fill_ghosts, s.n, same_names({"Bx"}), by_name, s.ld}),
                  std::runtime_error);
+    mpi::Copy other{fill_ghosts, s.n,           same_names({"Bx"}), by_name,
+                    s.ld,        comm::world(), mpi::Lane{1}};
+    other.finish();
     c.finish();
+}
+
+// copies in flight together on lanes, the same resources' too (a plan each), finished in an order
+//  per rank (odd ranks the other way): what one copy after the other gives
+TEST(MpiCopy, lanesInFlightTogether)
+{
+    auto const init = [](auto const& h, auto const& patch, auto& data) {
+        core::for_each_point(domain_box(data.Bx, patch.box),
+                             [&](auto const& p) { value(data.Bx, patch.box, p) = f_of(h, p); });
+        core::for_each_point(ghost_box(data.rho, patch.box), [&](auto const& p) {
+            value(data.rho, patch.box, p) = 0.1 + 1. / (3. + patch.id) + 1e-3 * f_of(h, p) / 7.;
+        });
+    };
+    for (auto const periodic : {false, true})
+    {
+        World a{periodic}, b{periodic};
+        for (auto* w : {&a, &b})
+            for_each_patch(w->ld, [&](auto const& patch, auto& data) { init(w->h, patch, data); });
+        mpi::copy(fill_ghosts, a.n, {"Bx"}, a.ld);
+        mpi::copy(sum_borders, a.n, {"rho"}, a.ld);
+
+        auto const& world = comm::world();
+        mpi::Copy ghosts{fill_ghosts, b.n, same_names({"Bx"}), by_name, b.ld, world, mpi::Lane{2}};
+        mpi::Copy again{fill_ghosts, b.n, same_names({"Bx"}), by_name, b.ld, world, mpi::Lane{3}};
+        mpi::Copy sums{sum_borders, b.n, same_names({"rho"}), by_name, b.ld, world, mpi::Lane{5}};
+        for (std::size_t i = 0; i < size(b.ld); ++i)
+            ghosts.done(i), again.done(i), sums.done(i);
+        if (world.rank() % 2)
+            sums.finish(), again.finish(), ghosts.finish();
+        else
+            ghosts.finish(), again.finish(), sums.finish();
+
+        for (std::size_t i = 0; i < size(a.ld); ++i)
+        {
+            auto const& box = a.ld.patches[i].box;
+            for (auto const f : {&toy::PatchData::Bx, &toy::PatchData::rho})
+                core::for_each_point(ghost_box(a.ld.data[i].*f, box), [&](auto const& p) {
+                    auto const x = value(a.ld.data[i].*f, box, p);
+                    auto const y = value(b.ld.data[i].*f, box, p);
+                    EXPECT_TRUE(std::bit_cast<std::uint64_t>(x) == std::bit_cast<std::uint64_t>(y)
+                                or (std::isnan(x) and std::isnan(y)))
+                        << i << " " << p;
+                });
+        }
+    }
 }
 
 // every rank's copy abandoned with its messages sent (an exception: no finish): its lane broken

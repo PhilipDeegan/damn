@@ -31,9 +31,20 @@ namespace damn::mpi
 inline constexpr int copy_tag        = 0xda;
 inline constexpr int copy_counts_tag = 0xdd; // device items: their counts before them
 
-// a priority of copies. One today: a level's step's copies (coupled / far lanes:
-//  doc/mpi/copy.md#outbox)
-enum class Lane : std::uint8_t { level, count };
+// copies in flight together, a Copy at a time on each, with tags of its own: level, a level's
+//  step's copies; the others by index (Lane{k}, k < count), e.g. a step's stages, each its own
+//  while clusters run apart (doc/mpi/copy.md#outbox)
+enum class Lane : std::uint8_t { level, count = 16 };
+
+// a lane's tags, its data's then its counts': level's copy_tag and copy_counts_tag, the others
+//  beyond every other transfer's
+MKN_KUL_FN_SIG_RET constexpr std::array<int, 2> lane_tags(Lane const lane)
+{
+    auto const l = static_cast<int>(lane);
+    if (l == 0)
+        return {copy_tag, copy_counts_tag};
+    return {0x1000 + 2 * l, 0x1001 + 2 * l};
+}
 
 namespace detail
 {
@@ -45,9 +56,14 @@ namespace detail
 class Outbox
 {
 public:
-    // the tags a copy's messages use, each counted apart
+    // the tags a copy's messages use, each counted apart: tags[kind], the lane's
     enum class Kind : std::uint8_t { data, counts };
-    static constexpr std::array<int, 2> tags{copy_tag, copy_counts_tag};
+    std::array<int, 2> tags = lane_tags(Lane::level);
+
+    MKN_KUL_FN_SIG_RET int tag(Kind const kind = Kind::data) const
+    {
+        return tags[static_cast<std::size_t>(kind)];
+    }
 
     enum class State : std::uint8_t {
         clean,  // every message posted on it received, or still to be by a running copy
@@ -154,8 +170,13 @@ private:
 inline Outbox& outbox(Lane const lane = Lane::level)
 {
     // never destroyed: MPI_Finalize, maybe after static destruction, forgets the world's channels
-    static auto& lanes = *new std::array<Outbox, static_cast<std::size_t>(Lane::count)>{};
-    return lanes[static_cast<std::size_t>(lane)];
+    static auto& lanes = *[] {
+        auto* made = new std::array<Outbox, static_cast<std::size_t>(Lane::count)>{};
+        for (std::size_t l = 0; l < made->size(); ++l)
+            (*made)[l].tags = lane_tags(static_cast<Lane>(l));
+        return made;
+    }();
+    return lanes.at(static_cast<std::size_t>(lane));
 }
 
 namespace detail

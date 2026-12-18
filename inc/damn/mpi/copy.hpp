@@ -69,7 +69,8 @@ namespace detail
     // the device path: field messages' sizes are the plan's, so receives are posted first
     template<amr::Arrival arrival, std::size_t dim, typename PatchData>
     void copy_on_device(amr::Plan<dim> const& plan, amr::detail::DeviceTable<dim>& table,
-                        amr::LevelData<dim, PatchData> const& ld, comm::Comm const& comm)
+                        amr::LevelData<dim, PatchData> const& ld, comm::Comm const& comm,
+                        std::array<int, 2> const tags)
     {
         if (!table.to.empty() or !table.from.empty())
             check_device_aware();
@@ -81,7 +82,7 @@ namespace detail
         {
             auto const& peer = table.from[k];
             recvs[k] = comm::receive(bytes_of(table.recv.data() + peer.begin, peer.count * value),
-                                     peer.rank, copy_tag, comm);
+                                     peer.rank, tags[0], comm);
         }
 
         core::ScratchVector<comm::Request> sends;
@@ -93,7 +94,7 @@ namespace detail
             {
                 auto const& peer = table.to[k];
                 sends[k] = comm::send(bytes_of(table.send.data() + peer.begin, peer.count * value),
-                                      peer.rank, copy_tag, comm);
+                                      peer.rank, tags[0], comm);
             }
         }
 
@@ -126,7 +127,7 @@ namespace detail
     template<std::size_t dim, typename Access, typename PatchData>
     void items_on_device(amr::Plan<dim> const& plan, amr::detail::ItemTable<dim>& table,
                          Access const& access, amr::LevelData<dim, PatchData>& ld,
-                         comm::Comm const& comm)
+                         comm::Comm const& comm, std::array<int, 2> const tags)
     {
         if (!table.to.empty() or !table.from.empty())
             check_device_aware();
@@ -138,7 +139,7 @@ namespace detail
         {
             auto& peer = table.from[k];
             counts[k]  = comm::receive(bytes_of(peer.header.data(), peer.header.size() * words),
-                                       peer.rank, copy_counts_tag, comm);
+                                       peer.rank, tags[1], comm);
         }
 
         core::ScratchVector<comm::Request> sends;
@@ -151,9 +152,9 @@ namespace detail
             {
                 auto const& peer = table.to[k];
                 sends[2 * k] = comm::send(bytes_of(peer.header.data(), peer.header.size() * words),
-                                          peer.rank, copy_counts_tag, comm);
-                sends[2 * k + 1] = comm::send(bytes_of(send + peer.begin, peer.bytes), peer.rank,
-                                              copy_tag, comm);
+                                          peer.rank, tags[1], comm);
+                sends[2 * k + 1]
+                    = comm::send(bytes_of(send + peer.begin, peer.bytes), peer.rank, tags[0], comm);
             }
         }
 
@@ -180,7 +181,7 @@ namespace detail
         {
             auto const& peer = table.from[k];
             recvs[k]
-                = comm::receive(bytes_of(recv + peer.begin, peer.bytes), peer.rank, copy_tag, comm);
+                = comm::receive(bytes_of(recv + peer.begin, peer.bytes), peer.rank, tags[0], comm);
         }
         {
             DAMN_LOG_SCOPE(2, "damn::mpi::copy::wait"); // for the peers' items
@@ -204,8 +205,9 @@ namespace detail
     }
 #endif // DAMN_HAVE_GPU && DAMN_HAVE_THRUST
 
-    // one damn::mpi::Copy per rank at a time: its messages matched by peer and copy_tag (#57)
-    inline bool copy_in_flight = false;
+    // one damn::mpi::Copy per lane at a time: its messages matched by peer and the lane's tags
+    //  (#57)
+    inline std::array<bool, static_cast<std::size_t>(Lane::count)> copy_in_flight{};
 
     // damn::mpi::Copy's schedule, built once per plan (plan.in_flight), with its per copy state
     struct InFlight
@@ -353,7 +355,8 @@ namespace detail
 } // namespace detail
 
 // a copy in flight while the level's work runs: doc/mpi/copy.md#in-flight
-// n, pairs, access, ld and comm outlive the Copy; comm calls from one thread (Threads::funneled)
+// n, pairs, access, ld and comm outlive the Copy; comm calls from one thread (Threads::funneled).
+//  lane: one Copy in flight per lane, a plan of its own (amr::plan_for's slot) and tags
 template<amr::Region region, amr::Arrival arrival, std::size_t dim, typename Access,
          typename PatchData>
 class Copy
@@ -363,17 +366,21 @@ class Copy
 public:
     Copy(amr::CopyOp<region, arrival> const op, amr::Neighbours<dim>& n,
          std::vector<amr::ResourcePair> const& pairs, Access const& access,
-         amr::LevelData<dim, PatchData>& ld, comm::Comm const& comm = comm::world())
+         amr::LevelData<dim, PatchData>& ld, comm::Comm const& comm = comm::world(),
+         Lane const lane = Lane::level)
         : op_{op}
         , access_{access}
         , ld_{ld}
         , comm_{comm}
-        , plan_{(amr::check_access(access, pairs.size()), amr::plan_for(region, n, ld, pairs))}
+        , lane_{static_cast<std::size_t>(lane)}
+        , outbox_{outbox(lane)}
+        , plan_{(amr::check_access(access, pairs.size()),
+                 amr::plan_for(region, n, ld, pairs, lane_))}
         , f_{detail::in_flight(plan_, ld.patches.size())}
     {
         // before the plan's per copy state is reset: another Copy may be on the same plan
-        if (detail::copy_in_flight)
-            throw std::runtime_error("damn::mpi::Copy: another copy is in flight");
+        if (detail::copy_in_flight[lane_])
+            throw std::runtime_error("damn::mpi::Copy: another copy is in flight on its lane");
 
         // on the device or not, from the resources' sides (a host and device mix throws here); the
         //  table, the resources' addresses, made by finish(), after the work (a plan's first use)
@@ -403,8 +410,8 @@ public:
             amr::detail::local_sources(plan_); // received ones' set as they come
         }
         // last: a constructor that throws leaves none in flight, nothing on the channel
-        ch_                    = &outbox_.open(comm, f_.ranks.size());
-        detail::copy_in_flight = true;
+        ch_                           = &outbox_.open(comm, f_.ranks.size());
+        detail::copy_in_flight[lane_] = true;
     }
 
     Copy(Copy const&)            = delete;
@@ -417,7 +424,7 @@ public:
         wait_moves_(); // none still writing the level
         if (!finished_ and !comm::finalized())
             abandon_();
-        detail::copy_in_flight = false;
+        detail::copy_in_flight[lane_] = false;
     }
 
     // a dispatch order for the work before the copy (ThreadPool::PatchHooks::order)
@@ -454,12 +461,12 @@ public:
             auto const peer = plan_.from[j].first;
             if (!latency_)
             {
-                if (comm::probe(peer, copy_tag, /*wait=*/false, comm_))
+                if (comm::probe(peer, outbox_.tag(), /*wait=*/false, comm_))
                     receive_(j);
                 continue;
             }
             if (!f_.due[j])
-                if (auto const bytes = comm::probe(peer, copy_tag, /*wait=*/false, comm_))
+                if (auto const bytes = comm::probe(peer, outbox_.tag(), /*wait=*/false, comm_))
                 {
                     f_.probed[j] = *bytes;
                     f_.due[j]    = due_of_(j);
@@ -487,7 +494,7 @@ private:
             {
                 auto& table = amr::detail::device_table(plan_, access_, ld_);
                 exchanging_ = true;
-                detail::copy_on_device<arrival>(plan_, table, ld_, comm_);
+                detail::copy_on_device<arrival>(plan_, table, ld_, comm_, outbox_.tags);
                 exchanging_ = false;
                 return counted_(table, Outbox::Kind::data);
             }
@@ -498,7 +505,7 @@ private:
             {
                 auto& table = amr::detail::item_table(plan_, access_, ld_);
                 exchanging_ = true;
-                detail::items_on_device(plan_, table, access_, ld_, comm_);
+                detail::items_on_device(plan_, table, access_, ld_, comm_, outbox_.tags);
                 exchanging_ = false;
                 counted_(table, Outbox::Kind::counts);
                 return counted_(table, Outbox::Kind::data);
@@ -620,7 +627,7 @@ private:
 
     void post_(std::size_t const p)
     {
-        f_.sends[p] = comm::send(plan_.sent[f_.ranks[p]], f_.ranks[p], copy_tag, comm_);
+        f_.sends[p] = comm::send(plan_.sent[f_.ranks[p]], f_.ranks[p], outbox_.tag(), comm_);
         f_.sent[p]  = 1;
         ch_->posted(f_.ranks[p]);
         if (moves_()) // the patches it read may change now
@@ -726,7 +733,7 @@ private:
             return; // receive_message waits
         if (!f_.due[j])
         {
-            f_.probed[j] = *comm::probe(plan_.from[j].first, copy_tag, /*wait=*/true, comm_);
+            f_.probed[j] = *comm::probe(plan_.from[j].first, outbox_.tag(), /*wait=*/true, comm_);
             f_.due[j]    = due_of_(j);
         }
         std::this_thread::sleep_until(*f_.due[j]);
@@ -743,7 +750,7 @@ private:
     {
         auto const peer = plan_.from[j].first;
         DAMN_LOG_SCOPE(2, "damn::mpi::copy::recv"); // the message out of the transport
-        comm::receive_message(peer, copy_tag, plan_.received[peer], comm_);
+        comm::receive_message(peer, outbox_.tag(), plan_.received[peer], comm_);
         f_.received[j] = 1;
         ch_->received(peer);
         if (!moves_())
@@ -770,7 +777,8 @@ private:
     Access const& access_;
     amr::LevelData<dim, PatchData>& ld_;
     comm::Comm const& comm_;
-    Outbox& outbox_      = outbox();
+    std::size_t lane_;
+    Outbox& outbox_;
     Outbox::Channel* ch_ = nullptr; // comm's, on outbox_'s lane
     bool finished_       = false;
     bool exchanging_     = false; // within a device copy's exchange
