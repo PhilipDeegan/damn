@@ -524,6 +524,62 @@ TEST(Coupling, DecomposeChopsTheClassesApart)
             }
 }
 
+namespace
+{
+    // every patch of level ln chopped at its class's size: under twice it (chop_evenly evens a
+    //  box's pieces out). Its class: coupled (a cell in the coupled region), else edge, else the
+    //  rest
+    void expect_class_sizes(Hierarchy<2> const& h, int const ln, Level<2> const& level,
+                            std::vector<Box2> const& finer, Coupling const& c,
+                            std::array<int, 3> const& sizes, std::string const& what)
+    {
+        auto const regions = coupled_regions(h, ln, finer, c);
+        auto const touches = [](Box2 const& b, std::vector<Box2> const& in) {
+            return std::ranges::any_of(in, [&](auto const& r) { return bool{b * r}; });
+        };
+        std::size_t coupled = 0;
+        for (auto const& p : level.patches)
+        {
+            auto const size = touches(p.box, regions.coupled) ? sizes[0]
+                              : touches(p.box, regions.edge)  ? sizes[1]
+                                                              : sizes[2];
+            coupled += touches(p.box, regions.coupled);
+            for (std::size_t d = 0; d < 2; ++d)
+                EXPECT_LT(p.box.shape()[d], 2 * size) << what << " level " << ln << " " << p.box;
+        }
+        EXPECT_GT(coupled, 0u) << what;
+    }
+} // namespace
+
+// shape.coupled and shape.edge on every partition, the levels decomposed together or one alone
+TEST(Coupling, ClassSizesOnEveryPartition)
+{
+    auto const h                 = hierarchy(box(0, 0, 63, 47));
+    std::vector<Box2> const fine = {box(20, 16, 43, 39)};
+    std::vector<Box2> const fine2{box(48, 40, 79, 71)}; // level 2, over level 1's 24..39 20..35
+    Coupling const c{.band = 2, .edge = 4};
+    for (auto const& partition : {"levels", "finest", "aligned"})
+        for (int const n_ranks : {1, 3})
+        {
+            auto const what     = std::string{partition} + " " + std::to_string(n_ranks);
+            auto const topology = single_node(n_ranks);
+            Decompose<2> in{topology, by_cells(), {{16, 16}}};
+            in.partition      = partition;
+            in.coupling       = c;
+            in.shape.coupled  = {{4, 4}};
+            in.shape.edge     = {{6, 6}};
+            auto const levels = decompose(h, 0, {{h.domain}, fine}, in);
+            ASSERT_EQ(levels.size(), 2u);
+            expect_class_sizes(h, 0, levels[0], fine, c, {4, 6, 16}, what);
+
+            // level 1 alone, level 2's boxes known
+            Hierarchy<2> const with0{h.domain,     h.dx,    h.origin,   h.periodic,
+                                     h.max_levels, h.ratio, {levels[0]}};
+            auto const level1 = decompose_level(with0, 1, fine, in, &fine2);
+            expect_class_sizes(with0, 1, level1, fine2, c, {4, 6, 16}, what + " alone");
+        }
+}
+
 TEST(Cost, ModelTerms)
 {
     CostModel const m{2., 3., 5., 7., 1};
