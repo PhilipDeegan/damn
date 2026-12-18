@@ -14,7 +14,7 @@ into the field of the same name.
 `copy` and `Copy` take a `CopyDAO` (`mpi/copy_dao.hpp`): an `amr::CopyDAO` (`doc/amr/copy.md#arguments`),
 the communicator (`comm::world()` by default) and the lane (`Lane::level` by default, below). Or
 the leaves as plain arguments in order (`op, n, pairs, ld[, access[, comm[, lane]]]`), or an amr
-copy's DAO, a communicator and a lane, the DAO deduced from them (`DAMN_DAO_FN`,
+copy's DAO, a communicator and a lane, the DAO deduced from them (`MKN_KUL_DAO_FN`,
 `doc/core/def.md`). `Copy`'s template argument is its `CopyDAO` type.
 
 ## Messages

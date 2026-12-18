@@ -20,6 +20,8 @@
 #include "damn/amr/neighbours.hpp"
 #include "damn/amr/topology.hpp"
 
+#include "mkn/kul/dao/fn.hpp"
+
 #include <algorithm>
 #include <concepts>
 #include <cstddef>
@@ -34,8 +36,6 @@
 #include <string>
 #include <string_view>
 #include <tuple>
-#include <type_traits>
-#include <utility>
 #include <vector>
 
 namespace damn::amr
@@ -61,13 +61,13 @@ MKN_KUL_FN_SIG_RET constexpr std::string_view name(CopyOp<region, arrival>)
 //  copy(op, n, pairs, ld[, access])
 template<typename Op_t, typename Route_t, typename Resources_t>
 void copy(CopyDAO<Op_t, Route_t, Resources_t> const& in);
-DAMN_DAO_FN(, copy, CopyDAO)
+MKN_KUL_DAO_FN(void, copy, CopyDAO)
 
 // the copy's plan: made on first use, kept in the Neighbours; slot: a plan of its own for the
 //  same copy (mpi::Copy's lanes). Throws unless one accessor per pair
 template<typename Op_t, typename Route_t, typename Resources_t>
 Plan<Route_t::dim>& plan_for(CopyDAO<Op_t, Route_t, Resources_t> const& in, std::size_t slot = 0);
-DAMN_DAO_RET_FN(, plan_for, CopyDAO)
+MKN_KUL_DAO_FN([[nodiscard]] decltype(auto), plan_for, CopyDAO)
 
 // throws unless access is by name or one accessor per resource pair
 template<typename Access>

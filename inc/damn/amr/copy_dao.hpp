@@ -4,7 +4,7 @@
 // a copy's arguments as a tree: what kind (op), along what (Route: the neighbours' links, the
 //  resource pairs), between which resources (Resources: the level's data, how it is reached).
 //  Functions take the node they use; a copy is also callable with the leaves as plain arguments,
-//  in order (DAMN_DAO_FN): doc/amr/copy.md#arguments
+//  in order (MKN_KUL_DAO_FN): doc/amr/copy.md#arguments
 
 #include "damn/amr/neighbours.hpp"
 

@@ -2,7 +2,7 @@
 #define DAMN_MPI_COPY_DAO_HPP
 
 // damn::mpi::copy's and damn::mpi::Copy's arguments: an amr copy's (amr/copy_dao.hpp) and the
-//  communicator. Each takes its DAO, or the leaves as plain arguments in order (DAMN_DAO_FN), so
+//  communicator. Each takes its DAO, or the leaves as plain arguments in order (MKN_KUL_DAO_FN), so
 //  call sites need not name it. doc/mpi/copy.md
 
 #include "damn/amr/copy_dao.hpp"

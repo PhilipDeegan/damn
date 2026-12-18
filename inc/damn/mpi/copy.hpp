@@ -21,6 +21,8 @@
 #include "damn/mpi/copy_dao.hpp"
 #include "damn/mpi/outbox.hpp"
 
+#include "mkn/kul/dao/fn.hpp"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -40,8 +42,6 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
-#include <type_traits>
-#include <utility>
 #include <vector>
 
 namespace damn::mpi
@@ -64,14 +64,14 @@ public:
     }
 
     // the DAO's members as plain arguments, in order
-    DAMN_DAO_ELISION_BEGIN_
+    MKN_KUL_DAO_ELISION_BEGIN
     Copy(auto&& first, auto&&... args)
         requires(not std::is_same_v<std::decay_t<decltype(first)>, DAO>
                  and not std::is_same_v<std::decay_t<decltype(first)>, Copy>)
         : Copy(DAO{std::forward<decltype(first)>(first), std::forward<decltype(args)>(args)...})
     {
     }
-    DAMN_DAO_ELISION_END_
+    MKN_KUL_DAO_ELISION_END
 
     Copy(Copy const&)            = delete;
     Copy& operator=(Copy const&) = delete;
@@ -129,7 +129,7 @@ void copy(CopyDAO<Copy_t> const& in)
 {
     Copy{in}.finish();
 }
-DAMN_DAO_FN(, copy, CopyDAO)
+MKN_KUL_DAO_FN(void, copy, CopyDAO)
 
 } // namespace damn::mpi
 

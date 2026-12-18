@@ -8,6 +8,8 @@
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/logger.hpp"
 
+#include "mkn/kul/dao/fn.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -18,7 +20,6 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace damn::amr
@@ -98,7 +99,7 @@ template<std::size_t dim>
 MKN_KUL_FN_SIG_RET Partition<dim> cut_partition(CutPartition<dim> const& in);
 
 // the same from CutPartition's members as arguments, in order; missing ones (tol) defaulted
-DAMN_DAO_RET_FN(MKN_KUL_FN_SIG, cut_partition, CutPartition)
+MKN_KUL_DAO_FN(MKN_KUL_FN_SIG_RET decltype(auto), cut_partition, CutPartition)
 
 MKN_KUL_FN_SIG_RET inline std::vector<double> equal_capacity(int const n_ranks)
 {

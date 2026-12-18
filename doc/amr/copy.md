@@ -30,7 +30,7 @@ A copy's arguments are a tree (`amr/copy_dao.hpp`), each node at most three wide
 | `Route` | `n`, `pairs` | what moves along which links: the neighbours and the resource pairs |
 | `Resources` | `ld`, `access` | the level's data, and how it is reached (`by_name` by default) |
 
-`copy` takes a `CopyDAO`, or its leaves as plain arguments in order (`DAMN_DAO_FN`,
+`copy` takes a `CopyDAO`, or its leaves as plain arguments in order (`MKN_KUL_DAO_FN`,
 `doc/core/def.md`), the nodes deduced from them. The copy's steps take the node they use: a plan
 the `CopyDAO` (`plan_for`), a piece's resources the `Resources` (`src_of`, `dst_of`), a piece's
 bytes the `CopyDAO` (`pack_piece`, `unpack_piece`: region and arrival from its op).
