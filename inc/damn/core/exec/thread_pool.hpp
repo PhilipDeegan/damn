@@ -417,7 +417,7 @@ struct ThreadPool
     std::size_t sibling_threads_ = 0;
 
 private:
-    // n threads, thread t on cpus[first * n + t] as it starts (cpus empty: unpinned, on the
+    // n threads, thread t on cpus[first * n + t] as it starts (cpus empty or -1: unpinned, on the
     //  CPUs the calling thread had before configure first pinned it). Throws if one could not be
     template<typename P = Pool>
     std::shared_ptr<Pool> make_pool_(std::size_t const n, std::vector<int> const& cpus,
@@ -427,12 +427,17 @@ private:
             return std::make_shared<P>(n);
         else
         {
+            // where configure pinned the caller, else they would start on its CPU
+            auto const unpinned = main_pinned_ ? unpinned_ : std::vector<int>{};
             std::vector<std::vector<int>> mine;
             if (!cpus.empty())
                 for (std::size_t t = 0; t < n; ++t)
-                    mine.push_back({cpus[first * n + t]});
-            else if (main_pinned_) // else they would start on the calling thread's CPU
-                mine.assign(n, unpinned_);
+                    if (auto const cpu = cpus[first * n + t]; cpu >= 0)
+                        mine.push_back({cpu});
+                    else
+                        mine.push_back(unpinned);
+            else if (main_pinned_)
+                mine.assign(n, unpinned);
             if (mine.empty())
                 return std::make_shared<P>(n);
 

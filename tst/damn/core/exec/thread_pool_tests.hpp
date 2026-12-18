@@ -295,6 +295,31 @@ TEST(ThreadPool, threadsWithoutACpuKeepTheCallersFormerCpus)
     }
 }
 
+TEST(ThreadPool, aThreadListedAsMinusOneIsNotPinned)
+{
+    auto const before = cpus::allowed();
+    if (before.size() < 2)
+        GTEST_SKIP() << "needs 2 CPUs";
+    auto& tp = ThreadPool::INSTANCE();
+    tp.configure(ThreadPool::Layout{
+        .pools = 1, .threads = 2, .siblings = 1, .pin = {.compute = {-1, before[0]}}});
+
+    std::mutex mutex;
+    std::vector<std::vector<int>> seen;
+    tp.patch_exec(
+        8, [](std::size_t const i) { return View{i}; },
+        [&](View const&) {
+            std::scoped_lock lock{mutex};
+            seen.push_back(cpus::allowed());
+        });
+    tp.configure(1, 1);
+    if constexpr (!ThreadPool::synchronous)
+    {
+        for (auto const& cpus : seen)
+            EXPECT_TRUE(cpus == before or cpus == std::vector{before[0]});
+    }
+}
+
 namespace
 {
     // the binary's session (its threads joined at exit, before phlop's timer goes)
