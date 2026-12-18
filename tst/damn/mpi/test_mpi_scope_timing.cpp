@@ -59,7 +59,7 @@ TEST(MpiScopeTiming, aFilePerRankWithTheCopies)
 
     mpi::start_scope_timing((dir / "rank.").string());
     EXPECT_TRUE(mpi::scope_timing_active());
-    bool receives = false; // waits for another rank's message
+    bool receives = false; // takes another rank's message (waited for, or found by a poll)
     {
         auto const h = make_hierarchy({true, true}, mpi_size());
         auto ld      = allocate(h.levels[0], mpi_rank(), make_patch_data);
@@ -77,7 +77,7 @@ TEST(MpiScopeTiming, aFilePerRankWithTheCopies)
     for (auto const* scope : {"damn::mpi::copy<fill_ghosts>", "damn::mpi::copy<sum_borders>",
                               "damn::mpi::copy::pack_send", "damn::amr::make_neighbours"})
         EXPECT_NE(content.find(scope), std::string::npos) << scope;
-    EXPECT_EQ(content.find("damn::mpi::copy::wait") != std::string::npos, receives);
+    EXPECT_EQ(content.find("damn::mpi::copy::recv") != std::string::npos, receives);
 }
 
 TEST(MpiScopeTiming, envFlag)
