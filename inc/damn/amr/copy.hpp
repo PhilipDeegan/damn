@@ -63,9 +63,10 @@ template<typename Op_t, typename Route_t, typename Resources_t>
 void copy(CopyDAO<Op_t, Route_t, Resources_t> const& in);
 DAMN_DAO_FN(, copy, CopyDAO)
 
-// the copy's plan: made on first use, kept in the Neighbours. Throws unless one accessor per pair
+// the copy's plan: made on first use, kept in the Neighbours; slot: a plan of its own for the
+//  same copy (mpi::Copy's lanes). Throws unless one accessor per pair
 template<typename Op_t, typename Route_t, typename Resources_t>
-Plan<Route_t::dim>& plan_for(CopyDAO<Op_t, Route_t, Resources_t> const& in);
+Plan<Route_t::dim>& plan_for(CopyDAO<Op_t, Route_t, Resources_t> const& in, std::size_t slot = 0);
 DAMN_DAO_RET_FN(, plan_for, CopyDAO)
 
 // throws unless access is by name or one accessor per resource pair
@@ -186,9 +187,11 @@ bool on_device(Copy_t const& in, Plan<Copy_t::dim>& plan);
 template<typename Resources_t>
 void append_items(Resources_t const& res, Plan<Resources_t::dim> const& plan);
 
-// after a copy appended to them: each destination resource once (cell_items::appended)
+// after a copy appended to them: each destination resource once (cell_items::appended);
+//  only: those of that local patch alone
 template<typename Resources_t>
-void appended(Resources_t const& res, Plan<Resources_t::dim> const& plan);
+void appended(Resources_t const& res, Plan<Resources_t::dim> const& plan,
+              std::size_t only = not_local);
 
 // sums and maxes: every local source read into the buffer, then (unpack) written
 template<typename Resources_t>
@@ -259,7 +262,7 @@ void copy(CopyDAO<Op_t, Route_t, Resources_t> const& in)
 }
 
 template<typename Op_t, typename Route_t, typename Resources_t>
-Plan<Route_t::dim>& plan_for(CopyDAO<Op_t, Route_t, Resources_t> const& in)
+Plan<Route_t::dim>& plan_for(CopyDAO<Op_t, Route_t, Resources_t> const& in, std::size_t const slot)
 {
     constexpr auto region = Op_t::region;
     auto& n               = in.route.n;
@@ -270,7 +273,7 @@ Plan<Route_t::dim>& plan_for(CopyDAO<Op_t, Route_t, Resources_t> const& in)
         throw std::runtime_error("damn::amr::copy: the neighbours are not the level data's"
                                  " (rebuild them after a regrid)");
 
-    auto found = n.plans.find(std::forward_as_tuple(region, pairs));
+    auto found = n.plans.find(std::forward_as_tuple(region, pairs, slot));
     if (found == n.plans.end())
     {
         DAMN_LOG_SCOPE(2, "damn::amr::plan_for"); // once per region and resources
@@ -280,8 +283,10 @@ Plan<Route_t::dim>& plan_for(CopyDAO<Op_t, Route_t, Resources_t> const& in)
             else
                 return detail::box_plan(in);
         };
-        found = n.plans.emplace(typename Neighbours<Route_t::dim>::PlanKey{region, pairs}, plan())
-                    .first;
+        found
+            = n.plans
+                  .emplace(typename Neighbours<Route_t::dim>::PlanKey{region, pairs, slot}, plan())
+                  .first;
         detail::finish_plan(found->second);
     }
     return found->second;
@@ -540,8 +545,9 @@ Plan<Copy_t::dim> box_plan(Copy_t const& in)
                 auto const bytes = static_cast<std::size_t>(box.size()) * sizeof(T);
                 out.push_back(
                     {dst.local, link, in.route.pairs[k], box, 0, bytes, dst.patch.rank, k});
-                if (region == Region::Borders and dst.local != not_local
-                    and link.local != not_local)
+                // local pieces' values through the buffer: sums and maxes always, ghosts in
+                //  a copy releasing its sources when done (mpi::Copy)
+                if (dst.local != not_local and link.local != not_local)
                 {
                     out.back().offset = buffered;
                     buffered += bytes;
@@ -886,10 +892,12 @@ void append_items(Resources_t const& res, Plan<Resources_t::dim> const& plan)
 }
 
 template<typename Resources_t>
-void appended(Resources_t const& res, Plan<Resources_t::dim> const& plan)
+void appended(Resources_t const& res, Plan<Resources_t::dim> const& plan, std::size_t const only)
 {
     constexpr auto dim = Resources_t::dim;
     auto& ld           = res.ld;
+    auto const mine
+        = [&](std::size_t const i) { return only == not_local or plan.pieces[i].dst == only; };
     if constexpr (!std::is_same_v<typename Resources_t::Access_t, ByName>)
     { // one accessor type: its destinations together (cell_items::appended_together)
         using Got = decltype(res.access[0].dst(ld.data[0])); // a reference or a handle
@@ -909,13 +917,16 @@ void appended(Resources_t const& res, Plan<Resources_t::dim> const& plan)
             std::vector<D> dsts;
             dsts.reserve(plan.appended.size());
             for (auto const i : plan.appended)
-                dsts.push_back(res.access[plan.pieces[i].pair].dst(ld.data[plan.pieces[i].dst]));
+                if (mine(i))
+                    dsts.push_back(
+                        res.access[plan.pieces[i].pair].dst(ld.data[plan.pieces[i].dst]));
             cell_items::appended_together(std::span<D>{dsts});
         }
     }
     else
         for (auto const i : plan.appended)
-            dst_of<true>(res, plan.pieces[i], [&](auto& dst) { cell_items::appended(dst); });
+            if (mine(i))
+                dst_of<true>(res, plan.pieces[i], [&](auto& dst) { cell_items::appended(dst); });
 }
 
 } // namespace damn::amr::detail
