@@ -13,6 +13,7 @@
 #include "damn/amr/topology.hpp"
 
 #include <algorithm>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -56,6 +57,14 @@ same_names(std::vector<std::string> const& names)
     for (auto const& name : names)
         pairs.push_back({name, name});
     return pairs;
+}
+
+// same_names("Bx", "rho")
+MKN_KUL_FN_SIG_RET std::vector<ResourcePair>
+same_names(std::convertible_to<std::string> auto const&... names)
+    requires(sizeof...(names) > 0)
+{
+    return {ResourcePair{names, names}...};
 }
 
 enum class Region : std::uint8_t {

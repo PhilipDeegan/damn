@@ -65,8 +65,8 @@ TEST(MpiScopeTiming, aFilePerRankWithTheCopies)
         auto ld      = allocate(h.levels[0], mpi_rank(), make_patch_data);
         auto n       = make_neighbours(h, 0, mpi_rank(), mpi::topology(), reach);
         receives     = farthest(n) >= Distance::Node;
-        mpi::copy(fill_ghosts, n, {"Bx"}, ld);
-        mpi::copy(sum_borders, n, {"rho"}, ld);
+        mpi::copy(fill_ghosts, n, same_names("Bx"), ld);
+        mpi::copy(sum_borders, n, same_names("rho"), ld);
     }
     mpi::stop_scope_timing();
     EXPECT_FALSE(mpi::scope_timing_active());

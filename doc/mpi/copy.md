@@ -4,11 +4,16 @@
 patches of any rank. It is collective over the ranks holding the level's patches.
 
 ```cpp
-damn::mpi::copy(damn::amr::fill_ghosts, neighbours, {"Bx"}, level_data);
+damn::mpi::copy(damn::amr::fill_ghosts, neighbours, damn::amr::same_names("Bx"), level_data);
 ```
 
 The resources are reached through `access`: `amr::by_name`, or accessors one per pair, as in
-`damn::amr::copy`. Given names, a field has the same name on both sides.
+`damn::amr::copy`; without one, by name. `amr::same_names("Bx", "rho")`: each field into the field
+of the same name.
+
+`copy` and `Copy` take their arguments as a DAO (`mpi/copy_dao.hpp`: `CopyDAO`, `CopyByNameDAO`),
+or its members as plain arguments in order, the DAO made from them (`DAMN_DAO_FN`,
+`doc/core/def.md`). `Copy`'s template argument is its `CopyDAO` type, deduced from the arguments.
 
 ## Messages
 
