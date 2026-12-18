@@ -633,8 +633,10 @@ TEST(MpiCopy, anAbandonedCopyBreaksItsLaneUntilReset)
     }
     auto& ch         = mpi::outbox().channel(comm::world());
     bool const broke = ch.state == mpi::Outbox::State::broken;
-    // broken where the copy has peers: a rank without patches (more ranks than patches) has none
-    EXPECT_EQ(broke, !b.n.remote.empty());
+    // broken only where the copy has peers (a rank without patches, more ranks than patches, has
+    //  none), and not there either if every peer's message had matched its posted receive: taken,
+    //  nothing left pending
+    EXPECT_TRUE(!broke or !b.n.remote.empty());
     // every rank's broken: none goes on into a copy the others refuse
     if (comm::all(broke))
     {
