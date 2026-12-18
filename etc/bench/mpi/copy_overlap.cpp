@@ -152,7 +152,7 @@ struct Pinning
                 cpus.push_back(std::stoi(c) + rank * args.pin_stride);
             return cpus;
         };
-        workers  = cpus_of(args.pin_workers);
+        workers = cpus_of(args.pin_workers);
         int last = 0;
         for (auto const c : damn::core::cpus::allowed())
             last = (std::max)(last, c);

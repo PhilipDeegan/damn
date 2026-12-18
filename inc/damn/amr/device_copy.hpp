@@ -437,9 +437,9 @@ namespace detail
         auto const* const pieces = table_pieces.data();
         std::size_t const n      = table_pieces.size();
         kernel::launch(total, [=] DAMN_ALL() {
-            auto const i                   = kernel::idx();
-            auto const& pc                 = pieces[piece_of(pieces, n, i)];
-            auto const p                   = point_in(pc.box, i - pc.first);
+            auto const i   = kernel::idx();
+            auto const& pc = pieces[piece_of(pieces, n, i)];
+            auto const p   = point_in(pc.box, i - pc.first);
             auto const q                   = p - pc.shift;
             pc.dst[flat_in(pc.dst_box, p)] = pc.src[flat_in(pc.src_box, q)];
         });
@@ -459,7 +459,7 @@ namespace detail
             auto const& pc = pieces[piece_of(pieces, n, i)];
             auto const p   = point_in(pc.box, i - pc.first);
             auto const q   = p - pc.shift;
-            snapshot[i]    = pc.src[flat_in(pc.src_box, q)];
+            snapshot[i] = pc.src[flat_in(pc.src_box, q)];
         });
 
         auto const* const groups       = table.groups.data();

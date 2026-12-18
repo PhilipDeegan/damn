@@ -354,21 +354,21 @@ Copy<DAO>::Impl::Impl(DAO const& in)
 
     // on the device or not, from the resources' sides (a host and device mix throws here); the
     //  table, the resources' addresses, made by finish(), after the work (a plan's first use)
-#if DAMN_HAVE_GPU
-    if constexpr (region != amr::Region::Leaving)
-        on_device_ = plan_.device ? amr::detail::device_table(copy_.res, plan_).usable
-                                  : amr::detail::plan_sides(copy_.res, plan_).device > 0;
-#endif
+    DAMN_WITH_GPU({
+        if constexpr (region != amr::Region::Leaving)
+            on_device_ = plan_.device ? amr::detail::device_table(copy_.res, plan_).usable
+                                      : amr::detail::plan_sides(copy_.res, plan_).device > 0;
+    })
 #if DAMN_HAVE_GPU && DAMN_HAVE_THRUST
     if constexpr (region == amr::Region::Leaving)
         on_device_ = plan_.device ? amr::detail::item_table(copy_.res, plan_).usable
                                   : amr::detail::item_plan_sides(copy_.res, plan_).device > 0;
 #endif
 
-#if DAMN_HAVE_GPU
-    if (on_device_ and (!f_.ranks.empty() or !plan_.from.empty()))
-        detail::check_device_aware(); // before the lane: nothing exchanged
-#endif
+    DAMN_WITH_GPU({
+        if (on_device_ and (!f_.ranks.empty() or !plan_.from.empty()))
+            detail::check_device_aware(); // before the lane: nothing exchanged
+    })
     f_.waiting = f_.feeders;
     f_.sent.assign(f_.ranks.size(), 0);
     f_.done.assign(ld_.patches.size(), 0);
@@ -445,18 +445,18 @@ void Copy<DAO>::Impl::finish()
     using namespace amr;
     DAMN_LOG_SCOPE(2, "damn::mpi::copy<" + std::string{name(copy_.op)} + ">");
 
-#if DAMN_HAVE_GPU
-    if constexpr (region != Region::Leaving)
-        if (on_device_)
-        {
-            auto& table = amr::detail::device_table(copy_.res, plan_);
-            exchanging_ = true;
-            fields_on_device(table);
-            exchanging_ = false;
-            counted(table, Outbox::Kind::data);
-            return;
-        }
-#endif
+    DAMN_WITH_GPU({
+        if constexpr (region != Region::Leaving)
+            if (on_device_)
+            {
+                auto& table = amr::detail::device_table(copy_.res, plan_);
+                exchanging_ = true;
+                fields_on_device(table);
+                exchanging_ = false;
+                counted(table, Outbox::Kind::data);
+                return;
+            }
+    })
 #if DAMN_HAVE_GPU && DAMN_HAVE_THRUST
     if constexpr (region == Region::Leaving)
         if (on_device_)

@@ -692,14 +692,13 @@ template<typename Copy_t>
 bool on_device([[maybe_unused]] Copy_t const& in,
                [[maybe_unused]] Plan<Copy_t::dim>& plan) // used by GPU builds only
 {
-#if DAMN_HAVE_GPU
-    if constexpr (Copy_t::arrival == Arrival::Append)
-        return amr::items_on_device(in.res, plan);
-    else
-        return amr::copy_on_device<Copy_t::arrival>(in.res, plan);
-#else
+    DAMN_WITH_GPU({
+        if constexpr (Copy_t::arrival == Arrival::Append)
+            return amr::items_on_device(in.res, plan);
+        else
+            return amr::copy_on_device<Copy_t::arrival>(in.res, plan);
+    })
     return false;
-#endif
 }
 
 template<typename Resources_t>
