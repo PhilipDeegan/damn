@@ -8,16 +8,15 @@
 #include "damn/core/memory/span.hpp"
 
 #include "mkn/kul/for.hpp"
+#include "mkn/kul/limits.hpp"
 #include "mkn/kul/math.hpp"
 #include "mkn/kul/std/array.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
-#include <limits>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -88,8 +87,8 @@ struct Box
         Box intersection{other};
         for (auto idim = 0u; idim < dim; ++idim)
         {
-            intersection.lower[idim] = std::max(lower[idim], other.lower[idim]);
-            intersection.upper[idim] = std::min(upper[idim], other.upper[idim]);
+            intersection.lower[idim] = mkn::kul::max_of(lower[idim], other.lower[idim]);
+            intersection.upper[idim] = mkn::kul::min_of(upper[idim], other.upper[idim]);
             if (intersection.lower[idim] > intersection.upper[idim])
                 return std::optional<Box>{std::nullopt};
         }
@@ -103,8 +102,8 @@ struct Box
         Box intersection{other};
         for (auto idim = 0u; idim < dim; ++idim)
         {
-            intersection.lower[idim] = std::max(lower[idim], other.lower[idim]);
-            intersection.upper[idim] = std::min(upper[idim], other.upper[idim]);
+            intersection.lower[idim] = mkn::kul::max_of(lower[idim], other.lower[idim]);
+            intersection.upper[idim] = mkn::kul::min_of(upper[idim], other.upper[idim]);
             assert(intersection.lower[idim] < intersection.upper[idim]);
         }
         return intersection;
@@ -369,8 +368,8 @@ Box<Type, dim> Box<Type, dim>::merge(Box<Type, dim> const& to_merge) const
     Box<Type, dim> merged{*this};
     for (std::size_t i = 0; i < dim; ++i)
     {
-        merged.lower[i] = std::min(merged.lower[i], to_merge.lower[i]);
-        merged.upper[i] = std::max(merged.upper[i], to_merge.upper[i]);
+        merged.lower[i] = mkn::kul::min_of(merged.lower[i], to_merge.lower[i]);
+        merged.upper[i] = mkn::kul::max_of(merged.upper[i], to_merge.upper[i]);
     }
     return merged;
 }
@@ -385,8 +384,8 @@ Box<Type, dim> Box<Type, dim>::remove_edge(Box<Type, dim> const& to_remove) cons
     if (remaining.size() == 1)
         return remaining[0];
 
-    Box<Type, dim> leftover{mkn::kul::ConstArray<Type, dim>(std::numeric_limits<Type>::max()),
-                            mkn::kul::ConstArray<Type, dim>(std::numeric_limits<Type>::min())};
+    Box<Type, dim> leftover{mkn::kul::ConstArray<Type, dim>(mkn::kul::max_v<Type>),
+                            mkn::kul::ConstArray<Type, dim>(mkn::kul::min_v<Type>)};
 
     for (auto const& rem : remaining)
         leftover = leftover.merge(rem);

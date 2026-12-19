@@ -26,6 +26,8 @@ TEST(DeviceFieldRefine, theBlendInTimeRoundsOneWay)
 
 #include "tst/damn/amr/toy.hpp"
 
+#include "mkn/kul/limits.hpp"
+
 #include <array>
 #include <bit>
 #include <cmath>
@@ -247,7 +249,7 @@ TEST(DeviceFieldRefine, theDeviceGivesTheHostsBits)
                             plan->device_fields.get());
                         EXPECT_EQ(table and table->usable, device);
                         if (table)
-                            waves = std::max(waves, table->waves.size());
+                            waves = mkn::kul::max_of(waves, table->waves.size());
                     }
                 };
                 run.template operator()<true>();

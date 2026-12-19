@@ -1,6 +1,8 @@
 #include "damn/core/exec/execution_model.hpp"
 #include "damn/core/exec/leased_pool.hpp"
 
+#include "mkn/kul/limits.hpp"
+
 #include "gtest/gtest.h"
 
 #include <atomic>
@@ -111,7 +113,7 @@ TEST(LeasedPool, runsSideBySideOnItsLease)
         std::lock_guard const g{lock};
         ++ran[i];
         ids.insert(std::this_thread::get_id());
-        most = std::max<std::size_t>(most, m.threads_used);
+        most = mkn::kul::max_of<std::size_t>(most, m.threads_used);
     });
     EXPECT_EQ(ran, std::vector<int>(8, 1));
     EXPECT_EQ(most, 4u);

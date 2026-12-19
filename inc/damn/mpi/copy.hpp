@@ -22,6 +22,7 @@
 #include "damn/mpi/outbox.hpp"
 
 #include "mkn/kul/dao/fn.hpp"
+#include "mkn/kul/limits.hpp"
 
 #include <algorithm>
 #include <array>
@@ -653,7 +654,7 @@ void Copy<DAO>::Impl::finish()
             f_.fanned.clear();
             f_.fanned.reserve(f_.done.size());
             fanned_ = 0;
-            chunk_  = std::max<std::size_t>(1, f_.done.size() / (4 * workers));
+            chunk_  = mkn::kul::max_of<std::size_t>(1, f_.done.size() / (4 * workers));
         }
 
         // 2. local moves: each destination's as its sources are final (here, those not done)
@@ -1117,7 +1118,7 @@ void Copy<DAO>::Impl::fan_out(bool const all)
         return;
     while (f_.fanned.size() - fanned_ >= (all ? 1 : chunk_))
     {
-        auto const n = std::min(chunk_, f_.fanned.size() - fanned_);
+        auto const n = mkn::kul::min_of(chunk_, f_.fanned.size() - fanned_);
         std::span<std::size_t const> const ds{f_.fanned.data() + fanned_, n};
         fanned_ += n;
         core::ThreadPool::INSTANCE().async([this, ds]() noexcept {

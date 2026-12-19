@@ -13,6 +13,7 @@
 #include "damn/amr/hierarchy.hpp"
 #include "damn/amr/partition.hpp"
 
+#include "mkn/kul/limits.hpp"
 #include "mkn/kul/std/array.hpp"
 
 #include <algorithm>
@@ -87,8 +88,8 @@ namespace detail
         for (std::size_t i = 0; i < dim; ++i)
             if (!h.periodic[i])
             {
-                around.lower[i] = std::max(around.lower[i], domain.lower[i]);
-                around.upper[i] = std::min(around.upper[i], domain.upper[i]);
+                around.lower[i] = mkn::kul::max_of(around.lower[i], domain.lower[i]);
+                around.upper[i] = mkn::kul::min_of(around.upper[i], domain.upper[i]);
             }
         std::size_t covered = 0;
         for (auto const& b : covered_by_level(h, ln, around))

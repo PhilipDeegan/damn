@@ -11,13 +11,13 @@
 #include "damn/comm/mpi/mpi_header.hpp"
 
 #include "mkn/gpu/def.hpp" // IWYU pragma: keep (MKN_GPU_CUDA, MKN_GPU_ROCM: GPU hardware builds)
+#include "mkn/kul/limits.hpp"
 
 #if DAMN_HAVE_GPU && __has_include(<mpi-ext.h>)
 #include <mpi-ext.h> // MPIX_Query_cuda_support, MPIX_Query_rocm_support (Open MPI)
 #endif
 
 #include <cstddef>
-#include <limits>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -188,7 +188,7 @@ inline bool device_aware()
 
 inline int detail::bytes(std::size_t const n)
 {
-    if (n > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+    if (n > static_cast<std::size_t>(mkn::kul::max_v<int>))
         throw std::runtime_error("damn::comm::mpi: a message over 2GB");
     return static_cast<int>(n);
 }

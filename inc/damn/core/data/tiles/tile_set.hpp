@@ -15,10 +15,10 @@
 #include "tile_set_mapper.hpp"
 
 #include "mkn/kul/for.hpp"
+#include "mkn/kul/limits.hpp"
 #include "mkn/kul/math.hpp"
 #include "mkn/kul/span.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstddef>
@@ -487,8 +487,9 @@ private:
                     {
                         auto clamped = cell;
                         for (std::size_t i = 0; i < dimension; ++i)
-                            clamped[i] = std::min(std::max(cell[i], domain_box_.lower[i]),
-                                                  domain_box_.upper[i]);
+                            clamped[i]
+                                = mkn::kul::min_of(mkn::kul::max_of(cell[i], domain_box_.lower[i]),
+                                                   domain_box_.upper[i]);
                         cells(cell - ghost_box.lower) = cells(clamped - ghost_box.lower);
                     }
 

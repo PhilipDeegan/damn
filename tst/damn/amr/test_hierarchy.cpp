@@ -2,6 +2,8 @@
 
 #include "damn/amr/hierarchy.hpp"
 
+#include "mkn/kul/limits.hpp"
+
 #include "gtest/gtest.h"
 
 #include <algorithm>
@@ -289,7 +291,7 @@ TEST(Hierarchy, uniformLevel0PartitionsCellsOverRanks)
         ASSERT_TRUE(p.rank == 0 or p.rank == 1);
         cells[p.rank] += p.box.size();
     }
-    EXPECT_LE(std::max(cells[0], cells[1]) - 40, 16u);
+    EXPECT_LE(mkn::kul::max_of(cells[0], cells[1]) - 40, 16u);
 
     auto const local        = local_patches(level, 1);
     std::size_t local_cells = 0;

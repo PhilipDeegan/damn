@@ -21,6 +21,7 @@
 #include "damn/amr/topology.hpp"
 
 #include "mkn/kul/dao/fn.hpp"
+#include "mkn/kul/limits.hpp"
 
 #include <algorithm>
 #include <concepts>
@@ -361,7 +362,7 @@ void unpack_piece(CopyDAO<Op_t, Route_t, Resources_t> const& in, Piece<Route_t::
                             if constexpr (arrival == Arrival::Sum)
                                 out[i] += v;
                             else
-                                out[i] = std::max(out[i], v);
+                                out[i] = mkn::kul::max_of(out[i], v);
                         }
                     at += n * sizeof(T);
                 });
@@ -373,7 +374,7 @@ void unpack_piece(CopyDAO<Op_t, Route_t, Resources_t> const& in, Piece<Route_t::
                     if constexpr (arrival == Arrival::Sum)
                         d += v;
                     else if constexpr (arrival == Arrival::Max)
-                        d = std::max(d, v);
+                        d = mkn::kul::max_of(d, v);
                     else
                         d = v;
                 });

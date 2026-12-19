@@ -9,12 +9,12 @@
 #include "damn/core/logger.hpp"
 
 #include "mkn/kul/dao/fn.hpp"
+#include "mkn/kul/limits.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <numeric>
 #include <optional>
@@ -124,7 +124,7 @@ namespace detail
         MKN_KUL_FN_SIG_RET int rank_of(double const x) const
         {
             auto const it = std::upper_bound(ends.begin(), ends.end(), x);
-            return std::min(size() - 1, static_cast<int>(it - ends.begin()));
+            return mkn::kul::min_of(size() - 1, static_cast<int>(it - ends.begin()));
         }
     };
 
@@ -151,7 +151,7 @@ namespace detail
             so_far += c;
             s.ends.push_back(total * so_far / sum);
             if (c > 0)
-                s.smallest = std::min(s.smallest, total * c / sum);
+                s.smallest = mkn::kul::min_of(s.smallest, total * c / sum);
         }
         s.ends.back() = total; // no round off past the last
         return s;
@@ -212,13 +212,13 @@ std::vector<std::size_t> curve_order(std::vector<core::Box<int, dim>> const& box
 
     // twice the centres (integers), from the lowest corner of all boxes
     std::array<std::int64_t, dim> lo{}, hi{};
-    lo.fill(std::numeric_limits<std::int64_t>::max());
-    hi.fill(std::numeric_limits<std::int64_t>::min());
+    lo.fill(mkn::kul::max_v<std::int64_t>);
+    hi.fill(mkn::kul::min_v<std::int64_t>);
     for (auto const& b : boxes)
         for (std::size_t i = 0; i < dim; ++i)
         {
-            lo[i] = std::min<std::int64_t>(lo[i], 2 * b.lower[i]);
-            hi[i] = std::max<std::int64_t>(hi[i], 2 * b.upper[i] + 2);
+            lo[i] = mkn::kul::min_of<std::int64_t>(lo[i], 2 * b.lower[i]);
+            hi[i] = mkn::kul::max_of<std::int64_t>(hi[i], 2 * b.upper[i] + 2);
         }
 
     unsigned bits = 1;
@@ -341,7 +341,7 @@ std::vector<core::Box<int, dim>> blocks_of(core::Box<int, dim> const& box,
     {
         if (block[i] < 1)
             throw std::runtime_error("damn::amr::blocks_of: block < 1");
-        n[i] = std::max(1, (box.upper[i] - box.lower[i] + 1) / block[i]);
+        n[i] = mkn::kul::max_of(1, (box.upper[i] - box.lower[i] + 1) / block[i]);
         total *= static_cast<std::size_t>(n[i]);
     }
 
@@ -426,7 +426,7 @@ Partition<dim> cut_partition(CutPartition<dim> const& in)
         auto const last = shares.ends.end() - 1;
         for (auto it = std::upper_bound(shares.ends.begin(), last, lo); it != last and *it < hi;
              ++it)
-            if (std::min(*it - lo, hi - *it) > tol * shares.smallest)
+            if (mkn::kul::min_of(*it - lo, hi - *it) > tol * shares.smallest)
                 return true;
         return false;
     };
