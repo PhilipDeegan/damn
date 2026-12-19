@@ -115,8 +115,12 @@ TEST(Executor, cheapestUnderTheCapToOthers)
     ex.wait(ex.submit(std::move(g)));
     ASSERT_EQ(taken.size(), 4u);
     for (auto const& [cost, by] : taken)
+    {
         if (by == 1)
+        {
             EXPECT_LE(cost, 2.5) << "group 1's thread took " << cost;
+        }
+    }
     // group 1's thread, idle while group 0's spins: the cheapest first, then the next under its
     //  cap; group 0's the costly ones
     EXPECT_EQ(taken[0], (std::pair<double, std::size_t>{1.0, 1}));
