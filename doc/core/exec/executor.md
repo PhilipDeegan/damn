@@ -8,8 +8,8 @@ the step waits on.
 ## Graphs
 
 `TaskGraph::add(fn, {.priority, .group, .runs})` adds a task, `after(task, dep)` orders two. A task
-runs once its dependencies are done; among ready tasks, the lowest `priority` first, submission
-order on ties. `runs`:
+runs once its dependencies are done; among ready tasks, the lowest `priority` first, then the
+most costly (`cost`, an estimate in any unit, 0 by default), submission order on ties. `runs`:
 
 | `Runs`  | where                                                                 |
 |---------|-----------------------------------------------------------------------|
@@ -22,7 +22,11 @@ order on ties. `runs`:
 Each `WorkerGroup` is a kind of thread: `threads` of them, a queue of their own, an OS `nice`
 added to each (Linux, per thread: a positive `nice` makes a group yield the cores to the others,
 for deferred or background work), and `also`, groups whose tasks its threads take when its own
-queue is empty. A group of 0 threads runs its tasks on the calling thread, in priority order.
+queue is empty. A thread takes another group's task the other way round: the least costly of
+its most urgent priority, and none costing more than its group's `also_cost` (infinite by
+default), so it is back to its own work soon; its own group takes the costly ones first, so a
+phase's tail is short (`cheapestUnderTheCapToOthers`). A group of 0 threads runs its tasks on the
+calling thread, in priority order.
 With every group at 0 threads, a run is the synchronous reference: the same results in any
 other configuration (`threadsChangeNothingButTime`).
 
