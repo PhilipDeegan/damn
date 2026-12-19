@@ -48,6 +48,16 @@ Between rounds with nothing to run, the calling thread blocks on a condition var
 `poll_interval` while polls are pending; it never spins a core. A task's exception stops the
 tasks after it and is rethrown by `wait` once the run's running tasks have ended.
 
+## Fan out
+
+`fan_out(n, fn, meanwhile)` (`exec/fan_out.hpp`): `fn(k)` for every `k < n` as tasks of the group
+`fan_out_to()` names (its owner sets it, `{.executor, .group, .tasks}`, and unsets it before the
+executor goes), at most `tasks` of them (runs of consecutive `k`), the driving thread running
+`meanwhile()` (receiving messages) and then waiting. With none installed, inside a task (not the
+driving thread) or `n < 2`: `meanwhile()` then `fn(k)` in order. Loops over patches or pieces call
+it once, whoever runs them: damn's refine (a fine patch a `k`), coarsen and local copies (a
+destination a `k`, its pieces in plan order: corners overlap) (`fanOutRunsEachOnce`).
+
 ## Granularity
 
 A task should cost well above what the executor adds to it (`overheadPerTask` prints it: queueing
