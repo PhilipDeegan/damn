@@ -11,6 +11,8 @@
 #include <mutex>
 #include <stdexcept>
 #include <thread>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 namespace damn::core
@@ -71,6 +73,62 @@ TEST(Executor, workerTakesByPriority)
         g.after(g.add([&, i] { trace(i); }, {.priority = int(i % 3)}), root);
     ex.wait(ex.submit(std::move(g)));
     EXPECT_EQ(trace.order, (std::vector<std::size_t>{0, 3, 1, 4, 2, 5}));
+}
+
+// a group's thread takes the most costly of a priority first; ties by submission
+TEST(Executor, ownGroupTakesTheCostliestFirst)
+{
+    Executor ex{{{.threads = 1}}};
+    TaskGraph g;
+    Trace trace;
+    auto const root      = g.add([&] { spin(50ms); });
+    double const costs[] = {2, 5, 1, 5, 3};
+    for (std::size_t i = 0; i < 5; ++i)
+        g.after(g.add([&, i] { trace(i); }, {.cost = costs[i]}), root);
+    g.after(g.add([&] { trace(9); }, {.priority = -1, .cost = 0}), root);
+    ex.wait(ex.submit(std::move(g)));
+    EXPECT_EQ(trace.order, (std::vector<std::size_t>{9, 1, 3, 4, 0, 2}));
+}
+
+// a worker group's queue: the other group's thread takes the cheapest under its cap, the owner
+//  the costliest
+TEST(Executor, cheapestUnderTheCapToOthers)
+{
+    // group 0's thread busy first, so group 1's thread meets group 0's queue whole
+    Executor ex{{{.threads = 1}, {.threads = 1, .also = {0}, .also_cost = 2.5}}};
+    std::mutex m;
+    std::vector<std::pair<double, std::size_t>> taken; // cost, group of the thread
+    thread_local std::size_t mine = 9;
+    TaskGraph g;
+    auto const hold = g.add([&] { mine = 0, spin(100ms); }, {.group = 0, .cost = 100});
+    auto const wake = g.add([&] { mine = 1; }, {.group = 1});
+    for (double const cost : {3.0, 1.0, 4.0, 2.0})
+    {
+        auto const t = g.add(
+            [&, cost] {
+                spin(20ms);
+                std::scoped_lock lock{m};
+                taken.emplace_back(cost, mine);
+            },
+            {.group = 0, .cost = cost});
+        g.after(t, wake);
+    }
+    std::ignore = hold;
+    ex.wait(ex.submit(std::move(g)));
+    ASSERT_EQ(taken.size(), 4u);
+    for (auto const& [cost, by] : taken)
+    {
+        if (by == 1)
+        {
+            EXPECT_LE(cost, 2.5) << "group 1's thread took " << cost;
+        }
+    }
+    // group 1's thread, idle while group 0's spins: the cheapest first, then the next under its
+    //  cap; group 0's the costly ones
+    EXPECT_EQ(taken[0], (std::pair<double, std::size_t>{1.0, 1}));
+    EXPECT_EQ(taken[1], (std::pair<double, std::size_t>{2.0, 1}));
+    EXPECT_EQ(taken[2].second, 0u);
+    EXPECT_EQ(taken[3].second, 0u);
 }
 
 // main tasks and polls on the calling thread, group tasks never

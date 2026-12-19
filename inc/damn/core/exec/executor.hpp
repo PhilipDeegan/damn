@@ -5,7 +5,9 @@
 // while the calling thread drives them (wait, progress): it runs the tasks only it may (main:
 // MPI under Threads::funneled) and polls (a poll re-run until done), and blocks between polls
 // instead of spinning. A group without threads runs its tasks on the calling thread, in priority
-// order: the synchronous reference. doc/core/exec/executor.md
+// order: the synchronous reference. Among tasks of a priority, a group's threads take the most
+// costly first, another group's threads (also) the least: back to their own work soon.
+// doc/core/exec/executor.md
 
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
 
@@ -18,9 +20,11 @@
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <iterator>
+#include <limits>
 #include <memory>
 #include <mutex>
-#include <queue>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -47,6 +51,9 @@ struct TaskSpec
     int priority      = 0; // lower first
     std::size_t group = 0; // Runs::group: the Executor's group
     Runs runs         = Runs::group;
+    // estimated, any unit (one a graph): among a priority's tasks its group's threads take the
+    //  most costly first (the tail short), another group's threads the least (WorkerGroup::also)
+    double cost = 0;
 };
 
 class TaskGraph
@@ -80,8 +87,10 @@ struct WorkerGroup
 {
     std::size_t threads = 1; // 0: its tasks on the calling thread
     int nice            = 0; // added to its threads' OS niceness (Linux): above 0 yields the cores
-    // other groups whose tasks its threads take when its own queue is empty, in this order
+    // other groups whose tasks its threads take when its own queue is empty, in this order: the
+    //  least costly of their most urgent priority, if at most also_cost
     std::vector<std::size_t> also{};
+    double also_cost = std::numeric_limits<double>::infinity();
 };
 
 class Executor
@@ -124,16 +133,25 @@ private:
     struct Item
     {
         int priority;
+        double cost;
         std::uint64_t seq; // ties: submission order
         std::shared_ptr<RunState> run;
         TaskGraph::Id task;
-
-        bool operator<(Item const& o) const // std::priority_queue: the top is the largest
+    };
+    // the first: the lowest priority, the most costly of it, the first submitted
+    struct ItemOrder
+    {
+        bool operator()(Item const& a, Item const& b) const
         {
-            return std::tie(priority, seq) > std::tie(o.priority, o.seq);
+            return std::tuple{a.priority, -a.cost, a.seq} < std::tuple{b.priority, -b.cost, b.seq};
         }
     };
-    using Queue = std::priority_queue<Item>;
+    using Queue = std::set<Item, ItemOrder>;
+    // under m_: q's first item into item, removed; false if none
+    static bool take_first_(Queue& q, Item& item);
+    // under m_: the least costly item of q's most urgent priority into item, removed, if at most
+    //  max_cost; false if none
+    static bool take_cheapest_(Queue& q, double max_cost, Item& item);
 
     struct Group
     {
@@ -194,6 +212,8 @@ inline TaskGraph::Id TaskGraph::add(std::function<void()> fn, TaskSpec const spe
 {
     if (spec.runs == Runs::poll)
         throw std::invalid_argument("damn::core::TaskGraph::add: a poll by add_poll");
+    if (!(spec.cost >= 0) or spec.cost == std::numeric_limits<double>::infinity())
+        throw std::invalid_argument("damn::core::TaskGraph::add: cost finite, 0 or above");
     tasks_.push_back({.fn = std::move(fn), .spec = spec});
     return tasks_.size() - 1;
 }
@@ -381,10 +401,9 @@ inline bool Executor::poll_round_(std::unique_lock<std::mutex>& lock)
 
 inline bool Executor::run_main_(std::unique_lock<std::mutex>& lock)
 {
-    if (main_.empty())
+    Item item{};
+    if (!take_first_(main_, item))
         return false;
-    auto const item = main_.top();
-    main_.pop();
     ++item.run->running;
     lock.unlock();
     run_task_(item.run, item.task);
@@ -434,7 +453,7 @@ inline void Executor::finish_(RunPtr const& run, TaskGraph::Id const task, std::
 inline void Executor::ready_(RunPtr const& run, TaskGraph::Id const task)
 {
     auto const& spec = run->graph.tasks_[task].spec;
-    Item const item{spec.priority, seq_++, run, task};
+    Item const item{spec.priority, spec.cost, seq_++, run, task};
     if (spec.runs == Runs::poll)
     {
         ++run->running; // until it returns true
@@ -443,10 +462,10 @@ inline void Executor::ready_(RunPtr const& run, TaskGraph::Id const task)
     }
     if (spec.runs == Runs::main or groups_[spec.group]->spec.threads == 0)
     {
-        main_.push(item);
+        main_.insert(item);
         return;
     }
-    groups_[spec.group]->queue.push(item);
+    groups_[spec.group]->queue.insert(item);
     groups_[spec.group]->cv.notify_one();
     for (auto const& g : groups_) // idle threads of groups that also take it
         for (auto const o : g->spec.also)
@@ -454,19 +473,40 @@ inline void Executor::ready_(RunPtr const& run, TaskGraph::Id const task)
                 g->cv.notify_one();
 }
 
+inline bool Executor::take_first_(Queue& q, Item& item)
+{
+    if (q.empty())
+        return false;
+    item = q.extract(q.begin()).value();
+    return true;
+}
+
+inline bool Executor::take_cheapest_(Queue& q, double const max_cost, Item& item)
+{
+    if (q.empty())
+        return false;
+    auto const p = q.begin()->priority;
+    // past the most urgent priority's last (least costly) item
+    auto const end = p == std::numeric_limits<int>::max()
+                         ? q.end()
+                         : q.lower_bound(Item{.priority = p + 1,
+                                              .cost     = std::numeric_limits<double>::infinity(),
+                                              .seq      = 0,
+                                              .run      = nullptr,
+                                              .task     = 0});
+    auto const it  = std::prev(end);
+    if (it->cost > max_cost)
+        return false;
+    item = q.extract(it).value();
+    return true;
+}
+
 inline bool Executor::take_(std::size_t const g, Item& item)
 {
-    auto take = [&](Queue& q) {
-        if (q.empty())
-            return false;
-        item = q.top();
-        q.pop();
-        return true;
-    };
-    if (take(groups_[g]->queue))
+    if (take_first_(groups_[g]->queue, item))
         return true;
     for (auto const o : groups_[g]->spec.also)
-        if (take(groups_[o]->queue))
+        if (take_cheapest_(groups_[o]->queue, groups_[g]->spec.also_cost, item))
             return true;
     return false;
 }
