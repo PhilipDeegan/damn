@@ -108,6 +108,16 @@ struct LevelPlan
     std::vector<std::pair<int, std::vector<std::size_t>>> from{};
     std::shared_ptr<void> device{}; // device_refine.hpp's item pieces table (GPU builds), kept
     std::shared_ptr<void> device_fields{}; // device_field_refine.hpp's table (GPU builds), kept
+    // the work fanned out (core::fan_out), on first use: refine, per local fine patch with
+    //  targets its targets and local pieces (plan order: a patch's resources written by its task
+    //  only); coarsen, the local pieces
+    struct FineWork
+    {
+        std::vector<std::size_t> targets{}, pieces{};
+    };
+    std::vector<FineWork> by_fine{};
+    std::vector<std::size_t> local_pieces{};
+    bool work_built = false;
 };
 
 template<std::size_t dim>
