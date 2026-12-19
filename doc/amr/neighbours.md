@@ -20,6 +20,14 @@ fills a ghost.
 Every rank makes the same links for a pair of patches, in level order, so their pieces come in
 the same order.
 
+## Subgraphs
+
+`subgraph(n, keep)`: the links from `src` into `dst` for which `keep(dst, src)`, no plans. A copy
+over it moves between those patches only: a cluster's stages run ahead of the rest of the level,
+reading only its own patches' values (other patches' ghosts left as they were). Both ends of a
+transfer make its pieces from their links, so `keep` must be alike on every rank: a function of
+the patches (boxes, ids), not of what a rank holds.
+
 ## Plans
 
 What moves where for a given set of resources is planned on first use and kept in the

@@ -8,7 +8,8 @@
 
 #include "damn/amr/hierarchy.hpp"
 
-#include <algorithm>
+#include "mkn/kul/limits.hpp"
+
 #include <cmath>
 #include <concepts>
 #include <cstddef>
@@ -92,7 +93,7 @@ public:
     }
     void restore(TimeRefinementState const& s)
     {
-        levels_.resize(std::max(levels_.size(), s.dt_max.size()));
+        levels_.resize(mkn::kul::max_of(levels_.size(), s.dt_max.size()));
         for (std::size_t ln = 0; ln < s.dt_max.size(); ++ln)
             levels_[ln].dt_max = s.dt_max[ln];
         last_finest_ = s.last_finest;
@@ -103,8 +104,8 @@ public:
     void advance(Hierarchy<dim, Lattice> const& h, auto& hooks, double const t, double const dt)
     {
         ratio_ = options_.time_ratio > 0 ? options_.time_ratio : h.ratio;
-        if (levels_.size() < static_cast<std::size_t>(std::max(h.max_levels, 1)))
-            levels_.resize(static_cast<std::size_t>(std::max(h.max_levels, 1)));
+        if (levels_.size() < static_cast<std::size_t>(mkn::kul::max_of(h.max_levels, 1)))
+            levels_.resize(static_cast<std::size_t>(mkn::kul::max_of(h.max_levels, 1)));
         auto& l0         = levels_[0];
         l0.sim_time      = t;
         level0_advanced_ = false;
@@ -148,7 +149,7 @@ private:
                             double const time_remaining, double const dt_bound)
     {
         auto& l  = levels_[static_cast<std::size_t>(ln)];
-        l.dt_max = std::min(dt_bound, l.dt_max * options_.grow_dt);
+        l.dt_max = mkn::kul::min_of(dt_bound, l.dt_max * options_.grow_dt);
 
         bool const steps_remaining = ln == 0 ? !level0_advanced_ : l.step < l.max_steps;
         if (steps_remaining)
@@ -161,8 +162,8 @@ private:
                 l.max_steps = l.step + n;
             if (ln > 0 and can_be_refined_(h, ln))
             {
-                auto const interval = std::max(options_.regrid_interval, 1);
-                l.max_steps         = std::max(l.max_steps, interval);
+                auto const interval = mkn::kul::max_of(options_.regrid_interval, 1);
+                l.max_steps         = mkn::kul::max_of(l.max_steps, interval);
                 auto regrids        = l.max_steps / interval;
                 if (l.max_steps % interval)
                     ++regrids;
@@ -197,11 +198,12 @@ private:
             time_remaining     = end_time - l.sim_time;
             if (last_finest_ < ln) // new since the last regrid: bounded by the coarser level
             {
-                l.dt_max = std::min(coarse.dt_actual, coarse.dt_actual / ratio_);
+                l.dt_max = mkn::kul::min_of(coarse.dt_actual, coarse.dt_actual / ratio_);
                 if (can_be_refined_(h, ln))
-                    l.dt_max = std::min(
-                        l.dt_max, time_remaining
-                                      / static_cast<double>(std::max(options_.regrid_interval, 1)));
+                    l.dt_max = mkn::kul::min_of(
+                        l.dt_max,
+                        time_remaining
+                            / static_cast<double>(mkn::kul::max_of(options_.regrid_interval, 1)));
                 last_finest_ = ln;
             }
         }

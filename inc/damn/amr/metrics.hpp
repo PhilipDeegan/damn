@@ -11,6 +11,8 @@
 #include "damn/amr/hierarchy.hpp"
 #include "damn/amr/topology.hpp"
 
+#include "mkn/kul/limits.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -117,7 +119,7 @@ metrics(Hierarchy<dim, Lattice> const& h, Topology const& t, int const reach,
                                          + std::to_string(p.rank) + " outside the topology");
             auto const cells = p.box.size();
             m.cells += cells;
-            m.smallest_patch = std::min(m.smallest_patch, cells);
+            m.smallest_patch = mkn::kul::min_of(m.smallest_patch, cells);
             m.weight[p.rank] += weighted ? weights[ln][i] : static_cast<double>(cells);
 
             auto const grown = core::grow(p.box, reach);

@@ -55,6 +55,15 @@ profile:
         tst/damn/mpi/test_mpi_clustering.cpp
         tst/damn/mpi/test_mpi_scope_timing.cpp
 
+# work modes on mock fields (etc/bench/mpi/copy_overlap.cpp: whole_patch vs
+#  distance_first_overlaps), built on request: mkn build -p bench_damn_mpi -x res/mkn/mpi -dKO
+- name: bench_damn_mpi
+  inc: .
+  self: damn_mpi
+  mode: none
+  main: etc/bench/mpi/copy_overlap.cpp
+  out: bench_damn_mpi
+
 # HDF5 through HighFive v3.3.0 (header only, fetched), over damn_mpi: needs an MPI compiler and a
 # parallel HDF5 the settings can find, e.g. -x res/mkn/mpi
 - name: damn_hdf5
@@ -90,6 +99,7 @@ profile:
         tst/damn/amr/test_partition.cpp
         tst/damn/amr/test_keep_partition.cpp
         tst/damn/amr/test_decompose.cpp
+        tst/damn/amr/test_cartesian.cpp
         tst/damn/amr/test_estimate.cpp
         tst/damn/amr/test_regrid.cpp
         tst/damn/amr/test_inter_level.cpp
@@ -105,6 +115,7 @@ profile:
         tst/damn/core/exec/test_thread_pool_sync.cpp
         tst/damn/core/exec/test_execution_model.cpp
         tst/damn/core/exec/test_work_graph.cpp
+        tst/damn/core/exec/test_executor.cpp
 
 # clang-tidy report (.clang-tidy) over the core tests and the damn headers they include, needs
 # clang-tidy on PATH

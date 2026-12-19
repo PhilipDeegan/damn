@@ -12,11 +12,13 @@
 #include "damn/amr/hierarchy.hpp"
 #include "damn/amr/topology.hpp"
 
+#include "mkn/kul/limits.hpp"
+
 #include <algorithm>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -27,7 +29,7 @@
 
 namespace damn::amr
 {
-inline constexpr std::size_t not_local = std::numeric_limits<std::size_t>::max();
+inline constexpr std::size_t not_local = mkn::kul::max_v<std::size_t>;
 
 template<std::size_t dim>
 struct Link
@@ -56,6 +58,14 @@ same_names(std::vector<std::string> const& names)
     for (auto const& name : names)
         pairs.push_back({name, name});
     return pairs;
+}
+
+// same_names("Bx", "rho")
+MKN_KUL_FN_SIG_RET std::vector<ResourcePair>
+same_names(std::convertible_to<std::string> auto const&... names)
+    requires(sizeof...(names) > 0)
+{
+    return {ResourcePair{names, names}...};
 }
 
 enum class Region : std::uint8_t {
@@ -95,9 +105,10 @@ struct Plan
     Region region = Region::Ghosts;
     std::vector<Piece<dim>> pieces{};
     std::vector<Piece<dim>> outgoing{};
-    std::vector<std::byte> buffer{}; // local sums/maxes, kept between copies
+    std::vector<std::byte> buffer{}; // local pieces' values (sums, maxes, released), kept
     std::map<int, std::vector<std::byte>> sent{}, received{}; // per peer rank, kept as well
-    std::shared_ptr<void> device{}; // device_copy.hpp's pieces table (GPU builds), kept as well
+    std::shared_ptr<void> device{};    // device_copy.hpp's pieces table (GPU builds), kept as well
+    std::shared_ptr<void> in_flight{}; // mpi/copy.hpp's per peer schedule (mpi::Copy), kept as well
 
     // per other rank sending me pieces (rank order): their indices in pieces, in plan order
     std::vector<std::pair<int, std::vector<std::size_t>>> from{};
@@ -114,7 +125,7 @@ template<std::size_t dim>
 struct Neighbours
 {
     // a tuple: found by a tuple of references (std::less<>), the pairs not copied per copy
-    using PlanKey = std::tuple<Region, std::vector<ResourcePair>>;
+    using PlanKey = std::tuple<Region, std::vector<ResourcePair>, std::size_t>; // + its slot
 
     int level = 0;
     int rank  = 0;
@@ -125,7 +136,9 @@ struct Neighbours
     // other ranks' patches near mine, in level order, with all their links: I send them what
     // the links to my patches give, the others decide which image of a point fills a ghost
     std::vector<std::pair<Patch<dim>, std::vector<Link<dim>>>> remote{};
-    std::map<PlanKey, Plan<dim>, std::less<>> plans{}; // copy.hpp's, by region and resources
+    // copy.hpp's, by region, resources and slot (mpi::Copy's lane: copies of the same in flight
+    //  together each their own buffers and schedule)
+    std::map<PlanKey, Plan<dim>, std::less<>> plans{};
 };
 
 
@@ -194,6 +207,30 @@ template<std::size_t dim>
 MKN_KUL_FN_SIG_RET bool is_current(Neighbours<dim> const& n, Level<dim> const& level)
 {
     return n.level == level.number and n.built_on == level.patches;
+}
+
+// n's links from a patch src into a patch dst for which keep(dst, src) (amr::Patch's), no plans:
+//  copies between some patches only (a cluster's). keep alike on every rank, as both ends of a
+//  transfer make its pieces from the links
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET Neighbours<dim> subgraph(Neighbours<dim> const& n, auto const& keep)
+{
+    Neighbours<dim> sub{n.level, n.rank, n.reach, n.built_on, n.local, {}, {}, {}};
+    auto const kept = [&](Patch<dim> const& dst, std::vector<Link<dim>> const& links) {
+        std::vector<Link<dim>> out;
+        for (auto const& link : links)
+            if (keep(dst, link.patch))
+                out.push_back(link);
+        return out;
+    };
+    sub.of.reserve(n.of.size());
+    for (std::size_t i = 0; i < n.of.size(); ++i)
+        sub.of.push_back(kept(n.local[i], n.of[i]));
+    for (auto const& [patch, links] : n.remote)
+        if (auto out = kept(patch, links);
+            std::ranges::any_of(out, [](auto const& l) { return l.local != not_local; }))
+            sub.remote.emplace_back(patch, std::move(out));
+    return sub;
 }
 
 // the farthest any local patch's data has to come from

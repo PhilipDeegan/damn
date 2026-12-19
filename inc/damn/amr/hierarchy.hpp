@@ -12,6 +12,7 @@
 #include "damn/amr/lattice.hpp"
 #include "damn/amr/partition.hpp"
 
+#include "mkn/kul/limits.hpp"
 #include "mkn/kul/std/array.hpp"
 
 #include <algorithm>
@@ -285,7 +286,7 @@ MKN_KUL_FN_SIG_RET std::vector<core::Box<int, dim>> chop(core::Box<int, dim> con
             auto const k = static_cast<int>(rest % n[i]);
             rest /= n[i];
             b.lower[i] = box.lower[i] + k * size[i];
-            b.upper[i] = std::min(b.lower[i] + size[i] - 1, box.upper[i]);
+            b.upper[i] = mkn::kul::min_of(b.lower[i] + size[i] - 1, box.upper[i]);
         }
         boxes.push_back(b);
     }
@@ -312,12 +313,15 @@ chop_evenly(core::Box<int, dim> const& box, std::array<int, dim> const& size,
             throw std::runtime_error("damn::amr::chop_evenly: size < 1");
         auto const width = box.upper[i] - box.lower[i] + 1;
         auto const units = (width + granularity - 1) / granularity;
-        auto const hint  = std::max(1, (2 * size[i] + granularity) / (2 * granularity)); // round
-        auto const most = std::max(hint, static_cast<int>(chop_size_slack * size[i] / granularity));
+        auto const hint
+            = mkn::kul::max_of(1, (2 * size[i] + granularity) / (2 * granularity)); // round
+        auto const most
+            = mkn::kul::max_of(hint, static_cast<int>(chop_size_slack * size[i] / granularity));
         auto const nearest = (2 * units + hint) / (2 * hint);               // round(units / hint)
         auto const least   = (smallest[i] + granularity - 1) / granularity; // in units
-        auto const n       = std::max(1, std::min(std::max(nearest, (units + most - 1) / most),
-                                                  least > 0 ? units / least : units));
+        auto const n       = mkn::kul::max_of(
+            1, mkn::kul::min_of(mkn::kul::max_of(nearest, (units + most - 1) / most),
+                                least > 0 ? units / least : units));
         for (int k = 0; k < n; ++k)
             cuts[i].push_back(box.lower[i] // ceil(k units / n)
                               + granularity
@@ -430,7 +434,7 @@ owned_elsewhere(Hierarchy<dim, Lattice> const& h, int const ln, core::Box<int, d
     auto const distance = [](Box_t const& b, Point_t const& c) {
         int d = 0;
         for (std::size_t i = 0; i < dim; ++i)
-            d += std::max({0, b.lower[i] - c[i], c[i] - b.upper[i]});
+            d += mkn::kul::max_of(0, b.lower[i] - c[i], c[i] - b.upper[i]);
         return d;
     };
 

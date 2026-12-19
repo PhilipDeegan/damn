@@ -16,6 +16,8 @@
 #include "damn/amr/metrics.hpp"
 #include "damn/amr/topology.hpp"
 
+#include "mkn/kul/limits.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -141,7 +143,7 @@ namespace detail
             }
             double busiest = 0.;
             for (; !heap.empty(); heap.pop())
-                busiest = std::max(busiest, heap.top().first);
+                busiest = mkn::kul::max_of(busiest, heap.top().first);
             out[r] = busiest / threads.efficiency;
         }
         return out;
@@ -235,7 +237,7 @@ MKN_KUL_FN_SIG_RET Estimate estimate(Hierarchy<dim, Lattice> const& h, Topology 
                                  coarse_shifts, false, t, costs);
         }
         for (std::size_t r = 0; r < n_ranks; ++r)
-            e.time = std::max(e.time, e.compute[r] + e.exchange[r]);
+            e.time = mkn::kul::max_of(e.time, e.compute[r] + e.exchange[r]);
         out.step += substeps * e.time;
         substeps *= h.ratio;
         out.levels.push_back(std::move(e));
@@ -271,7 +273,8 @@ MKN_KUL_FN_SIG_RET Estimate estimate(Hierarchy<dim, Lattice> const& h, Topology 
             }
         }
         for (std::size_t r = 0; r < n_ranks; ++r)
-            out.detached = std::max(out.detached, std::max(total[r] - far[r], far[r]));
+            out.detached
+                = mkn::kul::max_of(out.detached, mkn::kul::max_of(total[r] - far[r], far[r]));
     }
     return out;
 }

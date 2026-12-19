@@ -14,7 +14,7 @@ TEST(DeviceFieldRefine, theBlendInTimeRoundsOneWay)
     EXPECT_EQ(damn::amr::detail::interpolate(1. / 3, .1, .51), 0.21433333333333335);
 }
 
-#if DAMN_HAVE_GPU
+#if DAMN_HAVE_MKN_GPU
 
 #include "damn/core/exec/kernels.hpp" // IWYU pragma: keep (gpu::Vec_t)
 #include "damn/core/memory/box_span.hpp"
@@ -25,6 +25,8 @@ TEST(DeviceFieldRefine, theBlendInTimeRoundsOneWay)
 #include "damn/amr/topology.hpp"
 
 #include "tst/damn/amr/toy.hpp"
+
+#include "mkn/kul/limits.hpp"
 
 #include <array>
 #include <bit>
@@ -247,7 +249,7 @@ TEST(DeviceFieldRefine, theDeviceGivesTheHostsBits)
                             plan->device_fields.get());
                         EXPECT_EQ(table and table->usable, device);
                         if (table)
-                            waves = std::max(waves, table->waves.size());
+                            waves = mkn::kul::max_of(waves, table->waves.size());
                     }
                 };
                 run.template operator()<true>();
@@ -329,7 +331,7 @@ TEST(DeviceFieldRefine, needsAGpuBuild)
     GTEST_SKIP() << "no GPU in this build";
 }
 
-#endif // DAMN_HAVE_GPU
+#endif // DAMN_HAVE_MKN_GPU
 
 int main(int argc, char** argv)
 {

@@ -7,6 +7,7 @@
 
 #include "damn/core/def.hpp"
 #include "damn/core/def/damn_config.hpp"
+#include "damn/core/def/detail/mkn_gpu.hpp"
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/box_spans.hpp"
 #include "damn/core/geometry/point.hpp"
@@ -17,6 +18,7 @@
 #include "damn/amr/cell_item_data.hpp"
 #include "damn/amr/cell_items.hpp"
 #include "damn/amr/copy.hpp"
+#include "damn/amr/copy_dao.hpp"
 #include "damn/amr/level_data.hpp"
 #include "damn/amr/level_map.hpp"
 #include "damn/amr/neighbours.hpp"
@@ -561,8 +563,8 @@ template<std::size_t dim, bool items, typename CoarseLD, typename FineLD, typena
 void detail::with_any_resource(CoarseLD& coarse_ld, FineLD& fine_ld, std::string const& name,
                                Fn&& fn)
 {
-    // a rank without patches of one level still plans the other's sends: that level's
-    //  resources from its prototype (two patch data types: the names differ)
+    // a rank without patches of one level still plans the other's sends: the other level's
+    //  resources, else a prototype's (two patch data types: the names differ)
     auto const try_in = [&](auto& ld) {
         auto* const any = any_patch_data(ld);
         if (!any)
@@ -583,7 +585,11 @@ void detail::with_any_resource(CoarseLD& coarse_ld, FineLD& fine_ld, std::string
                 throw std::runtime_error("damn::amr::inter_level: " + name + " is not BoxData");
         });
     };
-    if (!try_in(fine_ld) and !try_in(coarse_ld))
+    // a level with patches first: a prototype's resources may be views of nothing (a tiled
+    //  field's untiled temporaries, leased on the patches only)
+    auto const with_patches = [&](auto& ld) { return !ld.data.empty() and try_in(ld); };
+    if (!with_patches(fine_ld) and !with_patches(coarse_ld) and !try_in(fine_ld)
+        and !try_in(coarse_ld))
         throw std::runtime_error("damn::amr::inter_level: no resource " + name);
 }
 
@@ -828,7 +834,7 @@ void detail::check_local(LevelPlan<dim> const& plan)
                 "damn::amr::inter_level: patches of other ranks, damn::mpi's refine/coarsen");
 }
 
-#if !DAMN_HAVE_GPU
+#if !DAMN_HAVE_MKN_GPU
 template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD, typename Op>
 std::vector<bool> const& detail::refine_items_on_device(LevelPlan<dim>&, Access const&, CoarseLD&,
                                                         FineLD&, Op&)
