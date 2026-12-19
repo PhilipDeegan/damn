@@ -90,7 +90,9 @@ auto all_gather_spans(std::span<T const> const values, Comm const& comm)
     auto const l = detail::layout(counts);
     std::vector<T> out(l.total);
     mpi::all_gatherv(values.data(), values.size(), out.data(), l.counts, l.displs, comm.mpi());
-    return mkn::kul::owned_span_set<T, int>(std::move(out), counts);
+    // MPI's counts are ints, never negative: the span set's sizes unsigned
+    std::vector<std::size_t> const sizes(counts.begin(), counts.end());
+    return mkn::kul::owned_span_set<T>(std::move(out), sizes);
 }
 
 template<typename T>
