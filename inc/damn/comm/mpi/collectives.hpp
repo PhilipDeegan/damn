@@ -10,9 +10,9 @@
 #include "damn/comm/mpi/mpi_header.hpp"
 
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
+#include "mkn/kul/limits.hpp"
 
 #include <cstddef>
-#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -122,7 +122,7 @@ inline MPI_Op detail::op(Op const op)
 inline int detail::count(std::size_t const n, int const per)
 {
     auto const c = n * static_cast<std::size_t>(per);
-    if (c > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+    if (c > static_cast<std::size_t>(mkn::kul::max_v<int>))
         throw std::runtime_error("damn::comm::mpi: a message over MPI's int count");
     return static_cast<int>(c);
 }

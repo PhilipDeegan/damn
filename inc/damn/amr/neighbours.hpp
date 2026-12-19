@@ -12,12 +12,13 @@
 #include "damn/amr/hierarchy.hpp"
 #include "damn/amr/topology.hpp"
 
+#include "mkn/kul/limits.hpp"
+
 #include <algorithm>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <map>
 #include <memory>
 #include <stdexcept>
@@ -28,7 +29,7 @@
 
 namespace damn::amr
 {
-inline constexpr std::size_t not_local = std::numeric_limits<std::size_t>::max();
+inline constexpr std::size_t not_local = mkn::kul::max_v<std::size_t>;
 
 template<std::size_t dim>
 struct Link

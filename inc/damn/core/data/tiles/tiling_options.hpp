@@ -3,6 +3,8 @@
 
 #include "damn/core/one_of.hpp"
 
+#include "mkn/kul/limits.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cstddef>
@@ -56,7 +58,7 @@ struct TilingOptions
         std::size_t from = 0;
         while (from <= names.size())
         {
-            auto const to   = std::min(names.find(',', from), names.size());
+            auto const to   = mkn::kul::min_of(names.find(',', from), names.size());
             auto const name = names.substr(from, to - from);
             auto const d    = name == "x" ? 0 : name == "y" ? 1 : name == "z" ? 2 : 3;
             if (d == 3 or axes[d])
@@ -121,7 +123,8 @@ inline std::vector<std::size_t> tile_lengths(TilingCount const& count, std::size
                                              std::size_t const step, std::size_t const axis)
 {
     auto const units = length / step;
-    auto const n = std::clamp<std::size_t>(count.counts[axis], 1, std::max<std::size_t>(units, 1));
+    auto const n
+        = std::clamp<std::size_t>(count.counts[axis], 1, mkn::kul::max_of<std::size_t>(units, 1));
     std::vector<std::size_t> lengths(n, units / n * step);
     for (std::size_t i = 0; i < units % n; ++i)
         lengths[i] += step;
@@ -151,8 +154,8 @@ inline std::vector<std::size_t> tile_lengths(TilingOptions const& opts, std::siz
         return {length};
 
     auto const round_up        = [&](auto const v) { return (v + step - 1) / step * step; };
-    std::size_t const max_size = std::max(step, opts.max_tile_size / step * step);
-    std::size_t const min_size = std::min(max_size, round_up(opts.min_tile_size));
+    std::size_t const max_size = mkn::kul::max_of(step, opts.max_tile_size / step * step);
+    std::size_t const min_size = mkn::kul::min_of(max_size, round_up(opts.min_tile_size));
     std::vector<std::size_t> sizes;
     std::size_t rem = length;
     while (rem > max_size)

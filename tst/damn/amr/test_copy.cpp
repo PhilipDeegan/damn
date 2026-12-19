@@ -7,6 +7,8 @@
 
 #include "tst/damn/amr/toy.hpp"
 
+#include "mkn/kul/limits.hpp"
+
 #include "gtest/gtest.h"
 
 #include <algorithm>
@@ -245,7 +247,7 @@ TEST_P(BorderOps, maxIsTheLargestOfEveryPatchImageCoveringAPoint)
             double max = 0;
             for (auto const& [img, b] : imgs)
                 if (isIn(p, b))
-                    max = std::max(max, img.id + 1.);
+                    max = mkn::kul::max_of(max, img.id + 1.);
             EXPECT_EQ(value(f, patch.box, p), max) << "patch " << patch.id << " " << p;
         });
     });

@@ -13,13 +13,13 @@
 
 #include "mkn/gpu.hpp"
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
+#include "mkn/kul/limits.hpp"
 #include "mkn/kul/span.hpp"
 
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 #include <list>
 #include <optional>
 #include <stdexcept>
@@ -58,7 +58,7 @@ public:
     explicit SwapSpace(mkn::kul::SpanSet<T> swap = {},
                        std::size_t const align   = default_align(spec))
         : swap_{std::move(swap)}
-        , align_{(std::max)(align, alignof(T))} // at least the values' own
+        , align_{mkn::kul::max_of(align, alignof(T))} // at least the values' own
     {
         if (align_ % alignof(T))
             throw std::invalid_argument("SwapSpace: align not a multiple of the values'");
@@ -127,13 +127,13 @@ private:
     // a + b, std::length_error past std::size_t
     static std::size_t add_(std::size_t const a, std::size_t const b)
     {
-        if (b > (std::numeric_limits<std::size_t>::max)() - a)
+        if (b > mkn::kul::max_v<std::size_t> - a)
             throw std::length_error("SwapSpace: a size past std::size_t");
         return a + b;
     }
     static std::size_t bytes_(std::size_t const n)
     {
-        if (n > (std::numeric_limits<std::size_t>::max)() / sizeof(T))
+        if (n > mkn::kul::max_v<std::size_t> / sizeof(T))
             throw std::length_error("SwapSpace: a size past std::size_t");
         return n * sizeof(T);
     }
@@ -202,8 +202,8 @@ void host_wave(std::vector<SpanMove<T>> const& wave)
     for (auto const& m : wave)
         total += m.to.size() * sizeof(T);
     auto const workers = ThreadPool::n_pools * ThreadPool::threads_per_pool;
-    auto const target
-        = (std::max)(min_chunk, (total / (std::max)(workers, std::size_t{1})) / line * line);
+    auto const target  = mkn::kul::max_of(
+        min_chunk, (total / mkn::kul::max_of(workers, std::size_t{1})) / line * line);
     for (auto const& m : wave)
     {
         auto* to         = reinterpret_cast<std::byte*>(m.to.data());
@@ -218,11 +218,11 @@ void host_wave(std::vector<SpanMove<T>> const& wave)
         while (at < bytes)
         {
             // to the next cache line edge of the destination past target
-            auto end = (std::min)(bytes, at + target);
+            auto end = mkn::kul::min_of(bytes, at + target);
             if (end < bytes)
             {
                 auto const addr = reinterpret_cast<std::uintptr_t>(to + end);
-                end             = (std::min)(bytes, end + (line - addr % line) % line);
+                end             = mkn::kul::min_of(bytes, end + (line - addr % line) % line);
             }
             chunks.push_back({to + at, from + at, end - at, false});
             at = end;

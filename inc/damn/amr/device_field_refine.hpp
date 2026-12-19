@@ -21,6 +21,8 @@
 #include "damn/amr/inter_level.hpp" // IWYU pragma: keep (declares what this defines; detail::Side)
 #include "damn/amr/neighbours.hpp"
 
+#include "mkn/kul/limits.hpp"
+
 #include <algorithm>
 #include <concepts>
 #include <cstddef>
@@ -199,7 +201,7 @@ namespace detail
                 return false;
             for (auto const& q : out)
                 if (q.at == p.at and overlap(q.box, p.box))
-                    p.wave = (std::max)(p.wave, q.wave + 1);
+                    p.wave = mkn::kul::max_of(p.wave, q.wave + 1);
             out.push_back(p);
         }
         // by wave, stable: plan order within one; each piece's first point in its wave

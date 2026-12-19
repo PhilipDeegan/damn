@@ -9,6 +9,7 @@
 #include "damn/core/geometry/box.hpp"
 
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
+#include "mkn/kul/limits.hpp"
 #include "mkn/kul/span.hpp"
 
 #include <algorithm>
@@ -20,7 +21,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <queue>
@@ -77,7 +77,7 @@ struct WorkGraphSetup
 struct WorkerRange
 {
     std::size_t first = 1;
-    std::size_t count = std::numeric_limits<std::size_t>::max();
+    std::size_t count = mkn::kul::max_v<std::size_t>;
 };
 
 // the workers graphs run on: the calling thread (worker 0) and threads started once, each waiting
@@ -136,10 +136,10 @@ private:
     WorkerRange clipped_(WorkerRange const r) const
     {
         auto const n     = threads_.size();
-        auto const first = (std::max)(r.first, std::size_t{1});
+        auto const first = mkn::kul::max_of(r.first, std::size_t{1});
         if (first > n)
             return {first, 0};
-        return {first, (std::min)(r.count, n - first + 1)};
+        return {first, mkn::kul::min_of(r.count, n - first + 1)};
     }
     static bool& in_run_() // the calling thread runs a job (a worker's, or a run's caller)
     {
@@ -264,7 +264,7 @@ inline bool cut_axis(std::span<double const> const marginal, std::size_t const i
                      int const min_item, auto& before, auto& out)
 {
     int const n = static_cast<int>(marginal.size()), k = static_cast<int>(items);
-    int const shortest = std::max(1, min_item);
+    int const shortest = mkn::kul::max_of(1, min_item);
     out.clear();
     if (k < 2 or n - (k - 1) * gap < k * shortest)
         return false;
@@ -280,8 +280,8 @@ inline bool cut_axis(std::span<double const> const marginal, std::size_t const i
             double const share = before[n] * (i + 1) / k;
             int const cut = static_cast<int>(std::lower_bound(before.begin(), before.end(), share)
                                              - before.begin());
-            end           = std::min(std::max(cut - gap / 2, at + shortest),
-                                     n - (k - 1 - i) * (gap + shortest));
+            end                = mkn::kul::min_of(mkn::kul::max_of(cut - gap / 2, at + shortest),
+                                                  n - (k - 1 - i) * (gap + shortest));
         }
         if (end - at < shortest)
             return false;
@@ -427,7 +427,7 @@ void WorkGraph<dim, Allocator_t>::build_(std::span<Box_t const> const boxes,
     for (std::size_t b = 0; b < boxes.size(); ++b)
         for (double const v : weight(b))
             total += v;
-    double const share = total / static_cast<double>(std::max<std::size_t>(1, workers));
+    double const share = total / static_cast<double>(mkn::kul::max_of<std::size_t>(1, workers));
     for (std::size_t g = 0; g < groups; ++g)
     {
         auto const [lo, hi]    = group(g);
@@ -498,11 +498,12 @@ void WorkGraph<dim, Allocator_t>::cut_box(std::size_t const b, Box_t const& box,
     cuts.fill(1);
     auto const fits = [&](std::size_t const a, std::size_t const k) {
         int const gap = gap_cells(setup, a == dim - 1);
-        return static_cast<int>(k) * std::max(1, gap) + static_cast<int>(k - 1) * gap <= shape[a];
+        return static_cast<int>(k) * mkn::kul::max_of(1, gap) + static_cast<int>(k - 1) * gap
+               <= shape[a];
     };
     if (items > 1 and setup.cut == Cut::slabs)
     {
-        std::size_t const a = std::min(setup.axis, dim - 1);
+        std::size_t const a = mkn::kul::min_of(setup.axis, dim - 1);
         cuts[a]             = items;
         while (cuts[a] > 1 and !fits(a, cuts[a]))
             --cuts[a];
@@ -618,7 +619,7 @@ template<std::size_t dim, typename Allocator_t>
 void WorkGraph<dim, Allocator_t>::run(auto&& fn)
 {
     using Fn_t                   = std::remove_reference_t<decltype(fn)>;
-    std::uint32_t constexpr none = std::numeric_limits<std::uint32_t>::max();
+    std::uint32_t constexpr none = mkn::kul::max_v<std::uint32_t>;
     for (std::size_t i = 0; i < pieces.size(); ++i)
         counters_[i] = waits[i];               // before the workers are released
     ready_.assign(first.begin(), first.end()); // a heap already

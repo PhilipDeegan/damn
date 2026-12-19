@@ -19,6 +19,7 @@
 #include "damn/amr/copy_dao.hpp"
 
 #include "mkn/gpu.hpp"
+#include "mkn/kul/limits.hpp"
 
 #include <algorithm>
 #include <concepts>
@@ -417,8 +418,10 @@ namespace detail
             for (auto k = begin + 1; k < end; ++k)
                 for (std::size_t d = 0; d < dim; ++d)
                 {
-                    g.bounds.lower[d] = std::min(g.bounds.lower[d], pieces[order[k]].box.lower[d]);
-                    g.bounds.upper[d] = std::max(g.bounds.upper[d], pieces[order[k]].box.upper[d]);
+                    g.bounds.lower[d]
+                        = mkn::kul::min_of(g.bounds.lower[d], pieces[order[k]].box.lower[d]);
+                    g.bounds.upper[d]
+                        = mkn::kul::max_of(g.bounds.upper[d], pieces[order[k]].box.upper[d]);
                 }
             bool own_added = false;
             for (auto k = begin; k < end; ++k)
@@ -473,7 +476,7 @@ namespace detail
     }
 
     // sums: from 0 the contributions in fold_sums' order, maxes: from the destination's own
-    //  value, std::max's (the first unless less than the next)
+    //  value, max_of's (the first unless less than the next)
     template<Arrival arrival, std::size_t dim>
     void fold_borders(DeviceTable<dim>& table)
     {

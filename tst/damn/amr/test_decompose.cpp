@@ -5,6 +5,8 @@
 #include "damn/amr/partition.hpp"
 #include "damn/amr/topology.hpp"
 
+#include "mkn/kul/limits.hpp"
+
 #include "gtest/gtest.h"
 
 #include <algorithm>
@@ -439,7 +441,7 @@ namespace
                             continue;
                         auto const x  = cell[d] + s * extent[d];
                         auto const lo = coarse.lower[d] - grow, up = coarse.upper[d] + grow;
-                        best = std::min(best, x < lo ? lo - x : (x > up ? x - up : 0));
+                        best = mkn::kul::min_of(best, x < lo ? lo - x : (x > up ? x - up : 0));
                     }
                     in = best == 0;
                 }

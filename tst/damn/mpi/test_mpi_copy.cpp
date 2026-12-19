@@ -15,6 +15,8 @@
 
 #include "tst/damn/amr/toy.hpp"
 
+#include "mkn/kul/limits.hpp"
+
 #include "gtest/gtest.h"
 
 #include <algorithm>
@@ -203,7 +205,7 @@ TEST_P(MpiBorders, maxIsTheLargestOfEveryPatchImageCoveringAPoint)
             double max = 0;
             for (auto const& [img, b] : imgs)
                 if (isIn(p, b))
-                    max = std::max(max, img.id + 1.);
+                    max = mkn::kul::max_of(max, img.id + 1.);
             EXPECT_EQ(value(data.Bx, patch.box, p), max) << "patch " << patch.id << " " << p;
         });
     });
@@ -299,7 +301,7 @@ TEST_P(MpiLeaving, releasedAtDoneGivesWhatCopyGives)
         auto const& x = a.ld.data[i].domain.items;
         auto const& y = b.ld.data[i].domain.items;
         EXPECT_EQ(x.size(), y.size()) << i; // every rank on to the sum below
-        for (std::size_t k = 0; k < (std::min)(x.size(), y.size()); ++k)
+        for (std::size_t k = 0; k < mkn::kul::min_of(x.size(), y.size()); ++k)
         {
             EXPECT_EQ(x[k].cell, y[k].cell) << i << " " << k;
             EXPECT_EQ(x[k].origin, y[k].origin) << i << " " << k;

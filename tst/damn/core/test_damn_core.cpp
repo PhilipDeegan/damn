@@ -7,6 +7,7 @@
 #include "tst/damn/core/geometry/test_box_fixtures.hpp"
 
 #include "mkn/kul/dao/fn.hpp"
+#include "mkn/kul/limits.hpp"
 
 #include "gtest/gtest.h"
 
@@ -138,7 +139,7 @@ TEST(DamnCore, scratch_gives_its_slot_back_when_it_cannot_grow)
 {
     using Slots      = damn::core::detail::ScratchSlots<damn::MinimizingVector<double>>;
     auto const depth = Slots::mine().depth;
-    EXPECT_ANY_THROW(damn::core::Scratch<double>{std::numeric_limits<std::size_t>::max()});
+    EXPECT_ANY_THROW(damn::core::Scratch<double>{mkn::kul::max_v<std::size_t>});
     EXPECT_EQ(Slots::mine().depth, depth);
     {
         damn::core::Scratch<double> s{8};

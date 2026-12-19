@@ -15,6 +15,7 @@
 #include "damn/amr/partition.hpp"
 #include "damn/amr/topology.hpp"
 
+#include "mkn/kul/limits.hpp"
 #include "mkn/kul/std/array.hpp"
 
 #include <algorithm>
@@ -68,21 +69,23 @@ namespace detail
     {
         auto const& shape = in.shape;
         auto const given  = [&](auto const& v) {
-            auto const s = v.empty() ? std::array<int, dim>{}
-                                     : cartesian::as_cells(
-                                           v[std::min(static_cast<std::size_t>(ln), v.size() - 1)]);
+            auto const s
+                = v.empty() ? std::array<int, dim>{}
+                            : cartesian::as_cells(
+                                  v[mkn::kul::min_of(static_cast<std::size_t>(ln), v.size() - 1)]);
             return s[0] > 0 ? std::optional{s} : std::nullopt;
         };
         auto const whole = [&](std::array<int, dim> s) {
             if (ln > 0)
                 for (std::size_t d = 0; d < dim; ++d)
-                    s[d] = std::max(r, s[d] / r * r);
+                    s[d] = mkn::kul::max_of(r, s[d] / r * r);
             return s;
         };
         auto const rest    = whole(cartesian::as_cells(
-            shape.per_level.empty() ? shape.largest
-                                    : shape.per_level[std::min(static_cast<std::size_t>(ln),
-                                                               shape.per_level.size() - 1)]));
+            shape.per_level.empty()
+                ? shape.largest
+                : shape.per_level[mkn::kul::min_of(static_cast<std::size_t>(ln),
+                                                   shape.per_level.size() - 1)]));
         auto const coupled = given(shape.coupled);
         auto const edge    = given(shape.edge);
         return {rest, coupled ? whole(*coupled) : rest, edge ? whole(*edge) : rest,
@@ -131,9 +134,9 @@ namespace detail
             for (auto const& b : boxes)
                 for (std::size_t d = 0; d < dim; ++d)
                 {
-                    lower_[d] = std::min(lower_[d], b.lower[d]);
-                    upper[d]  = std::max(upper[d], b.upper[d]);
-                    bin_[d]   = std::max(bin_[d], b.shape()[d]);
+                    lower_[d] = mkn::kul::min_of(lower_[d], b.lower[d]);
+                    upper[d]  = mkn::kul::max_of(upper[d], b.upper[d]);
+                    bin_[d]   = mkn::kul::max_of(bin_[d], b.shape()[d]);
                 }
             for (std::size_t d = 0; d < dim; ++d)
                 n_[d] = (upper[d] - lower_[d]) / bin_[d] + 1;
@@ -297,7 +300,7 @@ namespace detail
         {
             std::size_t k = 1;
             for (std::size_t d = 0; d < dim; ++d)
-                k *= static_cast<std::size_t>((std::max)(1, box.shape()[d] / b));
+                k *= static_cast<std::size_t>(mkn::kul::max_of(1, box.shape()[d] / b));
             n += k;
         }
         return n;
@@ -307,7 +310,7 @@ namespace detail
     template<std::size_t dim>
     int root_block_min(Decompose<dim> const& in)
     {
-        return (std::max)(1, static_cast<int>(*std::ranges::max_element(in.shape.smallest)));
+        return mkn::kul::max_of(1, static_cast<int>(*std::ranges::max_element(in.shape.smallest)));
     }
 
     // cut_partition's block on level ln: a refined level's in whole coarser cells; level 0's
@@ -317,7 +320,7 @@ namespace detail
                   std::vector<core::Box<int, dim>> const& patches)
     {
         if (ln > 0)
-            return (std::max)(r, in.block / r * r);
+            return mkn::kul::max_of(r, in.block / r * r);
         int b = in.block;
         while (b > root_block_min(in) and blocks_in(patches, b) < in.topology.ranks.size())
             --b;
