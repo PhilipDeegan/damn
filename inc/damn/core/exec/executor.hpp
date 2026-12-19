@@ -126,6 +126,9 @@ public:
     //  ready, no waiting
     void progress();
 
+    // whether this thread is the one driving it (wait, progress: the constructing thread)
+    MKN_KUL_FN_SIG_RET bool drives() const { return std::this_thread::get_id() == caller_; }
+
     // between polls with nothing else to do, the calling thread blocks up to this
     std::chrono::microseconds poll_interval{100};
 

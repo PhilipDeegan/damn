@@ -1,4 +1,5 @@
 #include "damn/core/exec/executor.hpp"
+#include "damn/core/exec/fan_out.hpp"
 
 #include "gtest/gtest.h"
 
@@ -129,6 +130,45 @@ TEST(Executor, cheapestUnderTheCapToOthers)
     EXPECT_EQ(taken[1], (std::pair<double, std::size_t>{2.0, 1}));
     EXPECT_EQ(taken[2].second, 0u);
     EXPECT_EQ(taken[3].second, 0u);
+}
+
+// fan_out: every k once, on the installed executor's workers in chunks; in order without one
+TEST(Executor, fanOutRunsEachOnce)
+{
+    std::vector<std::atomic<int>> hits(1000);
+    std::mutex m;
+    std::vector<std::thread::id> ids;
+    auto const each = [&](std::size_t const k) {
+        hits[k].fetch_add(1);
+        std::scoped_lock lock{m};
+        ids.push_back(std::this_thread::get_id());
+    };
+    {
+        Executor ex{{{.threads = 4}}};
+        fan_out_to() = {.executor = &ex, .group = 0, .tasks = 16};
+        bool met     = false;
+        fan_out(hits.size(), each, [&] { met = true; });
+        fan_out_to() = {};
+        EXPECT_TRUE(met);
+    }
+    for (auto const& h : hits)
+        EXPECT_EQ(h.load(), 1);
+    std::sort(ids.begin(), ids.end());
+    EXPECT_GT(std::unique(ids.begin(), ids.end()) - ids.begin(), 1); // more than one thread
+
+    Trace trace;
+    fan_out(5, [&](std::size_t const k) { trace(k); }); // none installed: in order, here
+    EXPECT_EQ(trace.order, (std::vector<std::size_t>{0, 1, 2, 3, 4}));
+
+    Executor ex{{{.threads = 2}}};
+    fan_out_to() = {.executor = &ex, .group = 0, .tasks = 4};
+    EXPECT_THROW(fan_out(8,
+                         [](std::size_t const k) {
+                             if (k == 5)
+                                 throw std::runtime_error("k 5");
+                         }),
+                 std::runtime_error);
+    fan_out_to() = {};
 }
 
 // main tasks and polls on the calling thread, group tasks never
