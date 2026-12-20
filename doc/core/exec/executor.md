@@ -51,7 +51,8 @@ tasks after it and is rethrown by `wait` once the run's running tasks have ended
 Wake-ups are what a thread costs between tasks (a futex each, contended when many sleep on one):
 the calling thread is told only when a task its innermost `wait` waits for finishes, a main task
 or poll is ready, or a run fails, not on every task; a readied task wakes a worker only if one
-sleeps and none is already told. A `wait` counts its tasks not done, so it knows it is done
+sleeps and none is already told, and a submitted graph wakes as many as its ready tasks can keep
+busy, every sleeper in one call when it can use them all. A `wait` counts its tasks not done, so it knows it is done
 without scanning them; a nested `wait` takes over any it shares with an outer one.
 
 ## Fan out

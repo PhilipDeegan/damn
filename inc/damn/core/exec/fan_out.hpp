@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <type_traits>
 #include <utility>
 
 namespace damn::core
@@ -63,20 +64,31 @@ void fan_out(std::size_t const n, auto&& fn, auto&& meanwhile)
         return;
     }
     auto const tasks = to.tasks ? std::min(n, to.tasks) : n;
+    // what the tasks share, in this frame (waited for below): each task captures it and its
+    //  number only, 16 bytes, which std::function keeps without allocating
+    using Fn = std::remove_reference_t<decltype(fn)>;
+    struct Shared
+    {
+        Fn* op;
+        std::size_t n, tasks;
+        std::atomic<std::uint64_t>* busy;
+    };
+    Shared const shared{&fn, n, tasks, to.busy_ns};
     TaskGraph graph;
+    graph.reserve(tasks);
     for (std::size_t t = 0; t < tasks; ++t)
         graph.add(
-            [&fn, from = n * t / tasks, last = n * (t + 1) / tasks, busy = to.busy_ns] {
-                auto const t0 = busy ? std::chrono::steady_clock::now()
-                                     : std::chrono::steady_clock::time_point{};
-                for (auto k = from; k < last; ++k)
-                    fn(k);
-                if (busy)
-                    busy->fetch_add(static_cast<std::uint64_t>(
-                                        std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                            std::chrono::steady_clock::now() - t0)
-                                            .count()),
-                                    std::memory_order_relaxed);
+            [s = &shared, t] {
+                auto const t0 = s->busy ? std::chrono::steady_clock::now()
+                                        : std::chrono::steady_clock::time_point{};
+                for (auto k = s->n * t / s->tasks; k < s->n * (t + 1) / s->tasks; ++k)
+                    (*s->op)(k);
+                if (s->busy)
+                    s->busy->fetch_add(static_cast<std::uint64_t>(
+                                           std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                               std::chrono::steady_clock::now() - t0)
+                                               .count()),
+                                       std::memory_order_relaxed);
             },
             {.group = to.group});
     auto const run           = to.executor->submit(std::move(graph));

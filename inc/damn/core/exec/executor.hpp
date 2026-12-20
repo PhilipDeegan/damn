@@ -62,6 +62,7 @@ public:
     using Id = std::size_t;
 
     Id add(std::function<void()> fn, TaskSpec spec = {});
+    void reserve(std::size_t const n) { tasks_.reserve(n); }
     // on the calling thread, until poll() returns true
     Id add_poll(std::function<bool()> poll, int priority = 0);
     // task once dep is done
@@ -170,11 +171,12 @@ private:
     // under m_: the next item of group g's threads (its queue, then those it also takes)
     bool take_(std::size_t g, Item& item);
     using RunPtr = std::shared_ptr<RunState>;
-    // under m_: task's dependencies met: queued where it runs; true if the calling thread's
-    //  (a main task or a poll)
-    bool ready_(RunPtr const& run, TaskGraph::Id task);
-    // under m_: one of group g's sleeping threads told to wake, if one sleeps untold
-    void wake_(Group& g);
+    // under m_: task's dependencies met: queued where it runs, a worker woken unless !wake (the
+    //  caller wakes them, wake_ by count); true if the calling thread's (a main task or a poll)
+    bool ready_(RunPtr const& run, TaskGraph::Id task, bool wake = true);
+    // under m_: up to n of group g's sleeping threads told to wake, those not told yet: all at
+    //  once (one futex call) when n covers them
+    void wake_(Group& g, std::size_t n = 1);
     // task ran (or failed; ran: counted running): its successors nearer, the calling thread told
     //  if it waits for it, has work, or the run failed
     void finish_(RunPtr const& run, TaskGraph::Id task, std::exception_ptr error, bool ran = true);
@@ -314,9 +316,20 @@ inline auto Executor::submit(TaskGraph graph) -> Run
     for (std::size_t i = 0; i < tasks.size(); ++i)
         state.waiting[i] = tasks[i].deps;
     std::scoped_lock lock{m_};
+    std::vector<std::size_t> queued(groups_.size(), 0); // per group, the tasks it may take
     for (std::size_t i = 0; i < tasks.size(); ++i)
-        if (state.waiting[i] == 0)
-            ready_(run.state_, i);
+        if (state.waiting[i] == 0 and !ready_(run.state_, i, /*wake=*/false)
+            and tasks[i].spec.runs == Runs::group)
+        {
+            ++queued[tasks[i].spec.group];
+            for (std::size_t g = 0; g < groups_.size(); ++g)
+                if (std::ranges::find(groups_[g]->spec.also, tasks[i].spec.group)
+                    != groups_[g]->spec.also.end())
+                    ++queued[g];
+        }
+    for (std::size_t g = 0; g < groups_.size(); ++g)
+        if (queued[g] > 0)
+            wake_(*groups_[g], queued[g]);
     return run;
 }
 
@@ -483,7 +496,7 @@ inline void Executor::finish_(RunPtr const& run, TaskGraph::Id const task, std::
         main_cv_.notify_all();
 }
 
-inline bool Executor::ready_(RunPtr const& run, TaskGraph::Id const task)
+inline bool Executor::ready_(RunPtr const& run, TaskGraph::Id const task, bool const wake)
 {
     auto const& spec = run->graph.tasks_[task].spec;
     Item const item{spec.priority, spec.cost, seq_++, run, task};
@@ -499,21 +512,31 @@ inline bool Executor::ready_(RunPtr const& run, TaskGraph::Id const task)
         return true;
     }
     groups_[spec.group]->queue.insert(item);
-    wake_(*groups_[spec.group]);
-    for (auto const& g : groups_) // idle threads of groups that also take it
-        for (auto const o : g->spec.also)
-            if (o == spec.group)
-                wake_(*g);
+    if (wake)
+    {
+        wake_(*groups_[spec.group]);
+        for (auto const& g : groups_) // idle threads of groups that also take it
+            for (auto const o : g->spec.also)
+                if (o == spec.group)
+                    wake_(*g);
+    }
     return false;
 }
 
-inline void Executor::wake_(Group& g)
+inline void Executor::wake_(Group& g, std::size_t const n)
 {
-    if (g.idle > g.waking)
+    auto const untold = g.idle > g.waking ? g.idle - g.waking : 0;
+    if (untold == 0 or n == 0)
+        return;
+    if (n >= untold)
     {
-        ++g.waking;
-        g.cv.notify_one();
+        g.waking = g.idle;
+        g.cv.notify_all();
+        return;
     }
+    g.waking += n;
+    for (std::size_t i = 0; i < n; ++i)
+        g.cv.notify_one();
 }
 
 inline bool Executor::take_first_(Queue& q, Item& item)
