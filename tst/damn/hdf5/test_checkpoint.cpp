@@ -1,8 +1,8 @@
 // damn::hdf5 checkpoints: a level's resources by name, written then read back into fresh patch
 // data on the same patches: a C ordered field through its box_span (in place) with its ghosts
 // (its checkpoint_box), an x fastest one through value() (staged) on its domain only, items
-// through their columns (resized, then in place); ranks without patches take part. Any number
-// of ranks
+// through their columns (resized, then in place), a column of a type HDF5 has none for as its
+// bytes (raw); ranks without patches take part. Any number of ranks
 
 #include "damn/core/geometry/box_spans.hpp"
 #include "damn/core/memory/box_span.hpp"
@@ -92,17 +92,42 @@ inline void resize_columns(Particles& p, std::size_t const n)
     p.items.resize(n);
 }
 
+// a value of 6 bytes, no HDF5 type: written raw
+struct Bytes6
+{
+    std::array<std::uint16_t, 3> w;
+    bool operator==(Bytes6 const&) const = default;
+};
+struct RawColumns
+{
+    std::vector<Bytes6> v;
+};
+inline void for_each_column(RawColumns& r, auto&& fn)
+{
+    fn("w", mkn::kul::StridedSpan<Bytes6>{r.v.data(), r.v.size(), sizeof(Bytes6)});
+}
+inline void for_each_column(RawColumns const& r, auto&& fn)
+{
+    fn("w", mkn::kul::StridedSpan<Bytes6 const>{r.v.data(), r.v.size(), sizeof(Bytes6)});
+}
+inline void resize_columns(RawColumns& r, std::size_t const n)
+{
+    r.v.resize(n);
+}
+
 struct CheckpointData
 {
     CField E;
     Field B{{true, false}}; // x fastest: staged
     Particles parts;
+    RawColumns raw;
 };
 inline void for_each_resource(CheckpointData& d, auto&& fn)
 {
     fn("E", d.E);
     fn("B", d.B);
     fn("parts", d.parts);
+    fn("raw", d.raw);
 }
 } // namespace toy
 
@@ -139,6 +164,9 @@ namespace
         for (std::uint32_t i = 0; i < 2 * p.id + 1; ++i)
             d.parts.items.push_back(
                 {{p.box.lower[0] + int(i), p.box.lower[1]}, {int(i), -int(i)}, p.id});
+        for (std::uint16_t i = 0; i < p.id + 2; ++i)
+            d.raw.v.push_back(
+                {{static_cast<std::uint16_t>(p.id), i, static_cast<std::uint16_t>(0xffff - i)}});
     }
 
     void round_trip(int const n_patches)
@@ -154,7 +182,7 @@ namespace
             owners.push_back((n_patches - 1 - k) % size);
         }
         auto const level = amr::make_level(1, boxes, owners);
-        std::vector<std::string> const names{"E", "B", "parts"};
+        std::vector<std::string> const names{"E", "B", "parts", "raw"};
 
         {
             auto ld = amr::allocate(level, rank, allocate_one);
@@ -194,6 +222,7 @@ namespace
                 EXPECT_EQ(d.parts.items[j].origin[1], 0); // not a column: not read
                 EXPECT_EQ(d.parts.items[j].from_patch, p.id);
             }
+            EXPECT_EQ(d.raw.v, expect.raw.v); // bit for bit
         }
 
         // other patches than written: refused

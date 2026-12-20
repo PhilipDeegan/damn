@@ -18,9 +18,11 @@
 
 #include "damn/hdf5/level_table.hpp"
 
+#include "mkn/kul/for.hpp"
 #include "mkn/kul/span/set.hpp"
 #include "mkn/kul/strided_span.hpp"
 
+#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -98,8 +100,35 @@ namespace detail
             return 'l';
         else if constexpr (std::is_same_v<U, std::uint64_t>)
             return 'L';
+        else if constexpr (is_raw<U>) // its bytes: the schema adds their count
+            return 'r';
         else
             static_assert(sizeof(U) == 0, "damn::hdf5::checkpoint: no type code");
+    }
+
+    // a raw column's values as any type of their size: what a rank without the column's own
+    //  type writes as (it creates the dataset all the same)
+    template<std::size_t N>
+    struct RawBytes
+    {
+        std::array<std::uint8_t, N> bytes;
+    };
+    std::size_t constexpr static max_raw_bytes = 16;
+
+    // fn.template operator()<RawBytes<bytes>>()
+    void with_raw(std::size_t const bytes, auto&& fn)
+    {
+        bool found = false;
+        mkn::kul::for_N<max_raw_bytes>([&](auto i) {
+            if (i + 1 == bytes)
+            {
+                fn.template operator()<RawBytes<i + 1>>();
+                found = true;
+            }
+        });
+        if (!found)
+            throw std::runtime_error("damn::hdf5::checkpoint: a raw column of "
+                                     + std::to_string(bytes) + " bytes");
     }
 
     // fn.template operator()<T>() for the type of code
@@ -120,7 +149,7 @@ namespace detail
     }
 
     // what a resource is written as: "b<type>" (BoxData values), or "c" then "<type><name>;"
-    //  per column
+    //  per column, a raw one's "r<bytes>:<name>;"
     template<std::size_t dim>
     MKN_KUL_FN_SIG_RET std::string schema_of(auto& resource)
     {
@@ -129,7 +158,10 @@ namespace detail
         {
             std::string s = "c";
             for_each_column(resource, [&](std::string_view const name, auto const& span) {
-                s += type_code<typename std::decay_t<decltype(span)>::value_type>();
+                using T = typename std::decay_t<decltype(span)>::value_type;
+                s += type_code<T>();
+                if constexpr (is_raw<std::remove_cv_t<T>>)
+                    s += std::to_string(sizeof(T)) + ":";
                 s += std::string{name} + ";";
             });
             return s;
@@ -144,6 +176,7 @@ namespace detail
     {
         char type;
         std::string name;
+        std::size_t bytes = 0; // a raw one's
     };
 
     MKN_KUL_FN_SIG_RET inline std::vector<Column> columns_of(std::string const& schema)
@@ -152,7 +185,14 @@ namespace detail
         for (std::size_t i = 1; i < schema.size();)
         {
             auto const end = schema.find(';', i);
-            out.push_back({schema[i], schema.substr(i + 1, end - i - 1)});
+            Column c{schema[i], schema.substr(i + 1, end - i - 1)};
+            if (c.type == 'r')
+            {
+                auto const colon = c.name.find(':');
+                c.bytes          = std::stoul(c.name.substr(0, colon));
+                c.name           = c.name.substr(colon + 1);
+            }
+            out.push_back(std::move(c));
             i = end + 1;
         }
         return out;
@@ -280,6 +320,27 @@ void write_checkpoint(LevelCheckpoint<dim, PatchData> const& c)
             });
         else
             for (auto const& column : detail::columns_of(schema))
+            {
+                if (column.type == 'r')
+                { // as RawBytes of their size
+                    detail::with_raw(column.bytes, [&]<typename B>() {
+                        std::vector<mkn::kul::StridedSpan<B const>> spans;
+                        detail::for_local(c, name, [&](auto, auto, auto& r) {
+                            if constexpr (HasColumns<std::decay_t<decltype(r)>>)
+                                for_each_column(r, [&](std::string_view const n, auto const& span) {
+                                    using S = std::remove_cv_t<
+                                        typename std::decay_t<decltype(span)>::value_type>;
+                                    if constexpr (detail::is_raw<S> and sizeof(S) == sizeof(B))
+                                        if (n == column.name)
+                                            spans.push_back(
+                                                {reinterpret_cast<B const*>(span.data()),
+                                                 span.size(), span.stride});
+                                });
+                        });
+                        write_rows(c.file, path + "/" + column.name, rows, spans);
+                    });
+                    continue;
+                }
                 detail::with_type(column.type, [&]<typename T>() {
                     std::vector<mkn::kul::StridedSpan<T const>> spans;
                     detail::for_local(c, name, [&](auto, auto, auto& r) {
@@ -294,6 +355,7 @@ void write_checkpoint(LevelCheckpoint<dim, PatchData> const& c)
                     });
                     write_rows(c.file, path + "/" + column.name, rows, spans);
                 });
+            }
     }
 }
 
