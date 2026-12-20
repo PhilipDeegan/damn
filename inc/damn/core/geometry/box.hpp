@@ -16,11 +16,13 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <string>
-#include <unordered_map>
+#include <type_traits>
 #include <vector>
 
 
@@ -40,6 +42,9 @@ namespace
             }
     }
 } // namespace
+
+template<typename Type, std::size_t dim>
+struct BoxPieces;
 
 template<typename Type, std::size_t dim>
 struct Box
@@ -151,8 +156,10 @@ struct Box
     }
 
 
-    std::vector<Box> remove(Box const& that) const;
-    std::vector<Box> remove_all(auto&&... them) const;
+    // this less that: at most 2 * dim disjoint boxes, on the stack, in a fixed order (per
+    //  direction the slab below that, then above it, the rest narrowed to it along that
+    //  direction): every rank and run agrees on it
+    BoxPieces<Type, dim> remove(Box const& that) const DAMN_ALL;
     Box merge(Box const& that) const;
     Box remove_edge(Box const& that) const;
 };
@@ -160,6 +167,23 @@ struct Box
 
 template<typename T, std::size_t s>
 Box(Point<T, s> lower, Point<T, s> upper) -> Box<T, s>;
+
+
+// a box less another (Box::remove): at most 2 * dim boxes, nothing allocated
+template<typename Type, std::size_t dim>
+struct BoxPieces
+{
+    std::array<Box<Type, dim>, 2 * dim> boxes{};
+    std::size_t n = 0;
+
+    void push_back(Box<Type, dim> const& box) DAMN_ALL { boxes[n++] = box; }
+    MKN_KUL_FN_SIG_RET std::size_t size() const DAMN_ALL { return n; }
+    MKN_KUL_FN_SIG_RET bool empty() const DAMN_ALL { return n == 0; }
+    MKN_KUL_FN_SIG_RET auto* data() const DAMN_ALL { return boxes.data(); }
+    MKN_KUL_FN_SIG_RET auto* begin() const DAMN_ALL { return boxes.data(); }
+    MKN_KUL_FN_SIG_RET auto* end() const DAMN_ALL { return boxes.data() + n; }
+    MKN_KUL_FN_SIG_RET auto& operator[](std::size_t const i) const DAMN_ALL { return boxes[i]; }
+};
 
 
 
@@ -262,104 +286,34 @@ auto& operator<<(std::ostream& os, Box<Type, dim> const& box)
 
 
 template<typename Type, std::size_t dim>
-std::vector<Box<Type, dim>> Box<Type, dim>::remove(Box<Type, dim> const& to_remove) const
+BoxPieces<Type, dim> Box<Type, dim>::remove(Box const& that) const DAMN_ALL
 {
-    using box_t = Box<Type, dim>;
-    using _m    = std::unordered_map<std::uint16_t, std::uint32_t>;
-
-
-    auto const box = *this;
-    auto overlap   = box * to_remove;
-
-    if (not overlap)
-        return std::vector{*this};
-
-
-    auto copy = [](auto cpy, auto const& replace) {
-        for (auto const& [i, v] : replace)
-            cpy[i] = v;
-        return cpy;
-    };
-
-    auto intersection = *overlap;
-
-
-    std::unordered_map<std::string, box_t> boxes;
-
-    if (intersection.lower[0] > box.lower[0])
-        boxes["left"] = Box(box.lower, copy(box.upper, _m{{0, intersection.lower[0] - 1}}));
-    if (intersection.upper[0] < box.upper[0])
-        boxes["right"] = box_t{copy(box.lower, _m{{0, intersection.upper[0] + 1}}), box.upper};
-
-    [[maybe_unused]] Type minx = 0, maxx = 0;
-    if constexpr (dim > 1)
-    {
-        minx = boxes.count("left") > 0 ? intersection.lower[0] : box.lower[0];
-        maxx = boxes.count("right") > 0 ? intersection.upper[0] : box.upper[0];
-
-        if (intersection.lower[1] > box.lower[1])
-            boxes["down"] = box_t{copy(box.lower, _m{{0, minx}}),
-                                  copy(box.upper, _m{{0, maxx}, {1, intersection.lower[1] - 1}})};
-
-        if (intersection.upper[1] < box.upper[1])
-            boxes["up"] = Box(copy(box.lower, _m{{0, minx}, {1, intersection.upper[1] + 1}}),
-                              copy(box.upper, _m{{0, maxx}}));
-    }
-
-    if constexpr (dim > 2)
-    {
-        Type miny = boxes.count("down") > 0 ? intersection.lower[1] : box.lower[1];
-        Type maxy = boxes.count("up") > 0 ? intersection.upper[1] : box.upper[1];
-
-        if (intersection.lower[2] > box.lower[2])
-            boxes["back"] = Box(copy(box.lower, _m{{0, minx}, {1, miny}}),
-                                copy(intersection.lower - 1, _m{{0, maxx}, {1, maxy}}));
-        if (intersection.upper[2] < box.upper[2])
-            boxes["front"] = Box(copy(intersection.upper + 1, _m{{0, minx}, {1, miny}}),
-                                 copy(box.upper, _m{{0, maxx}, {1, maxy}}));
-    }
-
-    std::vector<box_t> remaining;
-    for (auto const& [key, val] : boxes)
-        remaining.emplace_back(val);
-    return remaining;
-}
-
-
-template<typename Type, std::size_t dim>
-std::vector<Box<Type, dim>> Box<Type, dim>::remove_all(auto&&... them) const
-{
-    auto const add_to_vec = [](auto& vec, auto&& res) {
-        for (auto const& r : res)
-            vec.emplace_back(r);
-    };
-
-    auto const&& arr = std::array{them...};
-
-    std::vector<Box<Type, dim>> remaining = this->remove(arr[0]);
-    for (std::uint16_t a = 1; a < arr.size(); ++a)
-    {
-        auto const& to_rm = arr[a];
-        std::vector<Box<Type, dim>> tmp;
-        std::vector<std::size_t> remove;
-
-        for (std::uint16_t r = 0; r < remaining.size(); ++r)
+    BoxPieces<Type, dim> out;
+    auto box = *this;
+    for (std::size_t d = 0; d < dim; ++d)
+        if (that.upper[d] < box.lower[d] or that.lower[d] > box.upper[d])
         {
-            auto const& rem = remaining[r];
-            if (rem * to_rm)
-            {
-                remove.emplace_back(r);
-                add_to_vec(tmp, rem.remove(to_rm));
-            }
+            out.push_back(box); // no overlap
+            return out;
         }
-
-        for (auto it = remove.rbegin(); it != remove.rend(); ++it)
-            remaining.erase(remaining.begin() + *it);
-
-        add_to_vec(remaining, tmp);
+    for (std::size_t d = 0; d < dim; ++d)
+    {
+        if (box.lower[d] < that.lower[d])
+        {
+            auto below     = box;
+            below.upper[d] = that.lower[d] - 1;
+            out.push_back(below);
+            box.lower[d] = that.lower[d];
+        }
+        if (box.upper[d] > that.upper[d])
+        {
+            auto above     = box;
+            above.lower[d] = that.upper[d] + 1;
+            out.push_back(above);
+            box.upper[d] = that.upper[d];
+        }
     }
-
-    return remaining;
+    return out;
 }
 
 
@@ -540,40 +494,102 @@ MKN_KUL_FN_SIG_RET Box<int, dim> coarsen(Box<int, dim> const& box, int const rat
     return Box<int, dim>{floor_div(box.lower, ratio), floor_div(box.upper, ratio)};
 }
 
-// b less cut, as disjoint boxes in a fixed order: per direction the slab below the cut, then the
-//  slab above it, the rest narrowed to the cut along that direction (Box::remove's pieces, in
-//  an order every rank and run agrees on)
-template<std::size_t dim>
-MKN_KUL_FN_SIG_RET std::vector<Box<int, dim>> minus_ordered(Box<int, dim> b,
-                                                            Box<int, dim> const& cut)
-{
-    if (!(b * cut))
-        return {b};
-    std::vector<Box<int, dim>> out;
-    for (std::size_t d = 0; d < dim; ++d)
-    {
-        if (b.lower[d] < cut.lower[d])
-        {
-            auto below     = b;
-            below.upper[d] = cut.lower[d] - 1;
-            out.push_back(below);
-            b.lower[d] = cut.lower[d];
-        }
-        if (b.upper[d] > cut.upper[d])
-        {
-            auto above     = b;
-            above.lower[d] = cut.upper[d] + 1;
-            out.push_back(above);
-            b.upper[d] = cut.upper[d];
-        }
-    }
-    return out;
-}
-
+// fn(piece) per piece of box outside every cut (proj(cut) a box): box less each cut it overlaps
+//  in turn (Box::remove), depth first, so the pieces come in the order removing the cuts one
+//  after another gives; nothing allocated unless a piece goes through more than
+//  detail::RemainingFrames::on_stack cuts (frames past those on the heap, the stack's use bounded).
+//  cuts indexed (cuts[i]); fn returning false stops it: false then
+template<typename Type, std::size_t dim, typename Proj = std::identity>
+bool for_each_remaining(Box<Type, dim> const& box, auto const& cuts, auto&& fn, Proj proj = {});
 
 
 } // namespace damn::core
 
+
+namespace damn::core::detail
+{
+// for_each_remaining's walk: a piece's pieces against a cut, the next to visit, the cut after it
+template<typename Type, std::size_t dim>
+struct RemainingFrame
+{
+    BoxPieces<Type, dim> pieces;
+    std::size_t next = 0, cut = 0;
+};
+
+// the walk's frames, the first on the stack and deeper ones on the heap: stack use bounded
+//  however many cuts a piece goes through, nothing allocated for the first
+template<typename Type, std::size_t dim>
+class RemainingFrames
+{
+public:
+    static constexpr std::size_t on_stack = 16;
+
+    using Frame_t = RemainingFrame<Type, dim>;
+
+    void push(Frame_t const& frame)
+    {
+        if (n < on_stack)
+            near_[n] = frame;
+        else if (n - on_stack < far_.size())
+            far_[n - on_stack] = frame;
+        else
+            far_.push_back(frame);
+        ++n;
+    }
+    void pop() { --n; }
+    MKN_KUL_FN_SIG_RET bool empty() const { return n == 0; }
+    MKN_KUL_FN_SIG_RET Frame_t& top()
+    {
+        return n <= on_stack ? near_[n - 1] : far_[n - 1 - on_stack];
+    }
+
+private:
+    std::array<Frame_t, on_stack> near_{};
+    std::vector<Frame_t> far_;
+    std::size_t n = 0;
+};
+} // namespace damn::core::detail
+
+
+namespace damn::core
+{
+template<typename Type, std::size_t dim, typename Proj>
+bool for_each_remaining(Box<Type, dim> const& box, auto const& cuts, auto&& fn, Proj proj)
+{
+    detail::RemainingFrames<Type, dim> frames;
+    // b from cut i on: its pieces against the first cut it overlaps a frame, else b visited
+    auto const step = [&](Box<Type, dim> const& b, std::size_t i) -> bool {
+        for (; i < std::size(cuts); ++i)
+            if (Box<Type, dim> const cut = proj(cuts[i]); b * cut)
+            {
+                frames.push({b.remove(cut), 0, i + 1});
+                return true;
+            }
+        if constexpr (std::is_void_v<decltype(fn(b))>)
+        {
+            fn(b);
+            return true;
+        }
+        else
+            return fn(b);
+    };
+    if (!step(box, 0))
+        return false;
+    while (!frames.empty())
+    {
+        auto& frame = frames.top();
+        if (frame.next == frame.pieces.size())
+        {
+            frames.pop();
+            continue;
+        }
+        auto const piece = frame.pieces[frame.next++];
+        if (!step(piece, frame.cut)) // after frame's last use: a push may move it
+            return false;
+    }
+    return true;
+}
+} // namespace damn::core
 
 
 #endif

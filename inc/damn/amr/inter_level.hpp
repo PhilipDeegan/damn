@@ -31,6 +31,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -595,20 +596,17 @@ std::vector<core::Box<int, dim>> detail::fine_boxes(LevelRegion const region,
     if (region == LevelRegion::Interior)
         return {domain_box(res, f.box)};
 
-    // periodic images included
-    std::vector<core::Box<int, dim>> boxes{ghost_box(res, f.box)};
-    for (auto const& g : map.fine_built_on)
-        for (auto const& s : map.fine_shifts)
-        {
-            auto const domain = domain_box(res, core::shift(g.box, s));
-            if (!(domain * ghost_box(res, f.box)))
-                continue;
-            std::vector<core::Box<int, dim>> rest;
-            for (auto const& box : boxes)
-                for (auto const& r : box.remove(domain))
-                    rest.push_back(r);
-            boxes = std::move(rest);
-        }
+    // less every fine domain, periodic images included: image k the patch k / shifts, shifted
+    //  by shift k % shifts
+    auto const shifts = map.fine_shifts.size();
+    std::vector<core::Box<int, dim>> boxes;
+    core::for_each_remaining(
+        ghost_box(res, f.box), std::views::iota(std::size_t{0}, map.fine_built_on.size() * shifts),
+        [&](auto const& piece) { boxes.push_back(piece); },
+        [&](std::size_t const k) {
+            return domain_box(
+                res, core::shift(map.fine_built_on[k / shifts].box, map.fine_shifts[k % shifts]));
+        });
     return boxes;
 }
 
