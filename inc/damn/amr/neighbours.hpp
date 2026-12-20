@@ -119,6 +119,9 @@ struct Plan
     std::vector<std::byte const*> sources{}; // per piece, its values for fold_sums (per copy)
     // Leaving: per destination resource, its first piece (cell_items::appended once each)
     std::vector<std::size_t> appended{};
+    // the local pieces per destination patch, plan order: core::fan_out's tasks (pieces of a
+    //  destination overlap at corners, the later's values kept)
+    std::vector<std::vector<std::size_t>> by_dst{};
 };
 
 template<std::size_t dim>

@@ -6,6 +6,7 @@
 
 #include "damn/core/def.hpp"
 #include "damn/core/def/damn_config.hpp"
+#include "damn/core/exec/fan_out.hpp"
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/box_spans.hpp"
 #include "damn/core/geometry/point.hpp"
@@ -632,9 +633,10 @@ auto* row(auto const& span, core::Point<int, dim> const& p)
 template<typename Resources_t>
 void assign(Resources_t const& res, Plan<Resources_t::dim> const& plan)
 {
-    for (auto const& piece : plan.pieces)
-        if (is_local(piece))
-            assign_piece(res, piece);
+    core::fan_out(plan.by_dst.size(), [&](std::size_t const k) {
+        for (auto const i : plan.by_dst[k])
+            assign_piece(res, plan.pieces[i]);
+    });
 }
 
 template<typename Resources_t>
@@ -688,9 +690,11 @@ bool on_device([[maybe_unused]] Copy_t const& in,
 template<typename Resources_t>
 void pack_local(Resources_t const& res, Plan<Resources_t::dim>& plan)
 {
-    for (auto const& piece : plan.pieces)
-        if (is_local(piece))
-            pack_local_piece(res, plan, piece);
+    // each piece its own bytes of the buffer
+    core::fan_out(plan.by_dst.size(), [&](std::size_t const k) {
+        for (auto const i : plan.by_dst[k])
+            pack_local_piece(res, plan, plan.pieces[i]);
+    });
 }
 
 template<typename Resources_t>
@@ -721,18 +725,37 @@ void pack_local_piece(Resources_t const& res, Plan<Resources_t::dim>& plan,
 template<typename Copy_t>
 void unpack_local(Copy_t const& in, Plan<Copy_t::dim>& plan)
 {
-    for (auto const& piece : plan.pieces)
-        if (is_local(piece))
+    core::fan_out(plan.by_dst.size(), [&](std::size_t const k) {
+        for (auto const i : plan.by_dst[k])
         {
-            std::byte const* at = plan.buffer.data() + piece.offset;
-            unpack_piece(in, piece, at);
+            std::byte const* at = plan.buffer.data() + plan.pieces[i].offset;
+            unpack_piece(in, plan.pieces[i], at);
         }
+    });
 }
 
 template<std::size_t dim>
 void finish_plan(Plan<dim>& plan)
 {
     auto const& pieces = plan.pieces;
+
+    {
+        std::vector<std::size_t> at; // a destination's by_dst index + 1
+        for (std::size_t i = 0; i < pieces.size(); ++i)
+        {
+            if (!is_local(pieces[i]))
+                continue;
+            auto const d = pieces[i].dst;
+            if (at.size() <= d)
+                at.resize(d + 1, 0);
+            if (at[d] == 0)
+            {
+                plan.by_dst.emplace_back();
+                at[d] = plan.by_dst.size();
+            }
+            plan.by_dst[at[d] - 1].push_back(i);
+        }
+    }
 
     std::map<int, std::vector<std::size_t>> from;
     for (std::size_t i = 0; i < pieces.size(); ++i)
@@ -805,8 +828,7 @@ void local_sources(Plan<dim>& plan)
 template<typename Resources_t>
 void fold_sums(Resources_t const& res, Plan<Resources_t::dim> const& plan)
 {
-    for (std::size_t g = 0; g < plan.fold_groups.size(); ++g)
-        fold_group(res, plan, g);
+    core::fan_out(plan.fold_groups.size(), [&](std::size_t const g) { fold_group(res, plan, g); });
 }
 
 template<typename Resources_t>
@@ -883,13 +905,17 @@ void fold_group(Resources_t const& res, Plan<Resources_t::dim> const& plan, std:
 template<typename Resources_t>
 void append_items(Resources_t const& res, Plan<Resources_t::dim> const& plan)
 {
-    for (auto const& piece : plan.pieces)
-        if (is_local(piece))
+    core::fan_out(plan.by_dst.size(), [&](std::size_t const k) {
+        for (auto const i : plan.by_dst[k])
+        {
+            auto const& piece = plan.pieces[i];
             src_of<true>(res, piece, [&](auto const& src) {
                 dst_of<true>(res, piece, [&](auto& dst) {
                     cell_items::append_from(dst, src, piece.box, piece.src.shift);
                 });
             });
+        }
+    });
 }
 
 template<typename Resources_t>
