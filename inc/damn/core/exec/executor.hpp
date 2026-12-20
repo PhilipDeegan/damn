@@ -161,16 +161,23 @@ private:
         WorkerGroup spec;
         Queue queue{};
         std::condition_variable cv{};
+        // under m_: threads asleep on cv, and those of them told to wake: a task readied wakes one
+        //  only if one sleeps untold (a notify a task, else every worker's futex a task)
+        std::size_t idle = 0, waking = 0;
     };
 
     void work_(std::size_t g);
     // under m_: the next item of group g's threads (its queue, then those it also takes)
     bool take_(std::size_t g, Item& item);
     using RunPtr = std::shared_ptr<RunState>;
-    // under m_: task's dependencies met: queued where it runs
-    void ready_(RunPtr const& run, TaskGraph::Id task);
-    // task ran (or failed): its successors nearer, the drivers told
-    void finish_(RunPtr const& run, TaskGraph::Id task, std::exception_ptr error);
+    // under m_: task's dependencies met: queued where it runs; true if the calling thread's
+    //  (a main task or a poll)
+    bool ready_(RunPtr const& run, TaskGraph::Id task);
+    // under m_: one of group g's sleeping threads told to wake, if one sleeps untold
+    void wake_(Group& g);
+    // task ran (or failed; ran: counted running): its successors nearer, the calling thread told
+    //  if it waits for it, has work, or the run failed
+    void finish_(RunPtr const& run, TaskGraph::Id task, std::exception_ptr error, bool ran = true);
     // one round of the calling thread's work: true if anything ran or completed
     bool drive_(std::unique_lock<std::mutex>& lock);
     // every pending poll once, by priority: true if any completed
@@ -179,7 +186,8 @@ private:
     bool run_main_(std::unique_lock<std::mutex>& lock);
     // the workers told to stop and joined
     void stop_();
-    void run_task_(RunPtr const& run, TaskGraph::Id task);
+    // skip: its run failed when it was taken (it starts nothing more)
+    void run_task_(RunPtr const& run, TaskGraph::Id task, bool skip);
 
     std::mutex m_{};
     std::condition_variable main_cv_{}; // a completion or a main task ready
@@ -189,6 +197,9 @@ private:
     std::vector<std::thread> threads_{};
     std::uint64_t seq_ = 0;
     bool stopping_     = false;
+    // under m_: per wait in progress (nested: innermost last), its tasks not done; a task's
+    //  RunState::wanted names the wait it counts in
+    std::vector<std::size_t> waits_{};
     std::thread::id caller_{};
 };
 
@@ -201,6 +212,8 @@ struct Executor::RunState
     std::vector<std::atomic<std::uint8_t>> done{};
     std::atomic<std::size_t> n_done = 0;
     std::size_t running             = 0;
+    // under m_: per task, the wait counting it (its depth in Executor::waits_, 0: none)
+    std::vector<std::uint8_t> wanted{};
     std::exception_ptr error{};
 };
 
@@ -297,6 +310,7 @@ inline auto Executor::submit(TaskGraph graph) -> Run
     auto const& tasks = state.graph.tasks_;
     state.waiting.resize(tasks.size());
     state.done = std::vector<std::atomic<std::uint8_t>>(tasks.size());
+    state.wanted.assign(tasks.size(), 0);
     for (std::size_t i = 0; i < tasks.size(); ++i)
         state.waiting[i] = tasks[i].deps;
     std::scoped_lock lock{m_};
@@ -310,16 +324,25 @@ inline void Executor::wait(Run const& run, std::span<TaskGraph::Id const> const 
 {
     if (std::this_thread::get_id() != caller_)
         throw std::logic_error("damn::core::Executor::wait: on the thread that made it");
-    auto& state     = *run.state_;
-    auto const done = [&] {
-        if (state.error)
-            return state.running == 0;
-        for (auto const t : tasks)
-            if (!state.done.at(t).load(std::memory_order_relaxed)) // under m_
-                return false;
-        return true;
-    };
+    auto& state = *run.state_;
     std::unique_lock lock{m_};
+    if (waits_.size() >= 255)
+        throw std::logic_error("damn::core::Executor::wait: nested too deep");
+    waits_.push_back(0);
+    auto const depth = static_cast<std::uint8_t>(waits_.size());
+    for (auto const t : tasks)
+        if (!state.done.at(t).load(std::memory_order_relaxed)) // under m_
+        {
+            // an outer wait's too: this one counts it, done before the outer one goes on
+            if (auto& w = state.wanted[t]; w != depth)
+            {
+                if (w != 0)
+                    --waits_[w - 1];
+                w = depth;
+                ++waits_.back();
+            }
+        }
+    auto const done = [&] { return state.error ? state.running == 0 : waits_.back() == 0; };
     while (!done())
         if (!drive_(lock))
         {
@@ -328,6 +351,11 @@ inline void Executor::wait(Run const& run, std::span<TaskGraph::Id const> const 
             else
                 main_cv_.wait(lock);
         }
+    if (state.error) // its tasks not done (skipped later) count in no later wait
+        for (auto const t : tasks)
+            if (state.wanted[t] == depth)
+                state.wanted[t] = 0;
+    waits_.pop_back();
     if (state.error)
         std::rethrow_exception(state.error);
 }
@@ -389,7 +417,6 @@ inline bool Executor::poll_round_(std::unique_lock<std::mutex>& lock)
             lock.lock();
             if (ok or err)
             {
-                --p.run->running;
                 lock.unlock();
                 finish_(p.run, p.task, err);
                 lock.lock();
@@ -408,20 +435,16 @@ inline bool Executor::run_main_(std::unique_lock<std::mutex>& lock)
     if (!take_first_(main_, item))
         return false;
     ++item.run->running;
+    bool const skip = static_cast<bool>(item.run->error);
     lock.unlock();
-    run_task_(item.run, item.task);
+    run_task_(item.run, item.task, skip);
     lock.lock();
     return true;
 }
 
-inline void Executor::run_task_(RunPtr const& run, TaskGraph::Id const task)
+inline void Executor::run_task_(RunPtr const& run, TaskGraph::Id const task, bool const skip)
 {
     std::exception_ptr err = nullptr;
-    bool skip              = false;
-    {
-        std::scoped_lock lock{m_};
-        skip = static_cast<bool>(run->error); // a failed run starts nothing more
-    }
     if (!skip)
         try
         {
@@ -431,29 +454,36 @@ inline void Executor::run_task_(RunPtr const& run, TaskGraph::Id const task)
         {
             err = std::current_exception();
         }
-    {
-        std::scoped_lock lock{m_};
-        --run->running;
-    }
     finish_(run, task, err);
 }
 
-inline void Executor::finish_(RunPtr const& run, TaskGraph::Id const task, std::exception_ptr error)
+inline void Executor::finish_(RunPtr const& run, TaskGraph::Id const task, std::exception_ptr error,
+                              bool const ran)
 {
+    bool tell = false;
     {
         std::scoped_lock lock{m_};
+        if (ran)
+            --run->running;
         if (error and !run->error)
             run->error = error;
         run->done[task].store(1, std::memory_order_release);
         run->n_done.fetch_add(1, std::memory_order_release);
+        if (auto& w = run->wanted[task]; w != 0)
+        {
+            tell = --waits_[w - 1] == 0;
+            w    = 0;
+        }
         for (auto const n : run->graph.tasks_[task].next)
             if (--run->waiting[n] == 0)
-                ready_(run, n);
+                tell = ready_(run, n) or tell;
+        tell = tell or static_cast<bool>(run->error);
     }
-    main_cv_.notify_all();
+    if (tell)
+        main_cv_.notify_all();
 }
 
-inline void Executor::ready_(RunPtr const& run, TaskGraph::Id const task)
+inline bool Executor::ready_(RunPtr const& run, TaskGraph::Id const task)
 {
     auto const& spec = run->graph.tasks_[task].spec;
     Item const item{spec.priority, spec.cost, seq_++, run, task};
@@ -461,19 +491,29 @@ inline void Executor::ready_(RunPtr const& run, TaskGraph::Id const task)
     {
         ++run->running; // until it returns true
         polls_.push_back(item);
-        return;
+        return true;
     }
     if (spec.runs == Runs::main or groups_[spec.group]->spec.threads == 0)
     {
         main_.insert(item);
-        return;
+        return true;
     }
     groups_[spec.group]->queue.insert(item);
-    groups_[spec.group]->cv.notify_one();
+    wake_(*groups_[spec.group]);
     for (auto const& g : groups_) // idle threads of groups that also take it
         for (auto const o : g->spec.also)
             if (o == spec.group)
-                g->cv.notify_one();
+                wake_(*g);
+    return false;
+}
+
+inline void Executor::wake_(Group& g)
+{
+    if (g.idle > g.waking)
+    {
+        ++g.waking;
+        g.cv.notify_one();
+    }
 }
 
 inline bool Executor::take_first_(Queue& q, Item& item)
@@ -525,12 +565,20 @@ inline void Executor::work_(std::size_t const g)
     while (true)
     {
         Item item{};
-        group.cv.wait(lock, [&] { return stopping_ or take_(g, item); });
+        while (!stopping_ and !take_(g, item))
+        {
+            ++group.idle;
+            group.cv.wait(lock);
+            --group.idle;
+            if (group.waking > 0) // told, or woken anyway: one fewer to tell
+                --group.waking;
+        }
         if (!item.run) // stopped, nothing taken
             return;
         ++item.run->running;
+        bool const skip = static_cast<bool>(item.run->error);
         lock.unlock();
-        run_task_(item.run, item.task);
+        run_task_(item.run, item.task, skip);
         lock.lock();
     }
 }
