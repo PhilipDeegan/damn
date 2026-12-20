@@ -89,7 +89,7 @@ namespace detail
             {
                 if (auto const o = b * c)
                     under.push_back(*o);
-                for (auto const& piece : core::minus_ordered(b, c))
+                for (auto const& piece : b.remove(c))
                     left.push_back(piece);
             }
             rest = std::move(left);
@@ -479,17 +479,11 @@ namespace detail
             //  disjoint because keep takes disjoint owners (a cell goes to the first)
             std::vector<Patch<dim>> above;
             auto const claim = [&](Box_t const& box, Patch<dim> const& p) {
-                std::vector<Box_t> parts{box};
-                for (auto const& a : above)
-                {
-                    std::vector<Box_t> left;
-                    for (auto const& part : parts)
-                        for (auto const& piece : core::minus_ordered(part, a.box))
-                            left.push_back(piece);
-                    parts = std::move(left);
-                }
-                for (auto const& part : parts)
-                    above.push_back({part, p.rank, p.id});
+                // by index: above grows as parts are found, only those before them cut
+                core::for_each_remaining(
+                    box, std::views::iota(std::size_t{0}, above.size()),
+                    [&](Box_t const& part) { above.push_back({part, p.rank, p.id}); },
+                    [&](std::size_t const i) { return above[i].box; });
             };
             auto const in_level = [&](Box_t box) {
                 if (ln > 0)
