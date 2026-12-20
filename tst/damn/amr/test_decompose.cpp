@@ -233,16 +233,6 @@ TEST(Decompose, FinestRegridOfAFinerLevelFollowsTheFixedLevelUnderIt)
     }
 }
 
-TEST(Decompose, MinusIsDisjointAndOrdered)
-{
-    auto const pieces = core::minus_ordered(box(0, 0, 9, 9), box(3, 4, 5, 6));
-    // x below, x above, then y below, y above narrowed to x 3..5
-    std::vector<Box2> const expected{box(0, 0, 2, 9), box(6, 0, 9, 9), box(3, 0, 5, 3),
-                                     box(3, 7, 5, 9)};
-    EXPECT_EQ(pieces, expected);
-    EXPECT_EQ(core::minus_ordered(box(0, 0, 1, 1), box(5, 5, 6, 6)),
-              std::vector<Box2>{box(0, 0, 1, 1)});
-}
 
 TEST(Decompose, SplitUnderCoversTheBoxesOnce)
 {

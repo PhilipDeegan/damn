@@ -34,6 +34,7 @@
 #include <limits>
 #include <map>
 #include <memory>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -774,19 +775,10 @@ std::vector<core::Box<int, dim>> detail::fine_boxes(LevelRegion const region, Pa
     if (region == LevelRegion::Interior)
         return {domain_box(res, f.box)};
 
-    // periodic images included
-    auto const ghost = ghost_box(res, f.box);
-    std::vector<core::Box<int, dim>> boxes{ghost};
-    for (auto const& domain : fines.domain)
-    {
-        if (!(domain * ghost))
-            continue;
-        std::vector<core::Box<int, dim>> rest;
-        for (auto const& box : boxes)
-            for (auto const& r : box.remove(domain))
-                rest.push_back(r);
-        boxes = std::move(rest);
-    }
+    // less every fine domain, periodic images included
+    std::vector<core::Box<int, dim>> boxes;
+    core::for_each_remaining(ghost_box(res, f.box), fines.domain,
+                             [&](auto const& piece) { boxes.push_back(piece); });
     return boxes;
 }
 

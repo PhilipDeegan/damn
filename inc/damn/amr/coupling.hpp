@@ -56,7 +56,7 @@ coupled_region(Hierarchy<dim, Lattice> const& h, int const ln,
         {
             std::vector<Box_t> left;
             for (auto const& part : parts)
-                for (auto const& piece : core::minus_ordered(part, o))
+                for (auto const& piece : part.remove(o))
                     left.push_back(piece);
             parts = std::move(left);
         }
@@ -103,7 +103,7 @@ split_by(std::vector<core::Box<int, dim>> const& boxes,
         {
             if (auto const o = b * c)
                 in.push_back(*o);
-            for (auto const& piece : core::minus_ordered(b, c))
+            for (auto const& piece : b.remove(c))
                 left.push_back(piece);
         }
         rest = std::move(left);

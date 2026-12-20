@@ -52,6 +52,18 @@ struct LevelTable
 
 namespace detail
 {
+    // a type with an HDF5 native type (native_type)
+    template<typename T, typename U = std::remove_cv_t<T>>
+    bool constexpr has_native_type
+        = std::is_same_v<U, double> or std::is_same_v<U, float> or std::is_same_v<U, int>
+          or std::is_same_v<U, std::uint32_t> or std::is_same_v<U, std::int64_t>
+          or std::is_same_v<U, std::uint64_t>;
+
+    // any other trivially copyable type is stored raw: its bytes as they are in memory, a row of
+    //  sizeof(T) uint8 per value (a 2D dataset: rows, bytes)
+    template<typename T>
+    bool constexpr is_raw = !has_native_type<T> and std::is_trivially_copyable_v<T>;
+
     template<typename T>
     MKN_KUL_FN_SIG_RET hid_t native_type()
     {
@@ -76,6 +88,14 @@ namespace detail
     struct MemorySpace
     {
         hid_t id = -1;
+
+        // n raw values of bytes each, stride bytes apart: bytes of each row of stride uint8
+        MemorySpace(std::size_t const n, std::size_t const stride, std::size_t const bytes)
+        {
+            std::array<hsize_t, 2> const extent{n, stride}, start{0, 0}, count{n, bytes};
+            id = H5Screate_simple(2, extent.data(), nullptr);
+            H5Sselect_hyperslab(id, H5S_SELECT_SET, start.data(), nullptr, count.data(), nullptr);
+        }
 
         MemorySpace(std::size_t const n, std::size_t const stride)
         {
@@ -115,6 +135,15 @@ namespace detail
             hsize_t const start = offset, n = count;
             H5Sselect_hyperslab(id, H5S_SELECT_SET, &start, nullptr, &n, nullptr);
         }
+
+        // a raw dataset's: count rows of bytes from offset
+        FileSpace(hid_t const dataset, std::uint64_t const offset, std::size_t const count,
+                  std::size_t const bytes)
+            : id{H5Dget_space(dataset)}
+        {
+            std::array<hsize_t, 2> const start{offset, 0}, n{count, bytes};
+            H5Sselect_hyperslab(id, H5S_SELECT_SET, start.data(), nullptr, n.data(), nullptr);
+        }
         ~FileSpace() { H5Sclose(id); }
         FileSpace(FileSpace const&)            = delete;
         FileSpace& operator=(FileSpace const&) = delete;
@@ -141,18 +170,35 @@ namespace detail
         return region.span.data();
     }
 
+    // a raw column (rows of bytes each, stride apart) as its bytes: H5Dwrite / H5Dread's
+    //  arguments
+    template<typename T>
+    void raw_io(auto&& io, HighFive::DataSet const& ds, std::uint64_t const offset,
+                mkn::kul::StridedSpan<T> const& span, std::size_t const bytes = sizeof(T))
+    {
+        MemorySpace const memory{span.size(), span.stride, bytes};
+        FileSpace const file{ds.getId(), offset, span.size(), bytes};
+        if (io(ds.getId(), H5T_NATIVE_UINT8, memory.id, file.id, H5P_DEFAULT, span.data()) < 0)
+            throw std::runtime_error("damn::hdf5: raw column I/O failed");
+    }
+
     template<typename Span>
     void write_span(HighFive::DataSet const& ds, std::uint64_t const offset, Span const& span)
     {
         using T = typename Span::value_type;
         if (span.size() == 0)
             return;
-        auto const memory = memory_space(span);
-        FileSpace const file{ds.getId(), offset, span.size()};
-        if (H5Dwrite(ds.getId(), native_type<T>(), memory.id, file.id, H5P_DEFAULT,
-                     memory_data(span))
-            < 0)
-            throw std::runtime_error("damn::hdf5::write_rows: H5Dwrite failed");
+        if constexpr (is_raw<T>)
+            raw_io(H5Dwrite, ds, offset, span);
+        else
+        {
+            auto const memory = memory_space(span);
+            FileSpace const file{ds.getId(), offset, span.size()};
+            if (H5Dwrite(ds.getId(), native_type<T>(), memory.id, file.id, H5P_DEFAULT,
+                         memory_data(span))
+                < 0)
+                throw std::runtime_error("damn::hdf5::write_rows: H5Dwrite failed");
+        }
     }
 
     template<typename Span>
@@ -162,12 +208,54 @@ namespace detail
         static_assert(!std::is_const_v<T>);
         if (span.size() == 0)
             return;
-        auto const memory = memory_space(span);
-        FileSpace const file{ds.getId(), offset, span.size()};
-        if (H5Dread(ds.getId(), native_type<T>(), memory.id, file.id, H5P_DEFAULT,
-                    memory_data(span))
-            < 0)
-            throw std::runtime_error("damn::hdf5::read_rows: H5Dread failed");
+        if constexpr (is_raw<T>)
+            raw_io(H5Dread, ds, offset, span);
+        else
+        {
+            auto const memory = memory_space(span);
+            FileSpace const file{ds.getId(), offset, span.size()};
+            if (H5Dread(ds.getId(), native_type<T>(), memory.id, file.id, H5P_DEFAULT,
+                        memory_data(span))
+                < 0)
+                throw std::runtime_error("damn::hdf5::read_rows: H5Dread failed");
+        }
+    }
+
+    // path's dataset of T and dims, created if new: one there of another shape or type is
+    //  refused (writing into it would replace part of each value)
+    template<typename T>
+    MKN_KUL_FN_SIG_RET HighFive::DataSet rows_data_set(h5::HighFiveFile& file,
+                                                       std::string const& path,
+                                                       std::vector<std::size_t> const& dims)
+    {
+        auto const ds = file.create_data_set<T>(path, dims);
+        if (ds.getDimensions() != dims or ds.getDataType() != HighFive::create_datatype<T>())
+            throw std::runtime_error("damn::hdf5: " + path
+                                     + ": already there with another shape or type");
+        return ds;
+    }
+
+    // per local patch in level order its span (rows a LevelRows), write(ds offset, span)
+    void write_patch_rows(std::string const& path, auto const& rows, auto const& spans,
+                          auto&& write)
+    {
+        auto const& [level, rank, table] = rows;
+        std::size_t local                = 0;
+        for (std::size_t k = 0; k < level.patches.size(); ++k)
+        {
+            if (level.patches[k].rank != rank)
+                continue;
+            if (local >= spans.size())
+                throw std::runtime_error("damn::hdf5::write_rows: fewer spans than local patches");
+            auto const& span = spans[local++];
+            if (span.size() != table.rows(k))
+                throw std::runtime_error("damn::hdf5::write_rows: " + path + ": a span of "
+                                         + std::to_string(span.size()) + " for "
+                                         + std::to_string(table.rows(k)) + " rows");
+            write(table.offset(k), span);
+        }
+        if (local != spans.size())
+            throw std::runtime_error("damn::hdf5::write_rows: more spans than local patches");
     }
 
     // a dataset every rank creates, rank 0 fills
@@ -337,25 +425,31 @@ template<typename Span, std::size_t dim>
 void write_rows(h5::HighFiveFile& file, std::string const& path, LevelRows<dim> const& rows,
                 std::vector<Span> const& spans)
 {
-    using T                          = std::remove_cv_t<typename Span::value_type>;
-    auto const& [level, rank, table] = rows;
-    auto const ds                    = file.create_data_set<T>(path, table.total());
-    std::size_t local                = 0;
-    for (std::size_t k = 0; k < level.patches.size(); ++k)
-    {
-        if (level.patches[k].rank != rank)
-            continue;
-        if (local >= spans.size())
-            throw std::runtime_error("damn::hdf5::write_rows: fewer spans than local patches");
-        auto const& span = spans[local++];
-        if (span.size() != table.rows(k))
-            throw std::runtime_error("damn::hdf5::write_rows: " + path + ": a span of "
-                                     + std::to_string(span.size()) + " for "
-                                     + std::to_string(table.rows(k)) + " rows");
-        detail::write_span(ds, table.offset(k), span);
-    }
-    if (local != spans.size())
-        throw std::runtime_error("damn::hdf5::write_rows: more spans than local patches");
+    using T          = std::remove_cv_t<typename Span::value_type>;
+    auto const total = rows.table.total();
+    auto const ds    = [&]() {
+        if constexpr (detail::is_raw<T>)
+            return detail::rows_data_set<std::uint8_t>(file, path, {total, sizeof(T)});
+        else
+            return detail::rows_data_set<T>(file, path, {total});
+    }();
+    detail::write_patch_rows(path, rows, spans, [&](std::uint64_t const offset, auto const& span) {
+        detail::write_span(ds, offset, span);
+    });
+}
+
+// write_rows of a raw column of any width: per local patch its rows' first bytes each, a span's
+//  stride apart (a rank without the column's type writes none)
+template<std::size_t dim>
+void write_raw_rows(h5::HighFiveFile& file, std::string const& path, LevelRows<dim> const& rows,
+                    std::size_t const bytes,
+                    std::vector<mkn::kul::StridedSpan<std::uint8_t const>> const& spans)
+{
+    auto const ds = detail::rows_data_set<std::uint8_t>(file, path, {rows.table.total(), bytes});
+    detail::write_patch_rows(path, rows, spans, [&](std::uint64_t const offset, auto const& span) {
+        if (span.size() > 0)
+            detail::raw_io(H5Dwrite, ds, offset, span, bytes);
+    });
 }
 
 // span.size() rows of path from offset, into the span's memory
@@ -363,8 +457,21 @@ template<typename Span>
 void read_rows(h5::HighFiveFile& file, std::string const& path, std::uint64_t const offset,
                Span const& span)
 {
-    auto const ds = file.getDataSet(path);
-    if (offset + span.size() > ds.getElementCount())
+    using T         = typename Span::value_type;
+    auto const ds   = file.getDataSet(path);
+    auto const rows = [&]() -> std::size_t {
+        if constexpr (detail::is_raw<std::remove_cv_t<T>>)
+        { // rows of exactly sizeof(T) bytes: another width would read part of each value
+            auto const dims = ds.getDimensions();
+            if (dims.size() != 2 or dims[1] != sizeof(T))
+                throw std::runtime_error("damn::hdf5::read_rows: " + path + ": not rows of "
+                                         + std::to_string(sizeof(T)) + " bytes");
+            return dims[0];
+        }
+        else
+            return ds.getElementCount();
+    }();
+    if (offset + span.size() > rows)
         throw std::runtime_error("damn::hdf5::read_rows: " + path + ": past its end");
     detail::read_span(ds, offset, span);
 }

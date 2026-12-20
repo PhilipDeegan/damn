@@ -42,15 +42,8 @@ namespace detail
     {
         std::vector<core::Box<int, dim>> out;
         for (auto const& b : boxes)
-        {
-            if (!(b * cut))
-            {
-                out.push_back(b);
-                continue;
-            }
             for (auto const& piece : b.remove(cut))
                 out.push_back(piece);
-        }
         return out;
     }
 } // namespace detail

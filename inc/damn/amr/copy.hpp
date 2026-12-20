@@ -33,11 +33,13 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 namespace damn::amr
@@ -557,19 +559,10 @@ Plan<Copy_t::dim> box_plan(Copy_t const& in)
             };
             if (region == Region::Ghosts) // never into dst's own domain, nor twice
             {
-                auto boxes = overlap->remove(dst_domain);
-                for (auto const& earlier : covered)
-                {
-                    std::vector<core::Box<int, dim>> left;
-                    for (auto const& box : boxes)
-                        for (auto const& rest : box.remove(earlier))
-                            left.push_back(rest);
-                    boxes = std::move(left);
-                }
-                covered.push_back(*overlap);
                 if (mine)
-                    for (auto const& box : boxes)
-                        add(box);
+                    for (auto const& box : overlap->remove(dst_domain))
+                        core::for_each_remaining(box, covered, add);
+                covered.push_back(*overlap);
             }
             else if (mine)
                 add(*overlap);
@@ -797,20 +790,14 @@ void finish_plan(Plan<dim>& plan)
             ++group.end;
         for (auto k = group.begin; k < group.end; ++k) // each point once: what earlier pieces miss
         {
-            std::vector<core::Box<int, dim>> parts{pieces[order[k]].box};
-            for (auto const& covered : group.covered)
-            {
-                std::vector<core::Box<int, dim>> rest;
-                for (auto const& part : parts)
-                    for (auto const& r : core::minus_ordered(part, covered))
-                        rest.push_back(r);
-                parts = std::move(rest);
-            }
-            for (auto const& part : parts)
-            {
-                group.covered.push_back(part);
-                group.points += static_cast<std::size_t>(part.size());
-            }
+            // by index: covered grows as parts are found, only those before them cut
+            core::for_each_remaining(
+                pieces[order[k]].box, std::views::iota(std::size_t{0}, group.covered.size()),
+                [&](auto const& part) {
+                    group.covered.push_back(part);
+                    group.points += static_cast<std::size_t>(part.size());
+                },
+                [&](std::size_t const i) { return group.covered[i]; });
         }
         begin = group.end;
     }
