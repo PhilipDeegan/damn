@@ -138,6 +138,32 @@ inline void for_each_resource(CheckpointData& d, auto&& fn)
     fn("parts", d.parts);
     fn("raw", d.raw);
 }
+
+// "raw" with an x of 16 bytes, not 17: written as one, read as another
+struct NarrowerColumns
+{
+    std::vector<Bytes6> v;
+    std::vector<std::array<std::uint8_t, 16>> x;
+};
+inline void for_each_column(NarrowerColumns& r, auto&& fn)
+{
+    using X = std::array<std::uint8_t, 16>;
+    fn("w", mkn::kul::StridedSpan<Bytes6>{r.v.data(), r.v.size(), sizeof(Bytes6)});
+    fn("x", mkn::kul::StridedSpan<X>{r.x.data(), r.x.size(), sizeof(X)});
+}
+inline void resize_columns(NarrowerColumns& r, std::size_t const n)
+{
+    r.v.resize(n);
+    r.x.resize(n);
+}
+struct NarrowerData
+{
+    NarrowerColumns raw;
+};
+inline void for_each_resource(NarrowerData& d, auto&& fn)
+{
+    fn("raw", d.raw);
+}
 } // namespace toy
 
 namespace damn::hdf5
@@ -238,6 +264,28 @@ namespace
             }
             EXPECT_EQ(d.raw.v, expect.raw.v); // bit for bit
             EXPECT_EQ(d.raw.x, expect.raw.x);
+        }
+
+        // another schema than written, on every rank: refused there all
+        {
+            auto narrower
+                = amr::allocate(level, rank, [](auto const&) { return toy::NarrowerData{}; });
+            h5::HighFiveFile file{name, h5::HiFile::ReadOnly};
+            EXPECT_THROW(
+                {
+                    try
+                    {
+                        read_checkpoint(LevelCheckpoint{file, "/t", level, narrower,
+                                                        std::vector<std::string>{"raw"}});
+                    }
+                    catch (std::runtime_error const& e)
+                    {
+                        EXPECT_NE(std::string{e.what()}.find("written as"), std::string::npos)
+                            << e.what();
+                        throw;
+                    }
+                },
+                std::runtime_error);
         }
 
         // other patches than written: refused

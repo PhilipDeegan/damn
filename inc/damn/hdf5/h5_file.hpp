@@ -321,6 +321,11 @@ public:
     }
 
     bool exist(std::string const& s) const { return h5file_.exist(s); }
+    // a group's attribute
+    bool has_attribute(std::string const& path, std::string const& key)
+    {
+        return h5file_.exist(path) and h5file_.getGroup(path).hasAttribute(key);
+    }
     auto getDataSet(std::string const& s)
     {
         if (!exist(s))
