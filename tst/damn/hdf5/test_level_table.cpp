@@ -288,6 +288,22 @@ TEST(LevelTable, rawRowsReadAtTheirWidth)
             std::runtime_error);
     }
     damn::comm::barrier();
+    { // written over at another width: refused, the rows as they were
+        auto const rows = level_rows(level, rank,
+                                     rank == 0 ? std::vector<std::uint64_t>{written.size()}
+                                               : std::vector<std::uint64_t>{});
+        std::vector<Bytes4> const four{{{7, 7}}, {{7, 7}}};
+        std::vector<mkn::kul::StridedSpan<Bytes4 const>> spans;
+        if (rank == 0)
+            spans.push_back({four.data(), four.size(), sizeof(Bytes4)});
+        h5::HighFiveFile file{name, h5::HiFile::ReadWrite};
+        EXPECT_THROW(write_rows(file, "/raw", rows, spans), std::runtime_error);
+        std::vector<Bytes6> six(written.size());
+        read_rows(file, "/raw", 0, mkn::kul::StridedSpan<Bytes6>{six.data(), six.size(), 6});
+        for (std::size_t i = 0; i < six.size(); ++i)
+            EXPECT_EQ(six[i].w, written[i].w);
+    }
+    damn::comm::barrier();
     if (rank == 0)
         std::filesystem::remove(name);
 }
