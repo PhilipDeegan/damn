@@ -200,6 +200,14 @@ struct ThreadPool
         };
     }
 
+    // the pools take one dispatcher at a time (their view slots, the round robin, sync's join
+    //  are its): patch_exec and tile_exec hold this, as does whoever detaches tasks itself until
+    //  its sync(); recursive, so a dispatcher's own nested calls go through
+    MKN_KUL_FN_SIG_RET std::unique_lock<std::recursive_mutex> dispatching()
+    {
+        return std::unique_lock{dispatch_mutex_};
+    }
+
     // all tasks of all pools have run on return, rethrows the first exception of any of them
     void sync()
     {
@@ -250,6 +258,7 @@ struct ThreadPool
         using View                 = std::remove_cvref_t<decltype(make_view(std::size_t{0}))>;
         constexpr bool tracks_done = !std::is_same_v<OnDone, NoDone>;
         constexpr bool hooked      = tracks_done or !std::is_same_v<Idle, Yield>;
+        auto const lock            = dispatching();
         if (!hooks.order.empty())
             check_order_(hooks.order, n_patches);
         auto& slots = view_slots_<View>(n_pools * threads_per_pool);
@@ -345,8 +354,9 @@ struct ThreadPool
     void tile_exec(std::size_t const n_patches, auto const& make_view, auto const& n_tiles,
                    auto const& fn)
     {
-        using View  = std::remove_cvref_t<decltype(make_view(std::size_t{0}))>;
-        auto& slots = view_slots_<View>(n_pools);
+        using View      = std::remove_cvref_t<decltype(make_view(std::size_t{0}))>;
+        auto const lock = dispatching();
+        auto& slots     = view_slots_<View>(n_pools);
 
         for (std::size_t i = 0; i < n_patches; ++i)
         {
@@ -526,6 +536,7 @@ private:
 
     std::size_t pool_idx = 0;
     std::mutex error_mutex_;
+    std::recursive_mutex dispatch_mutex_;
     std::exception_ptr error_ = nullptr;
 };
 
