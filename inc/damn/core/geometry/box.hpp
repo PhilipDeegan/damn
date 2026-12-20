@@ -23,6 +23,7 @@
 #include <optional>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 
 namespace damn::core
@@ -495,8 +496,9 @@ MKN_KUL_FN_SIG_RET Box<int, dim> coarsen(Box<int, dim> const& box, int const rat
 
 // fn(piece) per piece of box outside every cut (proj(cut) a box): box less each cut it overlaps
 //  in turn (Box::remove), depth first, so the pieces come in the order removing the cuts one
-//  after another gives; nothing allocated (a level of recursion per cut a piece overlaps). cuts
-//  indexed (cuts[i]); fn returning false stops it: false then
+//  after another gives; nothing allocated unless a piece goes through more than
+//  detail::RemainingFrames::on_stack cuts (frames past those on the heap, the stack's use bounded).
+//  cuts indexed (cuts[i]); fn returning false stops it: false then
 template<typename Type, std::size_t dim, typename Proj = std::identity>
 bool for_each_remaining(Box<Type, dim> const& box, auto const& cuts, auto&& fn, Proj proj = {});
 
@@ -506,26 +508,46 @@ bool for_each_remaining(Box<Type, dim> const& box, auto const& cuts, auto&& fn, 
 
 namespace damn::core::detail
 {
+// for_each_remaining's walk: a piece's pieces against a cut, the next to visit, the cut after it
 template<typename Type, std::size_t dim>
-bool for_each_remaining(Box<Type, dim> const& box, auto const& cuts, std::size_t i, auto& fn,
-                        auto& proj)
+struct RemainingFrame
 {
-    for (; i < std::size(cuts); ++i)
-        if (Box<Type, dim> const cut = proj(cuts[i]); box * cut)
-        {
-            for (auto const& piece : box.remove(cut))
-                if (!for_each_remaining(piece, cuts, i + 1, fn, proj))
-                    return false;
-            return true;
-        }
-    if constexpr (std::is_void_v<decltype(fn(box))>)
+    BoxPieces<Type, dim> pieces;
+    std::size_t next = 0, cut = 0;
+};
+
+// the walk's frames, the first on the stack and deeper ones on the heap: stack use bounded
+//  however many cuts a piece goes through, nothing allocated for the first
+template<typename Type, std::size_t dim>
+class RemainingFrames
+{
+public:
+    static constexpr std::size_t on_stack = 16;
+
+    using Frame_t = RemainingFrame<Type, dim>;
+
+    void push(Frame_t const& frame)
     {
-        fn(box);
-        return true;
+        if (n < on_stack)
+            near_[n] = frame;
+        else if (n - on_stack < far_.size())
+            far_[n - on_stack] = frame;
+        else
+            far_.push_back(frame);
+        ++n;
     }
-    else
-        return fn(box);
-}
+    void pop() { --n; }
+    MKN_KUL_FN_SIG_RET bool empty() const { return n == 0; }
+    MKN_KUL_FN_SIG_RET Frame_t& top()
+    {
+        return n <= on_stack ? near_[n - 1] : far_[n - 1 - on_stack];
+    }
+
+private:
+    std::array<Frame_t, on_stack> near_{};
+    std::vector<Frame_t> far_;
+    std::size_t n = 0;
+};
 } // namespace damn::core::detail
 
 
@@ -534,7 +556,38 @@ namespace damn::core
 template<typename Type, std::size_t dim, typename Proj>
 bool for_each_remaining(Box<Type, dim> const& box, auto const& cuts, auto&& fn, Proj proj)
 {
-    return detail::for_each_remaining(box, cuts, 0, fn, proj);
+    detail::RemainingFrames<Type, dim> frames;
+    // b from cut i on: its pieces against the first cut it overlaps a frame, else b visited
+    auto const step = [&](Box<Type, dim> const& b, std::size_t i) -> bool {
+        for (; i < std::size(cuts); ++i)
+            if (Box<Type, dim> const cut = proj(cuts[i]); b * cut)
+            {
+                frames.push({b.remove(cut), 0, i + 1});
+                return true;
+            }
+        if constexpr (std::is_void_v<decltype(fn(b))>)
+        {
+            fn(b);
+            return true;
+        }
+        else
+            return fn(b);
+    };
+    if (!step(box, 0))
+        return false;
+    while (!frames.empty())
+    {
+        auto& frame = frames.top();
+        if (frame.next == frame.pieces.size())
+        {
+            frames.pop();
+            continue;
+        }
+        auto const piece = frame.pieces[frame.next++];
+        if (!step(piece, frame.cut)) // after frame's last use: a push may move it
+            return false;
+    }
+    return true;
 }
 } // namespace damn::core
 

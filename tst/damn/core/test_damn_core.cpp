@@ -96,6 +96,22 @@ TEST(DamnCore, box_for_each_remaining_is_removing_in_turn)
                                    [](auto const&) { ADD_FAILURE() << "inside a cut"; }));
 }
 
+// a piece through many cuts, one cell off it each (frames past those on the stack): its last
+//  cell, the stack's use bounded however many
+TEST(DamnCore, box_for_each_remaining_through_many_cuts)
+{
+    using Box1          = Box<int, 1>;
+    int constexpr cells = 100'000;
+    std::vector<Box1> cuts;
+    for (int i = 0; i < cells; ++i)
+        cuts.push_back({Point<int, 1>{i}, Point<int, 1>{i}});
+    std::vector<Box1> pieces;
+    for_each_remaining(Box1{Point<int, 1>{0}, Point<int, 1>{cells}}, cuts,
+                       [&](auto const& p) { pieces.push_back(p); });
+    ASSERT_EQ(pieces.size(), 1u);
+    EXPECT_EQ(pieces[0], (Box1{Point<int, 1>{cells}, Point<int, 1>{cells}}));
+}
+
 TEST(DamnCore, ndarray_vector_shape_and_zero)
 {
     NdArrayVector<3, double> arr{std::array<std::uint32_t, 3>{2, 3, 4}};
