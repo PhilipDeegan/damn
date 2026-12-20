@@ -18,11 +18,9 @@
 
 #include "damn/hdf5/level_table.hpp"
 
-#include "mkn/kul/for.hpp"
 #include "mkn/kul/span/set.hpp"
 #include "mkn/kul/strided_span.hpp"
 
-#include <array>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -106,31 +104,6 @@ namespace detail
             static_assert(sizeof(U) == 0, "damn::hdf5::checkpoint: no type code");
     }
 
-    // a raw column's values as any type of their size: what a rank without the column's own
-    //  type writes as (it creates the dataset all the same)
-    template<std::size_t N>
-    struct RawBytes
-    {
-        std::array<std::uint8_t, N> bytes;
-    };
-    std::size_t constexpr static max_raw_bytes = 16;
-
-    // fn.template operator()<RawBytes<bytes>>()
-    void with_raw(std::size_t const bytes, auto&& fn)
-    {
-        bool found = false;
-        mkn::kul::for_N<max_raw_bytes>([&](auto i) {
-            if (i + 1 == bytes)
-            {
-                fn.template operator()<RawBytes<i + 1>>();
-                found = true;
-            }
-        });
-        if (!found)
-            throw std::runtime_error("damn::hdf5::checkpoint: a raw column of "
-                                     + std::to_string(bytes) + " bytes");
-    }
-
     // fn.template operator()<T>() for the type of code
     void with_type(char const code, auto&& fn)
     {
@@ -167,7 +140,12 @@ namespace detail
             return s;
         }
         else if constexpr (amr::BoxData<R, dim>)
-            return std::string{"b"} + type_code<amr::box_data_value_t<R, dim>>();
+        {
+            using T = amr::box_data_value_t<R, dim>;
+            static_assert(!is_raw<std::remove_cv_t<T>>,
+                          "damn::hdf5::checkpoint: BoxData values of an HDF5 type only");
+            return std::string{"b"} + type_code<T>();
+        }
         else
             static_assert(sizeof(R) == 0, "damn::hdf5::checkpoint: neither BoxData nor columns");
     }
@@ -322,23 +300,21 @@ void write_checkpoint(LevelCheckpoint<dim, PatchData> const& c)
             for (auto const& column : detail::columns_of(schema))
             {
                 if (column.type == 'r')
-                { // as RawBytes of their size
-                    detail::with_raw(column.bytes, [&]<typename B>() {
-                        std::vector<mkn::kul::StridedSpan<B const>> spans;
-                        detail::for_local(c, name, [&](auto, auto, auto& r) {
-                            if constexpr (HasColumns<std::decay_t<decltype(r)>>)
-                                for_each_column(r, [&](std::string_view const n, auto const& span) {
-                                    using S = std::remove_cv_t<
-                                        typename std::decay_t<decltype(span)>::value_type>;
-                                    if constexpr (detail::is_raw<S> and sizeof(S) == sizeof(B))
-                                        if (n == column.name)
-                                            spans.push_back(
-                                                {reinterpret_cast<B const*>(span.data()),
-                                                 span.size(), span.stride});
-                                });
-                        });
-                        write_rows(c.file, path + "/" + column.name, rows, spans);
+                { // as its bytes, however many
+                    std::vector<mkn::kul::StridedSpan<std::uint8_t const>> spans;
+                    detail::for_local(c, name, [&](auto, auto, auto& r) {
+                        if constexpr (HasColumns<std::decay_t<decltype(r)>>)
+                            for_each_column(r, [&](std::string_view const n, auto const& span) {
+                                using S = std::remove_cv_t<
+                                    typename std::decay_t<decltype(span)>::value_type>;
+                                if constexpr (detail::is_raw<S>)
+                                    if (n == column.name and sizeof(S) == column.bytes)
+                                        spans.push_back(
+                                            {reinterpret_cast<std::uint8_t const*>(span.data()),
+                                             span.size(), span.stride});
+                            });
                     });
+                    write_raw_rows(c.file, path + "/" + column.name, rows, column.bytes, spans);
                     continue;
                 }
                 detail::with_type(column.type, [&]<typename T>() {

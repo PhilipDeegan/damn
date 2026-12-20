@@ -92,27 +92,36 @@ inline void resize_columns(Particles& p, std::size_t const n)
     p.items.resize(n);
 }
 
-// a value of 6 bytes, no HDF5 type: written raw
+// values of 6 and 17 bytes, no HDF5 type: written raw
 struct Bytes6
 {
     std::array<std::uint16_t, 3> w;
     bool operator==(Bytes6 const&) const = default;
 };
+struct Bytes17
+{
+    std::array<std::uint8_t, 17> w;
+    bool operator==(Bytes17 const&) const = default;
+};
 struct RawColumns
 {
     std::vector<Bytes6> v;
+    std::vector<Bytes17> x;
 };
 inline void for_each_column(RawColumns& r, auto&& fn)
 {
     fn("w", mkn::kul::StridedSpan<Bytes6>{r.v.data(), r.v.size(), sizeof(Bytes6)});
+    fn("x", mkn::kul::StridedSpan<Bytes17>{r.x.data(), r.x.size(), sizeof(Bytes17)});
 }
 inline void for_each_column(RawColumns const& r, auto&& fn)
 {
     fn("w", mkn::kul::StridedSpan<Bytes6 const>{r.v.data(), r.v.size(), sizeof(Bytes6)});
+    fn("x", mkn::kul::StridedSpan<Bytes17 const>{r.x.data(), r.x.size(), sizeof(Bytes17)});
 }
 inline void resize_columns(RawColumns& r, std::size_t const n)
 {
     r.v.resize(n);
+    r.x.resize(n);
 }
 
 struct CheckpointData
@@ -165,8 +174,13 @@ namespace
             d.parts.items.push_back(
                 {{p.box.lower[0] + int(i), p.box.lower[1]}, {int(i), -int(i)}, p.id});
         for (std::uint16_t i = 0; i < p.id + 2; ++i)
+        {
             d.raw.v.push_back(
                 {{static_cast<std::uint16_t>(p.id), i, static_cast<std::uint16_t>(0xffff - i)}});
+            auto& x = d.raw.x.emplace_back();
+            for (std::size_t b = 0; b < x.w.size(); ++b)
+                x.w[b] = static_cast<std::uint8_t>(p.id * 31 + i * 17 + b);
+        }
     }
 
     void round_trip(int const n_patches)
@@ -223,6 +237,7 @@ namespace
                 EXPECT_EQ(d.parts.items[j].from_patch, p.id);
             }
             EXPECT_EQ(d.raw.v, expect.raw.v); // bit for bit
+            EXPECT_EQ(d.raw.x, expect.raw.x);
         }
 
         // other patches than written: refused
