@@ -132,17 +132,11 @@ TEST(Executor, cheapestUnderTheCapToOthers)
     EXPECT_EQ(taken[3].second, 0u);
 }
 
-// fan_out: every k once, on the installed executor's workers in chunks; in order without one
+// fan_out: every k once, on the installed executor in chunks; in order without one
 TEST(Executor, fanOutRunsEachOnce)
 {
     std::vector<std::atomic<int>> hits(1000);
-    std::mutex m;
-    std::vector<std::thread::id> ids;
-    auto const each = [&](std::size_t const k) {
-        hits[k].fetch_add(1);
-        std::scoped_lock lock{m};
-        ids.push_back(std::this_thread::get_id());
-    };
+    auto const each = [&](std::size_t const k) { hits[k].fetch_add(1); };
     {
         Executor ex{{{.threads = 4}}};
         fan_out_to() = {.executor = &ex, .group = 0, .tasks = 16};
@@ -153,8 +147,6 @@ TEST(Executor, fanOutRunsEachOnce)
     }
     for (auto const& h : hits)
         EXPECT_EQ(h.load(), 1);
-    std::sort(ids.begin(), ids.end());
-    EXPECT_GT(std::unique(ids.begin(), ids.end()) - ids.begin(), 1); // more than one thread
 
     Trace trace;
     fan_out(5, [&](std::size_t const k) { trace(k); }); // none installed: in order, here

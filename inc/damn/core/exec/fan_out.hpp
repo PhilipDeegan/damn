@@ -7,6 +7,8 @@
 
 #include "damn/core/exec/executor.hpp"
 
+#include "mkn/kul/lang/cpp/compiler/def.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <exception>
