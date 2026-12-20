@@ -321,6 +321,27 @@ public:
     }
 
     bool exist(std::string const& s) const { return h5file_.exist(s); }
+    // a group's attribute
+    bool has_attribute(std::string const& path, std::string const& key)
+    {
+        return h5file_.exist(path) and h5file_.getGroup(path).hasAttribute(key);
+    }
+    // collective, the same on every rank: path's group's attribute key now value, whatever it
+    //  was (write_attribute keeps one already there)
+    void replace_attribute(std::string const& path, std::string const& key,
+                           std::string const& value)
+    {
+        auto group = h5file_.getGroup(path);
+        if (group.hasAttribute(key))
+        {
+            std::string was;
+            group.getAttribute(key).read(was);
+            if (was == value)
+                return;
+            group.deleteAttribute(key);
+        }
+        group.createAttribute<std::string>(key, HighFive::DataSpace::From(value)).write(value);
+    }
     auto getDataSet(std::string const& s)
     {
         if (!exist(s))

@@ -332,6 +332,9 @@ void write_checkpoint(LevelCheckpoint<dim, PatchData> const& c)
                     write_rows(c.file, path + "/" + column.name, rows, spans);
                 });
             }
+        // what read_checkpoint checks, once its rows are written: a rewrite refused keeps the
+        //  schema that was
+        c.file.replace_attribute(path, "schema", schema);
     }
 }
 
@@ -359,6 +362,15 @@ void read_checkpoint(LevelCheckpoint<dim, PatchData> const& c)
         table.offsets = detail::read_all<std::uint64_t>(c.file, path + "/offsets");
         if (table.patches() != c.level.patches.size())
             throw std::runtime_error("damn::hdf5::read_checkpoint: " + path + ": other patches");
+        if (c.file.has_attribute(path, "schema")) // read as written, else refused (no collective)
+        {
+            auto const written = c.file.read_attribute(path, "schema");
+            detail::for_local(c, name, [&](auto, auto, auto& r) {
+                if (auto const read = detail::schema_of<dim>(r); read != written)
+                    throw std::runtime_error("damn::hdf5::read_checkpoint: " + path
+                                             + ": written as " + written + ", read as " + read);
+            });
+        }
 
         detail::for_local(c, name, [&](auto const k, auto, auto& r) {
             using R = std::decay_t<decltype(r)>;
