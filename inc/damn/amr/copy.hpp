@@ -11,6 +11,7 @@
 #include "damn/core/geometry/point.hpp"
 #include "damn/core/logger.hpp"
 #include "damn/core/memory/scratch.hpp"
+
 #include "damn/amr/box_data.hpp"
 #include "damn/amr/cell_item_data.hpp"
 #include "damn/amr/cell_items.hpp"
