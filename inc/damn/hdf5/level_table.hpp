@@ -421,7 +421,18 @@ void read_rows(h5::HighFiveFile& file, std::string const& path, std::uint64_t co
 {
     using T         = typename Span::value_type;
     auto const ds   = file.getDataSet(path);
-    auto const rows = ds.getElementCount() / (detail::is_raw<std::remove_cv_t<T>> ? sizeof(T) : 1);
+    auto const rows = [&]() -> std::size_t {
+        if constexpr (detail::is_raw<std::remove_cv_t<T>>)
+        { // rows of exactly sizeof(T) bytes: another width would read part of each value
+            auto const dims = ds.getDimensions();
+            if (dims.size() != 2 or dims[1] != sizeof(T))
+                throw std::runtime_error("damn::hdf5::read_rows: " + path + ": not rows of "
+                                         + std::to_string(sizeof(T)) + " bytes");
+            return dims[0];
+        }
+        else
+            return ds.getElementCount();
+    }();
     if (offset + span.size() > rows)
         throw std::runtime_error("damn::hdf5::read_rows: " + path + ": past its end");
     detail::read_span(ds, offset, span);
