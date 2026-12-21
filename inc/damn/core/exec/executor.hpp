@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <compare>
 #include <condition_variable>
@@ -215,6 +216,9 @@ struct Executor::RunState
     std::vector<std::atomic<std::uint8_t>> done{};
     std::atomic<std::size_t> n_done = 0;
     std::size_t running             = 0;
+    // under m_: of those, the ones the calling thread is inside (a main task or a poll), suspended
+    //  while a nested wait drives: a failed run's wait ends without them
+    std::size_t on_caller = 0;
     // under m_: per task, the wait counting it (its depth in Executor::waits_, 0: none)
     std::vector<std::uint8_t> wanted{};
     std::exception_ptr error{};
@@ -356,7 +360,8 @@ inline void Executor::wait(Run const& run, std::span<TaskGraph::Id const> const 
                 ++waits_.back();
             }
         }
-    auto const done = [&] { return state.error ? state.running == 0 : waits_.back() == 0; };
+    auto const done
+        = [&] { return state.error ? state.running == state.on_caller : waits_.back() == 0; };
     while (!done())
         if (!drive_(lock))
         {
@@ -404,19 +409,24 @@ inline bool Executor::poll_round_(std::unique_lock<std::mutex>& lock)
     bool any = false;
     if (!polls_.empty()) // every poll once, outside the lock, by priority then submission
     {
-        auto polls = std::move(polls_);
-        polls_.clear();
-        std::ranges::sort(polls, [](Item const& a, Item const& b) {
+        auto order = polls_;
+        std::ranges::sort(order, [](Item const& a, Item const& b) {
             return std::tie(a.priority, a.seq) < std::tie(b.priority, b.seq);
         });
-        for (auto const& p : polls)
+        for (auto const& p : order)
         {
+            // out of polls_ only while it runs: a nested wait in it drives the others, not it
+            auto const it = std::ranges::find(polls_, p.seq, &Item::seq);
+            if (it == polls_.end()) // done in a nested round
+                continue;
+            polls_.erase(it);
             if (p.run->error) // a failed run polls nothing more
             {
                 --p.run->running;
                 any = true;
                 continue;
             }
+            ++p.run->on_caller;
             lock.unlock();
             bool ok                = false;
             std::exception_ptr err = nullptr;
@@ -429,6 +439,7 @@ inline bool Executor::poll_round_(std::unique_lock<std::mutex>& lock)
                 err = std::current_exception();
             }
             lock.lock();
+            --p.run->on_caller;
             if (ok or err)
             {
                 lock.unlock();
@@ -449,10 +460,12 @@ inline bool Executor::run_main_(std::unique_lock<std::mutex>& lock)
     if (!take_first_(main_, item))
         return false;
     ++item.run->running;
+    ++item.run->on_caller;
     bool const skip = static_cast<bool>(item.run->error);
     lock.unlock();
     run_task_(item.run, item.task, skip);
     lock.lock();
+    --item.run->on_caller;
     return true;
 }
 
@@ -554,16 +567,19 @@ inline bool Executor::take_cheapest_(Queue& q, double const max_cost, Item& item
         return false;
     auto const p = q.begin()->priority;
     // past the most urgent priority's last (least costly) item
-    auto const end = p == std::numeric_limits<int>::max()
-                         ? q.end()
-                         : q.lower_bound(Item{.priority = p + 1,
-                                              .cost     = std::numeric_limits<double>::infinity(),
-                                              .seq      = 0,
-                                              .run      = nullptr,
-                                              .task     = 0});
-    auto const it  = std::prev(end);
-    if (it->cost > max_cost)
+    auto const end  = p == std::numeric_limits<int>::max()
+                          ? q.end()
+                          : q.lower_bound(Item{.priority = p + 1,
+                                               .cost     = std::numeric_limits<double>::infinity(),
+                                               .seq      = 0,
+                                               .run      = nullptr,
+                                               .task     = 0});
+    auto const last = std::prev(end);
+    if (last->cost > max_cost)
         return false;
+    // of that cost, the first submitted
+    auto const it = q.lower_bound(
+        Item{.priority = p, .cost = last->cost, .seq = 0, .run = nullptr, .task = 0});
     item = q.extract(it).value();
     return true;
 }
@@ -582,7 +598,12 @@ inline void Executor::work_(std::size_t const g)
 {
 #if defined(__linux__)
     if (auto const nice = groups_[g]->spec.nice; nice != 0) // this thread only (Linux: a task)
-        setpriority(PRIO_PROCESS, static_cast<id_t>(syscall(SYS_gettid)), nice);
+    {
+        auto const tid = static_cast<id_t>(syscall(SYS_gettid));
+        errno          = 0; // getpriority's -1 is a value too
+        if (int const now = getpriority(PRIO_PROCESS, tid); errno == 0)
+            setpriority(PRIO_PROCESS, tid, now + nice);
+    }
 #endif
     auto& group = *groups_[g];
     std::unique_lock lock{m_};

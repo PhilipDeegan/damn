@@ -21,8 +21,8 @@
 //  - priority: every level with a finer one split so (--band per level, in its cells: what
 //    tagging leaves uncoupled), a far part's priority the more urgent the sooner it is due (a
 //    finer level's, by its next step)
-//  build (damn's root): g++ -std=c++20 -O2 -pthread -Iinc -I<mkn.kul>/inc
-//    etc/bench/exec/step.cpp -o step
+//  build (damn's root): g++ -std=c++20 -O2 -pthread -Iinc -I<mkn.kul>/inc -I<mkn.gpu>/inc
+//    -Itpp/phlop/inc etc/bench/exec/step.cpp -o step
 //  run: ./step [--dim 2] [--cells 400,200] [--levels 3] [--schedule all] ...: per schedule the
 //    modelled step (median of --steps), the workers' busy share, the critical path and work bounds
 //  doc/etc/bench/step.md
@@ -129,6 +129,12 @@ Args parse(int const argc, char** const argv)
         throw std::invalid_argument("step: --cells needs --dim values");
     if (a.fine.size() + 1 < static_cast<std::size_t>(a.levels))
         throw std::invalid_argument("step: --fine needs --levels - 1 values");
+    if (a.levels < 1 or a.patch < 1 or a.steps < 1)
+        throw std::invalid_argument("step: --levels, --patch and --steps need at least 1");
+    if (a.groups.size() != 2)
+        throw std::invalid_argument("step: --groups needs 2 values");
+    if (a.stages.empty())
+        throw std::invalid_argument("step: --stages needs a value");
     return a;
 }
 
@@ -168,12 +174,13 @@ std::vector<Patches> hierarchy(Args const& a)
             y1              = mid + half;
             ppc *= split / static_cast<double>(1 << dim);
         }
-        auto const r = 1 << l; // level l cells a level 0 cell, a direction
-        std::array<int, dim> n{};
+        auto const r = 1 << l;             // level l cells a level 0 cell, a direction
+        std::array<int, dim> cells{}, n{}; // the level's cells, its patches (the last clipped)
         for (std::size_t d = 0; d < dim; ++d)
         {
             auto const extent = d == 1 ? (y1 - y0) * r : a.cells[d] * r;
-            n[d]              = std::max(1, static_cast<int>(extent) / a.patch);
+            cells[d]          = std::max(1, static_cast<int>(extent));
+            n[d]              = (cells[d] + a.patch - 1) / a.patch;
         }
         Patches level;
         std::array<int, dim> at{};
@@ -183,11 +190,11 @@ std::vector<Patches> hierarchy(Args const& a)
             for (std::size_t d = 0; d < dim; ++d)
             {
                 box.lower[d] = at[d] * a.patch;
-                box.upper[d] = box.lower[d] + a.patch - 1;
+                box.upper[d] = std::min(box.lower[d] + a.patch, cells[d]) - 1;
             }
             level.cost.push_back(model(box, ppc * static_cast<double>(box.size())));
-            auto const ya = y0 + static_cast<double>(at[1] * a.patch) / r;
-            level.y.emplace_back(ya, ya + static_cast<double>(a.patch) / r);
+            level.y.emplace_back(y0 + static_cast<double>(box.lower[1]) / r,
+                                 y0 + static_cast<double>(box.upper[1] + 1) / r);
             more = false;
             for (std::size_t d = 0; d < dim; ++d)
                 if (++at[d] < n[d])
@@ -387,10 +394,11 @@ void run(Args const& a)
                       TaskSpec const far_main{.priority = p, .runs = Runs::main};
                       std::vector<Id> after; // groups: a far fill after the next finer step's end
                       if (two and !boundaries.empty())
-                          for (std::size_t s = 0; s < a.stages.size(); ++s)
-                              after.push_back(boundaries[std::min(
-                                  boundaries.size() - 1,
-                                  (s + 1) * boundaries.size() / a.stages.size() - 1)]);
+                          for (std::size_t s = 0; s < a.stages.size(); ++s) // its share, rounded up
+                              after.push_back(
+                                  boundaries[((s + 1) * boundaries.size() + a.stages.size() - 1)
+                                                 / a.stages.size()
+                                             - 1]);
                       auto const f = b.step(far[l], far_work, far_fill, far_main, d, has_dep,
                                             after.empty() ? nullptr : &after);
                       return b.add(0, fine, {e, f});
