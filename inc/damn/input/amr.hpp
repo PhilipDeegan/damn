@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -34,12 +35,12 @@ enum class Refinement : std::uint8_t { boxes, tagging };
 template<>
 struct mkn::kul::dao::names<damn::input::Clustering>
 {
-    static constexpr char const* of[] = {"tile", "berger"};
+    static constexpr std::string_view of[] = {"tile", "berger"};
 };
 template<>
 struct mkn::kul::dao::names<damn::input::Refinement>
 {
-    static constexpr char const* of[] = {"boxes", "tagging"};
+    static constexpr std::string_view of[] = {"boxes", "tagging"};
 };
 
 

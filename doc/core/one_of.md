@@ -7,7 +7,7 @@ where the option applies:
 
 ```cpp
 enum class Mode : std::uint8_t { greedy, other };
-template<> struct mkn::kul::dao::names<Mode> { static constexpr char const* of[] = {"greedy", "other"}; };
+template<> struct mkn::kul::dao::names<Mode> { static constexpr std::string_view of[] = {"greedy", "other"}; };
 
 using Spec = damn::core::OneOf<Mode, Greedy, Other>; // a DAO per mode, in Mode's order
 auto spec  = Spec::of<Mode::greedy>({.max_tile_size = 8});

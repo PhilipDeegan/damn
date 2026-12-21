@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace damn::core
@@ -21,7 +22,7 @@ enum class Shape : std::uint8_t { square, circle };
 template<>
 struct mkn::kul::dao::names<damn::core::Shape>
 {
-    static constexpr char const* of[] = {"square", "circle"};
+    static constexpr std::string_view of[] = {"square", "circle"};
 };
 
 namespace damn::core
