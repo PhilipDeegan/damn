@@ -1,5 +1,6 @@
 // damn builds and works on its own, without plamn
 
+#include "damn/core/geometry/box_spans.hpp"
 #include "damn/core/memory/scratch.hpp"
 #include "damn/core/vector.hpp"
 #include "damn/damn_core.hpp"
@@ -8,10 +9,12 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <limits>
 #include <type_traits>
+#include <vector>
 
 namespace damn::core
 {
@@ -25,6 +28,88 @@ TEST(DamnCore, neighbour_boxes_touch_middle)
         EXPECT_FALSE(middle * nbr);
         EXPECT_TRUE(grow(middle, 1) * nbr);
     }
+}
+
+TEST(DamnCore, box_remove_is_disjoint_and_ordered)
+{
+    using Box2     = Box<int, 2>;
+    auto const box = [](int x0, int y0, int x1, int y1) {
+        return Box2{Point<int, 2>{x0, y0}, Point<int, 2>{x1, y1}};
+    };
+    auto const pieces = box(0, 0, 9, 9).remove(box(3, 4, 5, 6));
+    // x below, x above, then y below, y above narrowed to x 3..5
+    std::vector<Box2> const expected{box(0, 0, 2, 9), box(6, 0, 9, 9), box(3, 0, 5, 3),
+                                     box(3, 7, 5, 9)};
+    EXPECT_EQ(std::vector<Box2>(pieces.begin(), pieces.end()), expected);
+    auto const apart = box(0, 0, 1, 1).remove(box(5, 5, 6, 6));
+    ASSERT_EQ(apart.size(), 1u);
+    EXPECT_EQ(apart[0], box(0, 0, 1, 1));
+    EXPECT_TRUE(box(2, 2, 3, 3).remove(box(0, 0, 9, 9)).empty());
+}
+
+// a box less cuts one after another: the same pieces, in the same order, as removing each cut
+//  from every piece left by the ones before it; every point once
+TEST(DamnCore, box_for_each_remaining_is_removing_in_turn)
+{
+    using Box3     = Box<int, 3>;
+    auto const box = [](int x0, int y0, int z0, int x1, int y1, int z1) {
+        return Box3{Point<int, 3>{x0, y0, z0}, Point<int, 3>{x1, y1, z1}};
+    };
+    auto const whole = box(0, 0, 0, 9, 9, 9);
+    std::vector<Box3> const cuts{box(2, 2, 2, 4, 4, 4), box(30, 30, 30, 31, 31, 31),
+                                 box(3, 0, 3, 7, 5, 8), box(-5, 8, -5, 1, 20, 20),
+                                 box(0, 0, 0, 9, 1, 1)};
+    std::vector<Box3> in_turn{whole};
+    for (auto const& cut : cuts)
+    {
+        std::vector<Box3> left;
+        for (auto const& b : in_turn)
+            for (auto const& piece : b.remove(cut))
+                left.push_back(piece);
+        in_turn = std::move(left);
+    }
+    std::vector<Box3> pieces;
+    EXPECT_TRUE(for_each_remaining(whole, cuts, [&](auto const& p) { pieces.push_back(p); }));
+    EXPECT_EQ(pieces, in_turn);
+
+    std::size_t points = 0;
+    for_each_point(whole, [&](auto const& p) {
+        auto const in = [&](auto const& boxes) {
+            return std::count_if(boxes.begin(), boxes.end(),
+                                 [&](auto const& b) { return isIn(p, b); });
+        };
+        EXPECT_EQ(in(pieces), in(cuts) == 0 ? 1 : 0);
+        points += in(pieces);
+    });
+    std::size_t sum = 0;
+    for (auto const& p : pieces)
+        sum += p.size();
+    EXPECT_EQ(points, sum);
+
+    // cuts through a projection, and stopping at the first piece
+    std::size_t seen = 0;
+    EXPECT_FALSE(for_each_remaining(
+        whole, std::vector<std::size_t>{0, 2}, [&](auto const&) { return ++seen < 1; },
+        [&](std::size_t const k) { return cuts[k]; }));
+    EXPECT_EQ(seen, 1u);
+    EXPECT_TRUE(for_each_remaining(box(2, 2, 2, 3, 3, 3), cuts,
+                                   [](auto const&) { ADD_FAILURE() << "inside a cut"; }));
+}
+
+// a piece through many cuts, one cell off it each (frames past those on the stack): its last
+//  cell, the stack's use bounded however many
+TEST(DamnCore, box_for_each_remaining_through_many_cuts)
+{
+    using Box1          = Box<int, 1>;
+    int constexpr cells = 100'000;
+    std::vector<Box1> cuts;
+    for (int i = 0; i < cells; ++i)
+        cuts.push_back({Point<int, 1>{i}, Point<int, 1>{i}});
+    std::vector<Box1> pieces;
+    for_each_remaining(Box1{Point<int, 1>{0}, Point<int, 1>{cells}}, cuts,
+                       [&](auto const& p) { pieces.push_back(p); });
+    ASSERT_EQ(pieces.size(), 1u);
+    EXPECT_EQ(pieces[0], (Box1{Point<int, 1>{cells}, Point<int, 1>{cells}}));
 }
 
 TEST(DamnCore, ndarray_vector_shape_and_zero)

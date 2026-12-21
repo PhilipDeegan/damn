@@ -1,8 +1,8 @@
 // damn::hdf5 checkpoints: a level's resources by name, written then read back into fresh patch
 // data on the same patches: a C ordered field through its box_span (in place) with its ghosts
 // (its checkpoint_box), an x fastest one through value() (staged) on its domain only, items
-// through their columns (resized, then in place); ranks without patches take part. Any number
-// of ranks
+// through their columns (resized, then in place), a column of a type HDF5 has none for as its
+// bytes (raw); ranks without patches take part. Any number of ranks
 
 #include "damn/core/geometry/box_spans.hpp"
 #include "damn/core/memory/box_span.hpp"
@@ -92,17 +92,109 @@ inline void resize_columns(Particles& p, std::size_t const n)
     p.items.resize(n);
 }
 
+// values of 6 and 17 bytes, no HDF5 type: written raw
+struct Bytes6
+{
+    std::array<std::uint16_t, 3> w;
+    bool operator==(Bytes6 const&) const = default;
+};
+struct Bytes17
+{
+    std::array<std::uint8_t, 17> w;
+    bool operator==(Bytes17 const&) const = default;
+};
+struct RawColumns
+{
+    std::vector<Bytes6> v;
+    std::vector<Bytes17> x;
+};
+inline void for_each_column(RawColumns& r, auto&& fn)
+{
+    fn("w", mkn::kul::StridedSpan<Bytes6>{r.v.data(), r.v.size(), sizeof(Bytes6)});
+    fn("x", mkn::kul::StridedSpan<Bytes17>{r.x.data(), r.x.size(), sizeof(Bytes17)});
+}
+inline void for_each_column(RawColumns const& r, auto&& fn)
+{
+    fn("w", mkn::kul::StridedSpan<Bytes6 const>{r.v.data(), r.v.size(), sizeof(Bytes6)});
+    fn("x", mkn::kul::StridedSpan<Bytes17 const>{r.x.data(), r.x.size(), sizeof(Bytes17)});
+}
+inline void resize_columns(RawColumns& r, std::size_t const n)
+{
+    r.v.resize(n);
+    r.x.resize(n);
+}
+
 struct CheckpointData
 {
     CField E;
     Field B{{true, false}}; // x fastest: staged
     Particles parts;
+    RawColumns raw;
 };
 inline void for_each_resource(CheckpointData& d, auto&& fn)
 {
     fn("E", d.E);
     fn("B", d.B);
     fn("parts", d.parts);
+    fn("raw", d.raw);
+}
+
+// "raw" with an x of 16 bytes, not 17: written as one, read as another
+struct NarrowerColumns
+{
+    std::vector<Bytes6> v;
+    std::vector<std::array<std::uint8_t, 16>> x;
+};
+inline void for_each_column(NarrowerColumns& r, auto&& fn)
+{
+    using X = std::array<std::uint8_t, 16>;
+    fn("w", mkn::kul::StridedSpan<Bytes6>{r.v.data(), r.v.size(), sizeof(Bytes6)});
+    fn("x", mkn::kul::StridedSpan<X>{r.x.data(), r.x.size(), sizeof(X)});
+}
+inline void for_each_column(NarrowerColumns const& r, auto&& fn)
+{
+    using X = std::array<std::uint8_t, 16>;
+    fn("w", mkn::kul::StridedSpan<Bytes6 const>{r.v.data(), r.v.size(), sizeof(Bytes6)});
+    fn("x", mkn::kul::StridedSpan<X const>{r.x.data(), r.x.size(), sizeof(X)});
+}
+inline void resize_columns(NarrowerColumns& r, std::size_t const n)
+{
+    r.v.resize(n);
+    r.x.resize(n);
+}
+struct NarrowerData
+{
+    NarrowerColumns raw;
+};
+inline void for_each_resource(NarrowerData& d, auto&& fn)
+{
+    fn("raw", d.raw);
+}
+
+// "raw" with w only: written first, then rewritten with x too
+struct OnlyWColumns
+{
+    std::vector<Bytes6> v;
+};
+inline void for_each_column(OnlyWColumns& r, auto&& fn)
+{
+    fn("w", mkn::kul::StridedSpan<Bytes6>{r.v.data(), r.v.size(), sizeof(Bytes6)});
+}
+inline void for_each_column(OnlyWColumns const& r, auto&& fn)
+{
+    fn("w", mkn::kul::StridedSpan<Bytes6 const>{r.v.data(), r.v.size(), sizeof(Bytes6)});
+}
+inline void resize_columns(OnlyWColumns& r, std::size_t const n)
+{
+    r.v.resize(n);
+}
+struct OnlyWData
+{
+    OnlyWColumns raw;
+};
+inline void for_each_resource(OnlyWData& d, auto&& fn)
+{
+    fn("raw", d.raw);
 }
 } // namespace toy
 
@@ -139,6 +231,14 @@ namespace
         for (std::uint32_t i = 0; i < 2 * p.id + 1; ++i)
             d.parts.items.push_back(
                 {{p.box.lower[0] + int(i), p.box.lower[1]}, {int(i), -int(i)}, p.id});
+        for (std::uint16_t i = 0; i < p.id + 2; ++i)
+        {
+            d.raw.v.push_back(
+                {{static_cast<std::uint16_t>(p.id), i, static_cast<std::uint16_t>(0xffff - i)}});
+            auto& x = d.raw.x.emplace_back();
+            for (std::size_t b = 0; b < x.w.size(); ++b)
+                x.w[b] = static_cast<std::uint8_t>(p.id * 31 + i * 17 + b);
+        }
     }
 
     void round_trip(int const n_patches)
@@ -154,7 +254,7 @@ namespace
             owners.push_back((n_patches - 1 - k) % size);
         }
         auto const level = amr::make_level(1, boxes, owners);
-        std::vector<std::string> const names{"E", "B", "parts"};
+        std::vector<std::string> const names{"E", "B", "parts", "raw"};
 
         {
             auto ld = amr::allocate(level, rank, allocate_one);
@@ -194,6 +294,30 @@ namespace
                 EXPECT_EQ(d.parts.items[j].origin[1], 0); // not a column: not read
                 EXPECT_EQ(d.parts.items[j].from_patch, p.id);
             }
+            EXPECT_EQ(d.raw.v, expect.raw.v); // bit for bit
+            EXPECT_EQ(d.raw.x, expect.raw.x);
+        }
+
+        // another schema than written: refused on every rank holding the resource (each by
+        //  itself: no collective), read on none
+        {
+            auto narrower
+                = amr::allocate(level, rank, [](auto const&) { return toy::NarrowerData{}; });
+            h5::HighFiveFile file{name, h5::HiFile::ReadOnly};
+            std::string what;
+            try
+            {
+                read_checkpoint(
+                    LevelCheckpoint{file, "/t", level, narrower, std::vector<std::string>{"raw"}});
+            }
+            catch (std::runtime_error const& e)
+            {
+                what = e.what();
+            }
+            if (narrower.data.empty())
+                EXPECT_EQ(what, "");
+            else
+                EXPECT_NE(what.find("written as"), std::string::npos) << what;
         }
 
         // other patches than written: refused
@@ -208,6 +332,75 @@ namespace
             std::filesystem::remove(name);
     }
 } // namespace
+
+// a resource rewritten in place: its schema the last write's, a rewrite refused (a column's
+//  width) leaving the one before it readable
+TEST(Checkpoint, schemaFollowsRewrites)
+{
+    int const rank = damn::comm::rank(), size = damn::comm::size();
+    std::string const name = "test_damn_checkpoint_rewrite_n" + std::to_string(size) + ".h5";
+    std::vector<Box2> boxes;
+    std::vector<int> owners;
+    for (int k = 0; k < 3; ++k)
+    {
+        boxes.push_back({std::array{10 * k, 0}, std::array{10 * k + 9, 5}});
+        owners.push_back(k % size);
+    }
+    auto const level = amr::make_level(1, boxes, owners);
+    std::vector<std::string> const raw{"raw"};
+    auto const full = [&]() {
+        auto ld = amr::allocate(level, rank, allocate_one);
+        for (std::size_t i = 0; i < ld.data.size(); ++i)
+            fill(ld.data[i], ld.patches[i]);
+        return ld;
+    };
+    auto const read_full = [&]() {
+        auto ld = amr::allocate(level, rank, allocate_one);
+        h5::HighFiveFile file{name, h5::HiFile::ReadOnly};
+        read_checkpoint(LevelCheckpoint{file, "/t", level, ld, raw});
+        auto const expect = full();
+        for (std::size_t i = 0; i < ld.data.size(); ++i)
+        {
+            EXPECT_EQ(ld.data[i].raw.v, expect.data[i].raw.v);
+            EXPECT_EQ(ld.data[i].raw.x, expect.data[i].raw.x);
+        }
+    };
+    {
+        auto ld = amr::allocate(level, rank, [](auto const&) { return toy::OnlyWData{}; });
+        auto const with_x = full();
+        for (std::size_t i = 0; i < ld.data.size(); ++i)
+            ld.data[i].raw.v = with_x.data[i].raw.v;
+        h5::HighFiveFile file{name, h5::HiFile::Create | h5::HiFile::Truncate};
+        write_checkpoint(file, "/t", level, ld, raw);
+    }
+    damn::comm::barrier();
+    {
+        auto ld = full(); // x added: the schema now w and x
+        h5::HighFiveFile file{name, h5::HiFile::ReadWrite};
+        write_checkpoint(file, "/t", level, ld, raw);
+    }
+    damn::comm::barrier();
+    read_full();
+    damn::comm::barrier();
+    {
+        auto ld = amr::allocate(level, rank, [](auto const&) { return toy::NarrowerData{}; });
+        auto const with_x = full();
+        for (std::size_t i = 0; i < ld.data.size(); ++i)
+        {
+            ld.data[i].raw.v = with_x.data[i].raw.v; // the same rows: x's width refused
+            for (auto& w : ld.data[i].raw.v)         // and w other values, none of them written
+                w = {};
+            ld.data[i].raw.x.resize(with_x.data[i].raw.x.size());
+        }
+        h5::HighFiveFile file{name, h5::HiFile::ReadWrite};
+        EXPECT_THROW(write_checkpoint(file, "/t", level, ld, raw), std::runtime_error);
+    }
+    damn::comm::barrier();
+    read_full(); // as before the refused rewrite
+    damn::comm::barrier();
+    if (rank == 0)
+        std::filesystem::remove(name);
+}
 
 TEST(Checkpoint, fieldsAndColumnsRoundTrip)
 {

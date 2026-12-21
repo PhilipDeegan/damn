@@ -26,7 +26,7 @@ enum class TilingMode : std::uint8_t { greedy, fit, count };
 template<>
 struct mkn::kul::dao::names<damn::core::TilingMode>
 {
-    static constexpr char const* of[] = {"greedy", "fit", "count"};
+    static constexpr std::string_view of[] = {"greedy", "fit", "count"};
 };
 
 namespace damn::core

@@ -22,6 +22,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -245,6 +246,70 @@ TEST(LevelTable, rowsMustMatchThePatches)
     }
     auto const rows = level_rows(level, rank, rank == 0 ? std::vector<std::uint64_t>{4} : none);
     EXPECT_EQ(rows.table.total(), 4u);
+}
+
+// raw rows (a type without an HDF5 type) read back at their own width only: another would read
+//  part of each value
+TEST(LevelTable, rawRowsReadAtTheirWidth)
+{
+    struct Bytes6
+    {
+        std::array<std::uint16_t, 3> w;
+    };
+    struct Bytes4
+    {
+        std::array<std::uint16_t, 2> w;
+    };
+    int const rank = damn::comm::rank(), size = damn::comm::size();
+    std::string const name = "test_damn_level_table_raw_n" + std::to_string(size) + ".h5";
+    std::vector<core::Box<int, 1>> boxes{{std::array{0}, std::array{9}}};
+    auto const level = amr::make_level(0, boxes, std::vector<int>{0});
+    std::vector<Bytes6> const written{{{1, 2, 3}}, {{4, 5, 6}}};
+    {
+        auto const rows = level_rows(level, rank,
+                                     rank == 0 ? std::vector<std::uint64_t>{written.size()}
+                                               : std::vector<std::uint64_t>{});
+        std::vector<mkn::kul::StridedSpan<Bytes6 const>> spans;
+        if (rank == 0)
+            spans.push_back({written.data(), written.size(), sizeof(Bytes6)});
+        h5::HighFiveFile file{name, h5::HiFile::Create | h5::HiFile::Truncate};
+        write_rows(file, "/raw", rows, spans);
+    }
+    damn::comm::barrier();
+    {
+        h5::HighFiveFile file{name, h5::HiFile::ReadOnly};
+        std::vector<Bytes6> six(written.size());
+        read_rows(file, "/raw", 0, mkn::kul::StridedSpan<Bytes6>{six.data(), six.size(), 6});
+        for (std::size_t i = 0; i < six.size(); ++i)
+            EXPECT_EQ(six[i].w, written[i].w);
+        std::vector<Bytes4> four(written.size());
+        EXPECT_THROW(
+            read_rows(file, "/raw", 0, mkn::kul::StridedSpan<Bytes4>{four.data(), four.size(), 4}),
+            std::runtime_error);
+        std::vector<std::uint8_t> bytes(written.size()); // a native type: one value per row
+        EXPECT_THROW(read_rows(file, "/raw", 0,
+                               mkn::kul::StridedSpan<std::uint8_t>{bytes.data(), bytes.size(), 1}),
+                     std::runtime_error);
+    }
+    damn::comm::barrier();
+    { // written over at another width: refused, the rows as they were
+        auto const rows = level_rows(level, rank,
+                                     rank == 0 ? std::vector<std::uint64_t>{written.size()}
+                                               : std::vector<std::uint64_t>{});
+        std::vector<Bytes4> const four{{{7, 7}}, {{7, 7}}};
+        std::vector<mkn::kul::StridedSpan<Bytes4 const>> spans;
+        if (rank == 0)
+            spans.push_back({four.data(), four.size(), sizeof(Bytes4)});
+        h5::HighFiveFile file{name, h5::HiFile::ReadWrite};
+        EXPECT_THROW(write_rows(file, "/raw", rows, spans), std::runtime_error);
+        std::vector<Bytes6> six(written.size());
+        read_rows(file, "/raw", 0, mkn::kul::StridedSpan<Bytes6>{six.data(), six.size(), 6});
+        for (std::size_t i = 0; i < six.size(); ++i)
+            EXPECT_EQ(six[i].w, written[i].w);
+    }
+    damn::comm::barrier();
+    if (rank == 0)
+        std::filesystem::remove(name);
 }
 
 } // namespace damn::hdf5

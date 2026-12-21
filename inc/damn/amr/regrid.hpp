@@ -175,16 +175,9 @@ namespace detail
             out.push_back(*b);
         if (auto const g = ghost_box(res, from) * to)
         {
-            std::vector<core::Box<int, dim>> rest{*g};
-            for (auto const& other : t.near_old)
-            {
-                std::vector<core::Box<int, dim>> left;
-                for (auto const& r : rest)
-                    for (auto const& piece : core::minus_ordered(r, domain_box(res, other)))
-                        left.push_back(piece);
-                rest = std::move(left);
-            }
-            out.insert(out.end(), rest.begin(), rest.end());
+            core::for_each_remaining(
+                *g, t.near_old, [&](auto const& piece) { out.push_back(piece); },
+                [&](auto const& other) { return domain_box(res, other); });
         }
         return out;
     }
