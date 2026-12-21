@@ -352,21 +352,36 @@ TEST(Executor, exceptionStopsDependents)
 }
 
 // a main task's nested wait on its own run, failed: ends once the workers' tasks have, not on the
-//  task it is in
+//  task it is in. Ordered by handshakes (bounded): the main task waits first, the failure is
+//  recorded before the task waited for ends
 TEST(Executor, nestedWaitOnAFailedRunEnds)
 {
     Executor ex{{{.threads = 2}}};
     TaskGraph g;
-    auto const slow = g.add([] { spin(100ms); });
-    g.add([] {
-        spin(20ms);
+    std::atomic<bool> entered{false};
+    std::atomic<Executor::Run const*> self{nullptr};
+    auto const until = [](auto const& ready) {
+        auto const till = Clock::now() + 5s;
+        while (!ready() and Clock::now() < till)
+            std::this_thread::yield();
+    };
+    auto const bad  = g.add([&] {
+        until([&] { return entered.load(); });
         throw std::runtime_error("bad");
     });
-    Executor::Run const* self = nullptr; // main tasks run only in the wait below, after it is set
-    g.add([&] { ex.wait(*self, std::array{slow}); }, {.runs = Runs::main});
+    auto const slow = g.add([&, bad] { // done (its run's error with it) under the executor's lock
+        until([&] { return self.load() and self.load()->done(bad); });
+    });
+    g.add(
+        [&] {
+            entered = true;
+            ex.wait(*self.load(), std::array{slow});
+        },
+        {.runs = Runs::main}); // run only in the wait below, after self is set
     auto const run = ex.submit(std::move(g));
     self           = &run;
     EXPECT_THROW(ex.wait(run), std::runtime_error);
+    EXPECT_TRUE(entered);
 }
 
 // another group's thread takes equal costs in submission order
@@ -398,6 +413,7 @@ TEST(Executor, cheapestTiesBySubmission)
                     {.group = 0, .cost = 1}),
                 wake);
     ex.wait(ex.submit(std::move(g)));
+    EXPECT_EQ(stolen.load(), 3u); // else the hold timed out: the owner's order, not the steal's
     EXPECT_EQ(order, (std::vector<std::size_t>{0, 1, 2}));
 }
 

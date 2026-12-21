@@ -180,7 +180,7 @@ std::vector<Patches> hierarchy(Args const& a)
         {
             auto const extent = d == 1 ? (y1 - y0) * r : a.cells[d] * r;
             cells[d]          = std::max(1, static_cast<int>(extent));
-            n[d]              = (cells[d] + a.patch - 1) / a.patch;
+            n[d]              = cells[d] / a.patch + (cells[d] % a.patch != 0);
         }
         Patches level;
         std::array<int, dim> at{};
