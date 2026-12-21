@@ -388,6 +388,8 @@ TEST(Checkpoint, schemaFollowsRewrites)
         for (std::size_t i = 0; i < ld.data.size(); ++i)
         {
             ld.data[i].raw.v = with_x.data[i].raw.v; // the same rows: x's width refused
+            for (auto& w : ld.data[i].raw.v)         // and w other values, none of them written
+                w = {};
             ld.data[i].raw.x.resize(with_x.data[i].raw.x.size());
         }
         h5::HighFiveFile file{name, h5::HiFile::ReadWrite};

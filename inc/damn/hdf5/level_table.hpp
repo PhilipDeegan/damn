@@ -221,18 +221,28 @@ namespace detail
         }
     }
 
-    // path's dataset of T and dims, created if new: one there of another shape or type is
-    //  refused (writing into it would replace part of each value)
+    // path's dataset, if there, refused unless of T and dims (writing into one of another shape
+    //  or type would replace part of each value)
+    template<typename T>
+    void rows_fit(h5::HighFiveFile& file, std::string const& path,
+                  std::vector<std::size_t> const& dims)
+    {
+        if (!file.exist(path))
+            return;
+        auto const ds = file.getDataSet(path);
+        if (ds.getDimensions() != dims or ds.getDataType() != HighFive::create_datatype<T>())
+            throw std::runtime_error("damn::hdf5: " + path
+                                     + ": already there with another shape or type");
+    }
+
+    // path's dataset of T and dims, created if new: one there of another shape or type refused
     template<typename T>
     MKN_KUL_FN_SIG_RET HighFive::DataSet rows_data_set(h5::HighFiveFile& file,
                                                        std::string const& path,
                                                        std::vector<std::size_t> const& dims)
     {
-        auto const ds = file.create_data_set<T>(path, dims);
-        if (ds.getDimensions() != dims or ds.getDataType() != HighFive::create_datatype<T>())
-            throw std::runtime_error("damn::hdf5: " + path
-                                     + ": already there with another shape or type");
-        return ds;
+        rows_fit<T>(file, path, dims);
+        return file.create_data_set<T>(path, dims);
     }
 
     // per local patch in level order its span (rows a LevelRows), write(ds offset, span)
@@ -469,7 +479,12 @@ void read_rows(h5::HighFiveFile& file, std::string const& path, std::uint64_t co
             return dims[0];
         }
         else
+        { // one value per row: a raw dataset's {rows, bytes} is not one
+            if (ds.getDimensions().size() != 1)
+                throw std::runtime_error("damn::hdf5::read_rows: " + path
+                                         + ": not a one-dimensional column");
             return ds.getElementCount();
+        }
     }();
     if (offset + span.size() > rows)
         throw std::runtime_error("damn::hdf5::read_rows: " + path + ": past its end");
