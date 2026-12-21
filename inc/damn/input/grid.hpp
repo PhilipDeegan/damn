@@ -3,6 +3,7 @@
 
 #include "mkn/kul/dao.hpp"
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
+#include "mkn/kul/limits.hpp"
 
 #include <cstddef>
 #include <initializer_list>
@@ -99,7 +100,14 @@ inline Grid resolved(Grid grid, std::string const& where)
         grid.cells.resize(dim);
         for (std::size_t i = 0; i < dim; ++i)
         {
-            grid.cells[i] = static_cast<int>(grid.domain_size[i] / grid.dl[i]);
+            if (grid.domain_size[i] == 0 and grid.dl[i] == 0)
+                continue; // invariant: no cells
+            if (!(grid.dl[i] > 0))
+                detail::fail(where, "dl must be > 0 where the domain has a size");
+            double const n = grid.domain_size[i] / grid.dl[i];
+            if (!(n <= mkn::kul::max_v<int>))
+                detail::fail(where, "domain_size / dl: more cells than an int holds");
+            grid.cells[i] = static_cast<int>(n);
             grid.dl[i]    = grid.domain_size[i] / grid.cells[i];
         }
     }
@@ -107,7 +115,10 @@ inline Grid resolved(Grid grid, std::string const& where)
     {
         grid.dl.resize(dim);
         for (std::size_t i = 0; i < dim; ++i)
-            grid.dl[i] = grid.domain_size[i] / grid.cells[i];
+            if (grid.cells[i] != 0)
+                grid.dl[i] = grid.domain_size[i] / grid.cells[i];
+            else if (grid.domain_size[i] != 0) // invariant: dl 0
+                detail::fail(where, "domain_size must be 0 for invariant directions");
     }
     grid.domain_size.clear(); // cells and dl say it
     if (grid.origin.empty())

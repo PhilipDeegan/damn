@@ -160,7 +160,7 @@ inline Amr resolved(Amr amr, Grid const& grid, std::string const& where)
     {
         if (amr.smallest_patch_size[i] <= 2)
             detail::fail(where, "smallest_patch_size must be > 2");
-        if (amr.smallest_patch_size[i] > cells[i])
+        if (cells[i] != 0 and amr.smallest_patch_size[i] > cells[i]) // 0: invariant
             detail::fail(where, "smallest_patch_size must be at most the cells");
     }
     if (!amr.largest_patch_size.empty())
@@ -171,7 +171,7 @@ inline Amr resolved(Amr amr, Grid const& grid, std::string const& where)
         {
             if (amr.largest_patch_size[i] <= 0)
                 detail::fail(where, "largest_patch_size must be > 0");
-            if (amr.largest_patch_size[i] > cells[i])
+            if (cells[i] != 0 and amr.largest_patch_size[i] > cells[i])
                 detail::fail(where, "largest_patch_size must be at most the cells");
             if (amr.largest_patch_size[i] < amr.smallest_patch_size[i])
                 detail::fail(where, "largest_patch_size must be at least smallest_patch_size");
@@ -201,9 +201,9 @@ inline Amr resolved(Amr amr, Grid const& grid, std::string const& where)
         {
             if (amr.nesting_buffer[i] < 1)
                 detail::fail(where, "nesting_buffer must be >= 1 with refinement levels");
-            if (2 * amr.nesting_buffer[i] > amr.smallest_patch_size[i])
+            if (amr.nesting_buffer[i] > amr.smallest_patch_size[i] / 2)
                 detail::fail(where, "nesting_buffer must be at most half smallest_patch_size");
-            if (amr.nesting_buffer[i] > cells[i])
+            if (cells[i] != 0 and amr.nesting_buffer[i] > cells[i])
                 detail::fail(where, "nesting_buffer must be at most the cells");
         }
     }

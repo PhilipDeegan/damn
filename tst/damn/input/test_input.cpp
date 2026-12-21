@@ -47,6 +47,13 @@ TEST(InputGrid, refused)
     EXPECT_THROW(resolved(Grid{.dl = {1.}, .domain_size = {9.}}), std::runtime_error); // 9 cells
     EXPECT_NO_THROW(resolved(Grid{.cells = {20, 0}, .dl = {.1, 0}})); // invariant direction
     EXPECT_THROW(resolved(Grid{.cells = {20, 0}, .dl = {.1, .1}}), std::runtime_error);
+    EXPECT_EQ(resolved(Grid{.cells = {20, 0}, .domain_size = {2., 0.}}).dl,
+              (std::vector<double>{.1, 0})); // invariant: dl 0
+    EXPECT_THROW(resolved(Grid{.cells = {20, 0}, .domain_size = {2., 1.}}), std::runtime_error);
+    EXPECT_EQ(resolved(Grid{.dl = {.1, 0}, .domain_size = {2., 0.}}).cells,
+              (std::vector<int>{20, 0}));
+    EXPECT_THROW(resolved(Grid{.dl = {0.}, .domain_size = {10.}}), std::runtime_error);    // inf
+    EXPECT_THROW(resolved(Grid{.dl = {1e-10}, .domain_size = {10.}}), std::runtime_error); // int
 }
 
 TEST(InputAmr, defaults)
@@ -90,6 +97,15 @@ TEST(InputAmr, tagging)
     EXPECT_EQ(resolved(Amr{}, grid).max_nbr_levels, 1); // missing: 1
 }
 
+TEST(InputAmr, invariantDirection) // no cells: no size bounds there
+{
+    auto const grid = resolved(Grid{.cells = {20, 0}, .dl = {.1, 0}});
+    EXPECT_EQ(resolved(Amr{}, grid).smallest_patch_size, (std::vector<int>{3, 3}));
+    Amr tagging{.max_nbr_levels = 2};
+    tagging.refinement.set<Refinement::tagging>();
+    EXPECT_EQ(resolved(tagging, grid).nesting_buffer, (std::vector<int>{1, 1}));
+}
+
 TEST(InputAmr, refused)
 {
     auto const grid = resolved(Grid{.cells = {200, 100}, .dl = {.4, .4}});
@@ -106,6 +122,8 @@ TEST(InputAmr, refused)
                  std::runtime_error);
     EXPECT_THROW(resolved(tagged({.max_nbr_levels = 2, .nesting_buffer = {2}}), grid),
                  std::runtime_error); // more than half of 3
+    EXPECT_THROW(resolved(tagged({.max_nbr_levels = 2, .nesting_buffer = {2147483647}}), grid),
+                 std::runtime_error); // no overflow
     EXPECT_THROW(resolved(tagged({.max_nbr_levels = 0}), grid), std::runtime_error);
     EXPECT_THROW(resolved(Amr{.refinement_order = 1}, grid), std::runtime_error);
     // no levels past 0: a nesting buffer has no effect, and is dropped
