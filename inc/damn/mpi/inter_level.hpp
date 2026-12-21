@@ -41,6 +41,22 @@ namespace detail
             sends[at++] = comm::send(buffer, peer, inter_level_tag, comm);
     }
 
+    // fn() with sends posted: they are done before it returns or throws (their buffers are the
+    //  plan's, reused)
+    inline void while_sending(core::Scratch<comm::Request>& sends, auto&& fn)
+    {
+        try
+        {
+            fn();
+        }
+        catch (...)
+        {
+            comm::wait_all(sends);
+            throw;
+        }
+        comm::wait_all(sends);
+    }
+
     // per peer (the plan's from): its message received
     template<std::size_t dim>
     void receive_messages(amr::LevelPlan<dim>& plan, comm::Comm const& comm)
@@ -99,22 +115,22 @@ void refine(auto op, amr::LevelRegion const region, amr::LevelMap<dim>& map,
 
     // local, but those done on the device, a task a fine patch; meanwhile the other ranks'
     //  messages received here, unpacked after (their pieces' patches the tasks' too)
-    auto const& work = amr::detail::fan_out_work(plan);
-    core::fan_out(
-        work.size(),
-        [&](std::size_t const k) {
-            amr::detail::refine_local(plan, work[k], on_device, access, coarse_ld, fine_ld, op,
-                                      alpha);
-        },
-        [&] { detail::receive_messages(plan, comm); });
-    detail::unpack_received(plan, [&](auto const& piece, auto& at) {
-        unpack_coarse_piece(plan, piece, access, fine_ld, op, at);
+    detail::while_sending(sends, [&] {
+        auto const& work = amr::detail::fan_out_work(plan);
+        core::fan_out(
+            work.size(),
+            [&](std::size_t const k) {
+                amr::detail::refine_local(plan, work[k], on_device, access, coarse_ld, fine_ld, op,
+                                          alpha);
+            },
+            [&] { detail::receive_messages(plan, comm); });
+        detail::unpack_received(plan, [&](auto const& piece, auto& at) {
+            unpack_coarse_piece(plan, piece, access, fine_ld, op, at);
+        });
+        core::fan_out(work.size(), [&](std::size_t const k) {
+            amr::detail::refined(plan, work[k], access, fine_ld, op);
+        });
     });
-
-    core::fan_out(work.size(), [&](std::size_t const k) {
-        amr::detail::refined(plan, work[k], access, fine_ld, op);
-    });
-    comm::wait_all(sends);
 }
 
 template<std::size_t dim, typename CoarseLD, typename FineLD>
@@ -152,19 +168,20 @@ void coarsen(auto op, amr::LevelMap<dim>& map, std::vector<amr::LevelPair> const
 
     // the local pieces a task each, meanwhile the other ranks' messages received here, unpacked
     //  after (into the same coarse patches)
-    std::ignore        = amr::detail::fan_out_work(plan);
-    auto const& pieces = plan.local_pieces;
-    core::fan_out(
-        pieces.size(),
-        [&](std::size_t const k) {
-            amr::detail::coarsen_local(plan, plan.pieces[pieces[k]], access, fine_ld, coarse_ld,
-                                       op);
-        },
-        [&] { detail::receive_messages(plan, comm); });
-    detail::unpack_received(plan, [&](auto const& piece, auto& at) {
-        unpack_coarsened(plan, piece, access, coarse_ld, at);
+    detail::while_sending(sends, [&] {
+        std::ignore        = amr::detail::fan_out_work(plan);
+        auto const& pieces = plan.local_pieces;
+        core::fan_out(
+            pieces.size(),
+            [&](std::size_t const k) {
+                amr::detail::coarsen_local(plan, plan.pieces[pieces[k]], access, fine_ld, coarse_ld,
+                                           op);
+            },
+            [&] { detail::receive_messages(plan, comm); });
+        detail::unpack_received(plan, [&](auto const& piece, auto& at) {
+            unpack_coarsened(plan, piece, access, coarse_ld, at);
+        });
     });
-    comm::wait_all(sends);
 }
 
 template<std::size_t dim, typename FineLD, typename CoarseLD>

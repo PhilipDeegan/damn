@@ -34,6 +34,7 @@
 #include <map>
 #include <memory>
 #include <ranges>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -747,6 +748,14 @@ void finish_plan(Plan<dim>& plan)
             }
             plan.by_dst[at[d] - 1].push_back(i);
         }
+        std::set<std::pair<std::size_t, std::string_view>> dsts;
+        for (auto const& p : pieces)
+            if (is_local(p))
+                dsts.emplace(p.dst, p.names.dst);
+        plan.appends_in_order = std::ranges::any_of(pieces, [&](auto const& p) {
+            return is_local(p) and p.src.local != p.dst
+                   and dsts.contains({p.src.local, p.names.src});
+        });
     }
 
     std::map<int, std::vector<std::size_t>> from;
@@ -763,6 +772,7 @@ void finish_plan(Plan<dim>& plan)
                 }))
                 plan.appended.push_back(i);
 
+    plan.fold_at.assign(1, 0); // fold_order is by destination first: its groups consecutive
     if (plan.region != Region::Borders)
         return;
     auto const image = [&](std::size_t const i) {
@@ -800,6 +810,13 @@ void finish_plan(Plan<dim>& plan)
         }
         begin = group.end;
     }
+    for (std::size_t g = 0; g < plan.fold_groups.size(); ++g)
+        if (g == 0
+            or pieces[order[plan.fold_groups[g].begin]].dst
+                   != pieces[order[plan.fold_groups[g - 1].begin]].dst)
+            plan.fold_at.push_back(g + 1);
+        else
+            plan.fold_at.back() = g + 1;
 }
 
 template<std::size_t dim>
@@ -814,7 +831,10 @@ void local_sources(Plan<dim>& plan)
 template<typename Resources_t>
 void fold_sums(Resources_t const& res, Plan<Resources_t::dim> const& plan)
 {
-    core::fan_out(plan.fold_groups.size(), [&](std::size_t const g) { fold_group(res, plan, g); });
+    core::fan_out(plan.fold_at.size() - 1, [&](std::size_t const k) {
+        for (auto g = plan.fold_at[k]; g < plan.fold_at[k + 1]; ++g)
+            fold_group(res, plan, g);
+    });
 }
 
 template<typename Resources_t>
@@ -891,7 +911,7 @@ void fold_group(Resources_t const& res, Plan<Resources_t::dim> const& plan, std:
 template<typename Resources_t>
 void append_items(Resources_t const& res, Plan<Resources_t::dim> const& plan)
 {
-    core::fan_out(plan.by_dst.size(), [&](std::size_t const k) {
+    auto const into = [&](std::size_t const k) {
         for (auto const i : plan.by_dst[k])
         {
             auto const& piece = plan.pieces[i];
@@ -901,7 +921,12 @@ void append_items(Resources_t const& res, Plan<Resources_t::dim> const& plan)
                 });
             });
         }
-    });
+    };
+    if (plan.appends_in_order)
+        for (std::size_t k = 0; k < plan.by_dst.size(); ++k)
+            into(k);
+    else
+        core::fan_out(plan.by_dst.size(), into);
 }
 
 template<typename Resources_t>

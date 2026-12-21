@@ -116,12 +116,18 @@ struct Plan
     //  destination's space (fold_sums' order), and the groups of one destination and pair
     std::vector<std::size_t> fold_order{};
     std::vector<FoldGroup<dim>> fold_groups{};
+    // per destination patch + 1 (CSR): its fold_groups, summed in order by one task (pairs of
+    //  other sources may share its destination resource)
+    std::vector<std::size_t> fold_at{};
     std::vector<std::byte const*> sources{}; // per piece, its values for fold_sums (per copy)
     // Leaving: per destination resource, its first piece (cell_items::appended once each)
     std::vector<std::size_t> appended{};
     // the local pieces per destination patch, plan order: core::fan_out's tasks (pieces of a
     //  destination overlap at corners, the later's values kept)
     std::vector<std::vector<std::size_t>> by_dst{};
+    // a local piece's source is another destination's resource: items appended in order (an
+    //  append may move the items another task reads)
+    bool appends_in_order = false;
 };
 
 template<std::size_t dim>

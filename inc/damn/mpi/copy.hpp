@@ -1199,15 +1199,20 @@ void Copy<DAO>::Impl::post_receives()
         if (receiving_ or on_device_ or latency_)
             return;
         f_.recvs.resize(plan_.from.size());
-        for (std::size_t j = 0; j < plan_.from.size(); ++j)
+        // every buffer sized first: nothing throws once a receive is posted (abandon cancels
+        //  them only when receiving_)
+        for (auto const& [peer, indices] : plan_.from)
         {
-            auto const& [peer, indices] = plan_.from[j];
-            std::size_t bytes           = 0;
+            std::size_t bytes = 0;
             for (auto const i : indices)
                 bytes += plan_.pieces[i].bytes;
-            auto& buffer = plan_.received[peer];
-            buffer.resize(bytes);
-            f_.recvs[j] = comm::receive(std::span{buffer}, peer, outbox_.tag(), comm_);
+            plan_.received[peer].resize(bytes);
+        }
+        for (std::size_t j = 0; j < plan_.from.size(); ++j)
+        {
+            auto const peer = plan_.from[j].first;
+            f_.recvs[j]
+                = comm::receive(std::span{plan_.received[peer]}, peer, outbox_.tag(), comm_);
         }
         receiving_ = true;
     }

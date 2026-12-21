@@ -4,6 +4,7 @@
 #include "gtest/gtest.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -95,13 +96,22 @@ TEST(Executor, ownGroupTakesTheCostliestFirst)
 //  the costliest
 TEST(Executor, cheapestUnderTheCapToOthers)
 {
-    // group 0's thread busy first, so group 1's thread meets group 0's queue whole
+    // group 0's thread busy until group 1's took the two under its cap, so group 1's thread
+    //  meets group 0's queue whole (bounded: a broken executor fails the order, not hangs)
     Executor ex{{{.threads = 1}, {.threads = 1, .also = {0}, .also_cost = 2.5}}};
     std::mutex m;
     std::vector<std::pair<double, std::size_t>> taken; // cost, group of the thread
-    thread_local std::size_t mine = 9;
+    std::atomic<std::size_t> cheap = 0;                // taken by group 1's thread
+    thread_local std::size_t mine  = 9;
     TaskGraph g;
-    auto const hold = g.add([&] { mine = 0, spin(100ms); }, {.group = 0, .cost = 100});
+    auto const hold = g.add(
+        [&] {
+            mine            = 0;
+            auto const till = Clock::now() + 5s;
+            while (cheap.load() < 2 and Clock::now() < till)
+                std::this_thread::yield();
+        },
+        {.group = 0, .cost = 100});
     auto const wake = g.add([&] { mine = 1; }, {.group = 1});
     for (double const cost : {3.0, 1.0, 4.0, 2.0})
     {
@@ -110,6 +120,8 @@ TEST(Executor, cheapestUnderTheCapToOthers)
                 spin(20ms);
                 std::scoped_lock lock{m};
                 taken.emplace_back(cost, mine);
+                if (mine == 1)
+                    ++cheap;
             },
             {.group = 0, .cost = cost});
         g.after(t, wake);
@@ -337,6 +349,72 @@ TEST(Executor, exceptionStopsDependents)
         EXPECT_THROW(ex.wait(run), std::runtime_error);
         EXPECT_FALSE(after);
     }
+}
+
+// a main task's nested wait on its own run, failed: ends once the workers' tasks have, not on the
+//  task it is in. Ordered by handshakes (bounded): the main task waits first, the failure is
+//  recorded before the task waited for ends
+TEST(Executor, nestedWaitOnAFailedRunEnds)
+{
+    Executor ex{{{.threads = 2}}};
+    TaskGraph g;
+    std::atomic<bool> entered{false};
+    std::atomic<Executor::Run const*> self{nullptr};
+    auto const until = [](auto const& ready) {
+        auto const till = Clock::now() + 5s;
+        while (!ready() and Clock::now() < till)
+            std::this_thread::yield();
+    };
+    auto const bad  = g.add([&] {
+        until([&] { return entered.load(); });
+        throw std::runtime_error("bad");
+    });
+    auto const slow = g.add([&, bad] { // done (its run's error with it) under the executor's lock
+        until([&] { return self.load() and self.load()->done(bad); });
+    });
+    g.add(
+        [&] {
+            entered = true;
+            ex.wait(*self.load(), std::array{slow});
+        },
+        {.runs = Runs::main}); // run only in the wait below, after self is set
+    auto const run = ex.submit(std::move(g));
+    self           = &run;
+    EXPECT_THROW(ex.wait(run), std::runtime_error);
+    EXPECT_TRUE(entered);
+}
+
+// another group's thread takes equal costs in submission order
+TEST(Executor, cheapestTiesBySubmission)
+{
+    Executor ex{{{.threads = 1}, {.threads = 1, .also = {0}, .also_cost = 50}}};
+    std::mutex m;
+    std::vector<std::size_t> order;
+    std::atomic<std::size_t> stolen = 0;
+    thread_local std::size_t mine   = 9;
+    TaskGraph g;
+    g.add(
+        [&] { // group 0's thread busy until group 1's took them all (bounded)
+            mine            = 0;
+            auto const till = Clock::now() + 5s;
+            while (stolen.load() < 3 and Clock::now() < till)
+                std::this_thread::yield();
+        },
+        {.group = 0, .cost = 100});
+    auto const wake = g.add([&] { mine = 1; }, {.group = 1});
+    for (std::size_t i = 0; i < 3; ++i)
+        g.after(g.add(
+                    [&, i] {
+                        std::scoped_lock lock{m};
+                        order.push_back(i);
+                        if (mine == 1)
+                            ++stolen;
+                    },
+                    {.group = 0, .cost = 1}),
+                wake);
+    ex.wait(ex.submit(std::move(g)));
+    EXPECT_EQ(stolen.load(), 3u); // else the hold timed out: the owner's order, not the steal's
+    EXPECT_EQ(order, (std::vector<std::size_t>{0, 1, 2}));
 }
 
 // the same graph with and without threads: the same values (each task a function of its
