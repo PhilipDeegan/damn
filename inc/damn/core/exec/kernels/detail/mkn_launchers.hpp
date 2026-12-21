@@ -12,6 +12,7 @@
 
 #include "mkn/gpu.hpp"
 #include "mkn/gpu/stream.hpp"
+#include "mkn/kul/limits.hpp"
 
 #include <algorithm>
 #include <type_traits>
@@ -156,7 +157,7 @@ public:
     {
         std::size_t max = 0;
         for (std::size_t tidx = 0; tidx < tiles().size(); ++tidx)
-            max = std::max<std::size_t>(max, tiles()[tidx]().local_box().size());
+            max = mkn::kul::max_of<std::size_t>(max, tiles()[tidx]().local_box().size());
         return max;
     }
 

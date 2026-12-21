@@ -3,10 +3,12 @@
 
 // damn::amr::refine and coarsen between patches of any rank, collective: doc/mpi/inter_level.md
 
+#include "damn/core/exec/fan_out.hpp"
 #include "damn/core/logger.hpp"
 #include "damn/core/memory/scratch.hpp"
 
 #include "damn/amr/copy.hpp"
+#include "damn/amr/copy_dao.hpp"
 #include "damn/amr/inter_level.hpp"
 #include "damn/amr/level_map.hpp"
 #include "damn/amr/neighbours.hpp"
@@ -21,6 +23,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace damn::mpi
@@ -38,19 +41,22 @@ namespace detail
             sends[at++] = comm::send(buffer, peer, inter_level_tag, comm);
     }
 
-    // per peer (the plan's from): its message received, then unpack(piece, at) for its pieces in
-    //  plan order
+    // per peer (the plan's from): its message received
     template<std::size_t dim>
-    void receive_all(amr::LevelPlan<dim>& plan, comm::Comm const& comm, auto&& unpack)
+    void receive_messages(amr::LevelPlan<dim>& plan, comm::Comm const& comm)
+    {
+        DAMN_LOG_SCOPE(2, "damn::mpi::inter_level::wait"); // for the peers' messages
+        for (auto const& [peer, _] : plan.from)
+            comm::receive_message(peer, inter_level_tag, plan.received[peer], comm);
+    }
+
+    // per peer (the plan's from, received): unpack(piece, at) for its pieces in plan order
+    template<std::size_t dim>
+    void unpack_received(amr::LevelPlan<dim>& plan, auto&& unpack)
     {
         for (auto const& [peer, indices] : plan.from)
         {
-            auto& buffer = plan.received[peer];
-            {
-                DAMN_LOG_SCOPE(2, "damn::mpi::inter_level::wait"); // for the peer's message
-                comm::receive_message(peer, inter_level_tag, buffer, comm);
-            }
-
+            auto& buffer        = plan.received[peer];
             std::byte const* at = buffer.data();
             for (auto const i : indices)
                 unpack(plan.pieces[i], at);
@@ -75,7 +81,6 @@ void refine(auto op, amr::LevelRegion const region, amr::LevelMap<dim>& map,
         throw std::runtime_error("damn::mpi::refine: not a refine region");
     check_access(access, pairs.size());
     auto& plan = level_plan_for(region, op.stencil, map, pairs, coarse_ld, fine_ld);
-    clear_scratch(plan, access, fine_ld);
 
     auto const fine_rank = [&](auto const& piece) { return plan.targets[piece.target].fine.rank; };
 
@@ -92,26 +97,23 @@ void refine(auto op, amr::LevelRegion const region, amr::LevelMap<dim>& map,
     core::Scratch<comm::Request> sends{plan.sent.size()}; // until the sends are waited for
     detail::send_all(plan.sent, comm, sends);
 
-    // local, but those done on the device
-    for (std::size_t i = 0; i < plan.pieces.size(); ++i)
-    {
-        auto const& piece = plan.pieces[i];
-        if (!amr::detail::fine_is_local(plan, piece) or !amr::detail::coarse_is_local(piece))
-            continue; // the latter received below (plan.from)
-        if (i < on_device.size() and on_device[i])
-            continue;
-        plan.local.clear();
-        pack_coarse_piece(plan, piece, access, coarse_ld, alpha, plan.local);
-        std::byte const* at = plan.local.data();
-        unpack_coarse_piece(plan, piece, access, fine_ld, op, at);
-    }
-
-    detail::receive_all(plan, comm, [&](auto const& piece, auto& at) {
+    // local, but those done on the device, a task a fine patch; meanwhile the other ranks'
+    //  messages received here, unpacked after (their pieces' patches the tasks' too)
+    auto const& work = amr::detail::fan_out_work(plan);
+    core::fan_out(
+        work.size(),
+        [&](std::size_t const k) {
+            amr::detail::refine_local(plan, work[k], on_device, access, coarse_ld, fine_ld, op,
+                                      alpha);
+        },
+        [&] { detail::receive_messages(plan, comm); });
+    detail::unpack_received(plan, [&](auto const& piece, auto& at) {
         unpack_coarse_piece(plan, piece, access, fine_ld, op, at);
     });
 
-    refined_items(plan, access, fine_ld);
-    refine_fields(plan, access, fine_ld, op);
+    core::fan_out(work.size(), [&](std::size_t const k) {
+        amr::detail::refined(plan, work[k], access, fine_ld, op);
+    });
     comm::wait_all(sends);
 }
 
@@ -141,22 +143,25 @@ void coarsen(auto op, amr::LevelMap<dim>& map, std::vector<amr::LevelPair> const
     for (auto const& piece : plan.pieces) // one per target
     {
         auto const& target = plan.targets[piece.target];
-        if (target.fine_local == not_local)
-            continue; // received below (plan.from), if the coarse patch is mine
-        if (!amr::detail::coarse_is_local(piece))
-        {
-            pack_coarsened(plan, target, access, fine_ld, op, plan.sent[piece.coarse.patch.rank]);
-            continue;
-        }
-        plan.local.clear();
-        pack_coarsened(plan, target, access, fine_ld, op, plan.local);
-        std::byte const* at = plan.local.data();
-        unpack_coarsened(plan, piece, access, coarse_ld, at);
+        if (target.fine_local == not_local or amr::detail::coarse_is_local(piece))
+            continue; // received below (plan.from), if the coarse patch is mine; local: tasks
+        pack_coarsened(plan, target, access, fine_ld, op, plan.sent[piece.coarse.patch.rank]);
     }
     core::Scratch<comm::Request> sends{plan.sent.size()}; // until the sends are waited for
     detail::send_all(plan.sent, comm, sends);
 
-    detail::receive_all(plan, comm, [&](auto const& piece, auto& at) {
+    // the local pieces a task each, meanwhile the other ranks' messages received here, unpacked
+    //  after (into the same coarse patches)
+    std::ignore        = amr::detail::fan_out_work(plan);
+    auto const& pieces = plan.local_pieces;
+    core::fan_out(
+        pieces.size(),
+        [&](std::size_t const k) {
+            amr::detail::coarsen_local(plan, plan.pieces[pieces[k]], access, fine_ld, coarse_ld,
+                                       op);
+        },
+        [&] { detail::receive_messages(plan, comm); });
+    detail::unpack_received(plan, [&](auto const& piece, auto& at) {
         unpack_coarsened(plan, piece, access, coarse_ld, at);
     });
     comm::wait_all(sends);

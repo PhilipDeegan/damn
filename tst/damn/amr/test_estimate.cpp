@@ -105,10 +105,10 @@ TEST(Estimate, ChooseKeepsTheCheapestCandidate)
     auto t          = single_node(4);
     t.ranks[2].node = t.ranks[3].node = 1;
     auto const cells = [](int, std::vector<Box2> const& bs) { return cell_weights(bs); };
-    Decompose<2> whole{t, cells, {64, 64}};
+    Decompose<2> whole{t, cells, {{64, 64}}};
     whole.cut = false; // one patch on one rank: invalid
-    Decompose<2> cut{t, cells, {16, 16}};
-    Decompose<2> finest{t, cells, {16, 16}, "finest"};
+    Decompose<2> cut{t, cells, {{16, 16}}};
+    Decompose<2> finest{t, cells, {{16, 16}}, "finest"};
     std::vector<std::vector<Box2>> const boxes{{h.domain}, {box(32, 32, 95, 95)}};
     auto const c   = exchange_costs(1e-6, 1e-9, 10.);
     auto const got = choose(h, 0, boxes, {whole, cut, finest}, 2, c);

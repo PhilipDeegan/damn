@@ -7,6 +7,7 @@
 #include "damn/core/memory/span_moves.hpp"
 #include "damn/core/vector.hpp"
 
+#include "mkn/kul/limits.hpp"
 #include "mkn/kul/span.hpp"
 
 #include "gtest/gtest.h"
@@ -112,7 +113,7 @@ TEST(Staging, values_of_any_size)
 
 TEST(Staging, refuses_sizes_past_size_t)
 {
-    auto constexpr max = (std::numeric_limits<std::size_t>::max)();
+    auto constexpr max = mkn::kul::max_v<std::size_t>;
     EXPECT_THROW((Staging<double, cpu>{{max}}()), std::length_error);
     EXPECT_THROW((Staging<double, cpu>{{max / 8 - 1, max / 8 - 1}}()), std::length_error); // total
 }

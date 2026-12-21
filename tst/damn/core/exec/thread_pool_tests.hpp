@@ -3,6 +3,7 @@
 
 // built threaded and synchronous (DAMN_THREAD_POOL_SYNC): the same results either way
 
+#include "damn/core/exec/cpus.hpp"
 #include "damn/core/exec/reset.hpp"
 #include "damn/core/exec/thread_pool.hpp"
 #include "damn/core/reset_ids.hpp"
@@ -11,9 +12,12 @@
 
 #include "gtest/gtest.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <mutex>
+#include <span>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -164,6 +168,158 @@ TEST(ThreadPool, whereTasksRun)
         EXPECT_EQ(on_caller, 0); // the pools' threads
 }
 
+// the sibling pool: its own threads, none of the compute pools'; without one, the caller's
+TEST(ThreadPool, siblingTasksRunOnTheirOwnThreads)
+{
+    auto& tp = ThreadPool::INSTANCE();
+    tp.configure(ThreadPool::Layout{.pools = 2, .threads = 2, .siblings = 3});
+    auto const caller = std::this_thread::get_id();
+    std::mutex mutex;
+    std::vector<std::thread::id> compute, sibling;
+    tp.patch_exec(
+        16, [](std::size_t const i) { return View{i}; },
+        [&](View const&) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::scoped_lock lock{mutex};
+            compute.push_back(std::this_thread::get_id());
+        });
+    for (int k = 0; k < 16; ++k)
+        tp.sibling_task([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            std::scoped_lock lock{mutex};
+            sibling.push_back(std::this_thread::get_id());
+        });
+    tp.sibling_wait();
+    ASSERT_EQ(sibling.size(), 16u);
+    EXPECT_EQ(tp.siblings(), 3u);
+    for (auto const id : sibling)
+    {
+        if constexpr (ThreadPool::synchronous)
+            EXPECT_EQ(id, caller);
+        else
+        {
+            EXPECT_NE(id, caller);
+            EXPECT_EQ(std::count(compute.begin(), compute.end(), id), 0);
+        }
+    }
+
+    tp.configure(2, 2); // no sibling pool
+    EXPECT_EQ(tp.siblings(), 0u);
+    std::thread::id ran;
+    tp.sibling_task([&] { ran = std::this_thread::get_id(); });
+    tp.sibling_wait();
+    EXPECT_EQ(ran, caller);
+    tp.configure(1, 1);
+}
+
+// pinned (cpus::split): compute threads on cores' first CPUs, sibling threads on their second
+TEST(ThreadPool, pinnedThreadsRunOnTheirCpus)
+{
+    auto const cores = cpus::cores();
+    if (cores.size() < 2 or cores[0].size() < 2 or cores[1].size() < 2)
+        GTEST_SKIP() << "needs the first 2 cores with SMT siblings";
+    auto const before = cpus::allowed();
+    auto const pin    = cpus::split(2, 2);
+    auto& tp          = ThreadPool::INSTANCE();
+    tp.configure(ThreadPool::Layout{.pools = 2, .threads = 1, .siblings = 2, .pin = pin});
+    EXPECT_EQ(cpus::current(), pin.main);
+
+    std::mutex mutex;
+    std::vector<int> compute, sibling;
+    tp.patch_exec(
+        16, [](std::size_t const i) { return View{i}; },
+        [&](View const&) {
+            std::scoped_lock lock{mutex};
+            compute.push_back(cpus::current());
+        });
+    for (int k = 0; k < 16; ++k)
+        tp.sibling_task([&] {
+            std::scoped_lock lock{mutex};
+            sibling.push_back(cpus::current());
+        });
+    tp.sibling_wait();
+    tp.configure(1, 1);
+    EXPECT_TRUE(cpus::pin(before));
+
+    auto const in = [](std::vector<int> const& set, int const cpu) {
+        return std::find(set.begin(), set.end(), cpu) != set.end();
+    };
+    if constexpr (!ThreadPool::synchronous) // synchronous: all on the caller, pin.main
+    {
+        for (auto const cpu : compute)
+            EXPECT_TRUE(in(pin.compute, cpu)) << cpu;
+        for (auto const cpu : sibling)
+            EXPECT_TRUE(in(pin.siblings, cpu)) << cpu;
+    }
+    for (std::size_t k = 0; k < pin.compute.size(); ++k) // a core's two CPUs
+        EXPECT_EQ(cpus::core_of(pin.compute[k]), cpus::core_of(pin.siblings[k]));
+}
+
+// only the calling thread pinned: the threads keep the CPUs it had, not its new one
+TEST(ThreadPool, threadsWithoutACpuKeepTheCallersFormerCpus)
+{
+    auto const before = cpus::allowed();
+    if (before.size() < 2)
+        GTEST_SKIP() << "needs 2 CPUs";
+    auto& tp = ThreadPool::INSTANCE();
+    tp.configure(ThreadPool::Layout{
+        .pools = 2, .threads = 1, .siblings = 1, .pin = {.main = before.back()}});
+    EXPECT_EQ(cpus::allowed(), std::vector{before.back()});
+
+    std::mutex mutex;
+    std::vector<std::vector<int>> seen;
+    tp.patch_exec(
+        4, [](std::size_t const i) { return View{i}; },
+        [&](View const&) {
+            std::scoped_lock lock{mutex};
+            seen.push_back(cpus::allowed());
+        });
+    tp.sibling_task([&] {
+        std::scoped_lock lock{mutex};
+        seen.push_back(cpus::allowed());
+    });
+    tp.sibling_wait();
+    tp.configure(2, 1); // threads made again while the caller is still pinned
+    tp.patch_exec(
+        4, [](std::size_t const i) { return View{i}; },
+        [&](View const&) {
+            std::scoped_lock lock{mutex};
+            seen.push_back(cpus::allowed());
+        });
+    tp.configure(1, 1);
+    EXPECT_TRUE(cpus::pin(before));
+    if constexpr (!ThreadPool::synchronous)
+    {
+        for (auto const& cpus : seen)
+            EXPECT_EQ(cpus, before);
+    }
+}
+
+TEST(ThreadPool, aThreadListedAsMinusOneIsNotPinned)
+{
+    auto const before = cpus::allowed();
+    if (before.size() < 2)
+        GTEST_SKIP() << "needs 2 CPUs";
+    auto& tp = ThreadPool::INSTANCE();
+    tp.configure(ThreadPool::Layout{
+        .pools = 1, .threads = 2, .siblings = 1, .pin = {.compute = {-1, before[0]}}});
+
+    std::mutex mutex;
+    std::vector<std::vector<int>> seen;
+    tp.patch_exec(
+        8, [](std::size_t const i) { return View{i}; },
+        [&](View const&) {
+            std::scoped_lock lock{mutex};
+            seen.push_back(cpus::allowed());
+        });
+    tp.configure(1, 1);
+    if constexpr (!ThreadPool::synchronous)
+    {
+        for (auto const& cpus : seen)
+            EXPECT_TRUE(cpus == before or cpus == std::vector{before[0]});
+    }
+}
+
 namespace
 {
     // the binary's session (its threads joined at exit, before phlop's timer goes)
@@ -174,6 +330,85 @@ TEST(Session, madeAtFileScopeWithThePools)
 {
     ASSERT_TRUE(session);
     EXPECT_TRUE(ThreadPool::INSTANCE().running());
+}
+
+// with hooks: on_done once per patch, on the calling thread; the dispatch order kept
+//  (synchronous: the tasks' order too)
+TEST(ThreadPool, patchExecHooks)
+{
+    Pools pools;
+    std::size_t constexpr n = 13;
+    auto const caller       = std::this_thread::get_id();
+    std::vector<std::size_t> order(n), dispatched, done(n, 0), ran;
+    for (std::size_t k = 0; k < n; ++k)
+        order[k] = n - 1 - k;
+    std::atomic<bool> off_caller = false;
+    std::mutex ran_mutex;
+
+    ThreadPool::INSTANCE().patch_exec(
+        n,
+        [&](std::size_t const i) {
+            dispatched.push_back(i); // views are made on the calling thread, in dispatch order
+            return View{i};
+        },
+        [&](View const& v) {
+            std::scoped_lock lock{ran_mutex};
+            ran.push_back(v.patch);
+        },
+        ThreadPool::PatchHooks{.order = order,
+                               .on_done =
+                                   [&](std::size_t const i) {
+                                       off_caller
+                                           = off_caller or std::this_thread::get_id() != caller;
+                                       ++done[i];
+                                   },
+                               .idle = [] {}});
+
+    EXPECT_EQ(dispatched, order);
+    EXPECT_FALSE(off_caller);
+    for (auto const d : done)
+        EXPECT_EQ(d, 1u);
+    if constexpr (ThreadPool::synchronous)
+    {
+        EXPECT_EQ(ran, order);
+    }
+    EXPECT_THROW(ThreadPool::INSTANCE().patch_exec(
+                     n, [](std::size_t const i) { return View{i}; }, [](View const&) {},
+                     ThreadPool::PatchHooks{.order   = std::span{order}.first(2),
+                                            .on_done = [](std::size_t) {},
+                                            .idle    = [] {}}),
+                 std::runtime_error);
+    for (auto const bad : {std::size_t{0}, n}) // a patch twice (one missing), one out of range
+    {
+        auto wrong = order;
+        wrong[1]   = bad == 0 ? wrong[0] : n;
+        EXPECT_THROW(ThreadPool::INSTANCE().patch_exec(
+                         n, [](std::size_t const i) { return View{i}; }, [](View const&) {},
+                         ThreadPool::PatchHooks{
+                             .order = wrong, .on_done = [](std::size_t) {}, .idle = [] {}}),
+                     std::runtime_error);
+    }
+}
+
+// a hook throwing after a task did: the hook's exception leaves, the task's is dropped (the next
+//  patch_exec does not rethrow it)
+TEST(ThreadPool, patchExecHookThrowDropsTheTasks)
+{
+    Pools pools;
+    std::size_t constexpr n = 4;
+    auto const make         = [](std::size_t const i) { return View{i}; };
+    EXPECT_THROW(
+        ThreadPool::INSTANCE().patch_exec(
+            n, make,
+            [](View const& v) {
+                if (v.patch == 0)
+                    throw std::runtime_error("task");
+            },
+            ThreadPool::PatchHooks{.on_done = [](std::size_t) { throw std::logic_error("hook"); },
+                                   .idle    = [] {}}),
+        std::logic_error);
+    EXPECT_NO_THROW(ThreadPool::INSTANCE().patch_exec(n, make, [](View const&) {}));
+    EXPECT_TRUE(ThreadPool::INSTANCE().all_finished());
 }
 
 } // namespace damn::core

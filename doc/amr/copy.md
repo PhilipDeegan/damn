@@ -15,8 +15,25 @@ A copy is what goes where (a `Region`) and what happens on arrival (an `Arrival`
 | `gather_leaving` | `Leaving` | `Append` | `CellItemData` | items a neighbour holds outside its domain are appended to the domain of the patch owning their cell; the source arrays are not cleared |
 
 ```cpp
-copy(fill_ghosts, neighbours, {"Bx", "By"}, level_data);
+copy(fill_ghosts, neighbours, same_names("Bx", "By"), level_data);
+copy(sum_borders, neighbours, pairs, level_data, accessors);
 ```
+
+## Arguments
+
+A copy's arguments are a tree (`amr/copy_dao.hpp`), each node at most three wide:
+
+| Node | Members | What |
+|---|---|---|
+| `CopyDAO` | `op`, `route`, `res` | the copy |
+| `CopyOp` | `region`, `arrival` (compile time) | what kind: `fill_ghosts`, `sum_borders`, `max_borders`, `gather_leaving` |
+| `Route` | `n`, `pairs` | what moves along which links: the neighbours and the resource pairs |
+| `Resources` | `ld`, `access` | the level's data, and how it is reached (`by_name` by default) |
+
+`copy` takes a `CopyDAO`, or its leaves as plain arguments in order (`MKN_KUL_DAO_FN`,
+`doc/core/def.md`), the nodes deduced from them. The copy's steps take the node they use: a plan
+the `CopyDAO` (`plan_for`), a piece's resources the `Resources` (`src_of`, `dst_of`), a piece's
+bytes the `CopyDAO` (`pack_piece`, `unpack_piece`: region and arrival from its op).
 
 ## Resources
 
@@ -25,8 +42,9 @@ both sides have the same name.
 
 How a copy reaches a piece's resources on a patch's data:
 
-- **`by_name`** (the default): looked up by their names (`for_each_resource`).
-- **accessors**: the caller's, one per pair in the pairs' order (a `std::vector`, for example).
+- **`by_name`** (the default, `access` left out): looked up by their names (`for_each_resource`).
+- **accessors**: the caller's, one per pair in the pairs' order (a `std::vector`, for example),
+  after the level data.
   `access[piece.pair].src(patch_data)` and `.dst(patch_data)` return the typed resources
   directly (a reference, or a handle holding a pointer), with no lookup. The names are still
   used to plan: they give the geometry and the plan's key.
@@ -57,8 +75,8 @@ This follows from its link's `Distance`:
 | `Numa` | as `Local`, for now |
 | `Node`, `Remote` | `damn::amr::copy` throws; `damn::mpi::copy` (`damn/mpi/copy.hpp`) sends them, with the pieces packed by `pack_piece` and unpacked by `unpack_piece` |
 
-GPU builds do the copy on the device (`device_copy.hpp`) when every piece's resources are on the
-device, for `Assign`, `Sum` and `Append`; otherwise the host path does it.
+Builds with mkn.gpu do the copy on the device (`device_copy.hpp`) when every piece's resources
+are device resources (`doc/amr/device_copy.md#device-resources`), for `Assign`, `Sum` and `Append`; otherwise the host path does it.
 
 A `BoxData` whose values are a C ordered array over a box (`SpanBoxData`: `box_span` gives its
 data and the box of its points) is copied span by span, a run along the last direction being

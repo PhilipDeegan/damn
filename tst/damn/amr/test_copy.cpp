@@ -7,6 +7,8 @@
 
 #include "tst/damn/amr/toy.hpp"
 
+#include "mkn/kul/limits.hpp"
+
 #include "gtest/gtest.h"
 
 #include <algorithm>
@@ -40,7 +42,7 @@ TEST_P(GhostFill, ghostsGetTheNeighboursDomainValues)
     });
 
     auto n = neighbours_of(h);
-    copy(fill_ghosts, n, {name}, ld);
+    copy(fill_ghosts, n, same_names(name), ld);
 
     // a ghost point is filled iff some (other or shifted) patch's domain covers it
     auto const domain_nodes = [&](auto const& f, auto const& p) { return domain_box(f, p.box); };
@@ -86,8 +88,8 @@ TEST_P(GhostFill, eachGhostPointFromOnePiece)
     auto const h                 = make_hierarchy({periodic, periodic});
     auto ld                      = allocate(h.levels[0], 0, make_patch_data);
     auto n                       = neighbours_of(h);
-    auto const pairs             = same_names({name});
-    auto const& plan             = plan_for(Region::Ghosts, n, ld, pairs);
+    auto const pairs             = same_names(name);
+    auto const& plan             = plan_for(fill_ghosts, n, pairs, ld);
 
     std::map<std::pair<std::size_t, std::array<int, 2>>, int> writes;
     for (auto const& piece : plan.pieces)
@@ -114,11 +116,11 @@ TEST_P(GhostFill, thePlanOrderDoesNotMatter)
         auto n = neighbours_of(h);
         if (reversed)
         {
-            auto const pairs = same_names({name});
-            auto& pieces     = plan_for(Region::Ghosts, n, ld, pairs).pieces;
+            auto const pairs = same_names(name);
+            auto& pieces     = plan_for(fill_ghosts, n, pairs, ld).pieces;
             std::reverse(pieces.begin(), pieces.end());
         }
-        copy(fill_ghosts, n, {name}, ld);
+        copy(fill_ghosts, n, same_names(name), ld);
         return ld;
     };
     auto a = filled(false), b = filled(true);
@@ -155,7 +157,7 @@ TEST_P(BorderOps, sumCountsEveryPatchImageCoveringAPoint)
     });
 
     auto n = neighbours_of(h);
-    copy(sum_borders, n, {"rho"}, ld);
+    copy(sum_borders, n, same_names("rho"), ld);
 
     for_each_patch(ld, [&](auto const& patch, auto& data) {
         auto& f         = data.rho;
@@ -188,7 +190,7 @@ TEST_P(BorderOps, sumIsTheSameBitsOnEveryPatchHoldingAPoint)
     });
 
     auto n = neighbours_of(h);
-    copy(sum_borders, n, {"rho"}, ld);
+    copy(sum_borders, n, same_names("rho"), ld);
 
     // every (patch, shift) image, ordered by its box
     std::vector<Point2> shifts{Point2{}};
@@ -236,7 +238,7 @@ TEST_P(BorderOps, maxIsTheLargestOfEveryPatchImageCoveringAPoint)
     });
 
     auto n = neighbours_of(h);
-    copy(max_borders, n, {"Bx"}, ld);
+    copy(max_borders, n, same_names("Bx"), ld);
 
     for_each_patch(ld, [&](auto const& patch, auto& data) {
         auto& f         = data.Bx;
@@ -245,7 +247,7 @@ TEST_P(BorderOps, maxIsTheLargestOfEveryPatchImageCoveringAPoint)
             double max = 0;
             for (auto const& [img, b] : imgs)
                 if (isIn(p, b))
-                    max = std::max(max, img.id + 1.);
+                    max = mkn::kul::max_of(max, img.id + 1.);
             EXPECT_EQ(value(f, patch.box, p), max) << "patch " << patch.id << " " << p;
         });
     });
@@ -339,7 +341,7 @@ TEST(Copy, oneCopyExchangesAllItsResources)
         }
     });
 
-    copy(fill_ghosts, n, moments, ld);
+    copy(fill_ghosts, n, same_names(moments), ld);
 
     for_each_patch(ld, [&](auto const& patch, auto& data) {
         for (auto const& name : moments)
@@ -394,15 +396,15 @@ TEST(Copy, accessorsGiveWhatNamesGive)
 
         auto n_name = neighbours_of(h);
         auto n_acc  = neighbours_of(h);
-        copy(fill_ghosts, n_name, {"Bx"}, by_name);
-        copy(sum_borders, n_name, {"rho"}, by_name);
+        copy(fill_ghosts, n_name, same_names("Bx"), by_name);
+        copy(sum_borders, n_name, same_names("rho"), by_name);
         copy(gather_leaving, n_name, std::vector<ResourcePair>{{"patch_ghost", "domain"}}, by_name);
-        copy(fill_ghosts, n_acc, same_names({"Bx"}), std::array{Member<&toy::PatchData::Bx>{}},
-             by_acc);
-        copy(sum_borders, n_acc, same_names({"rho"}), std::array{Member<&toy::PatchData::rho>{}},
-             by_acc);
-        copy(gather_leaving, n_acc, std::vector<ResourcePair>{{"patch_ghost", "domain"}},
-             std::array{GhostsToDomain{}}, by_acc);
+        copy(fill_ghosts, n_acc, same_names("Bx"), by_acc,
+             std::array{Member<&toy::PatchData::Bx>{}});
+        copy(sum_borders, n_acc, same_names("rho"), by_acc,
+             std::array{Member<&toy::PatchData::rho>{}});
+        copy(gather_leaving, n_acc, std::vector<ResourcePair>{{"patch_ghost", "domain"}}, by_acc,
+             std::array{GhostsToDomain{}});
 
         auto const same_bits = [](double const a, double const b) {
             return std::bit_cast<std::uint64_t>(a) == std::bit_cast<std::uint64_t>(b);
@@ -430,8 +432,8 @@ TEST(Copy, accessorsAreOnePerPair)
     auto const h = make_hierarchy({true, true});
     auto ld      = allocate(h.levels[0], 0, make_patch_data);
     auto n       = neighbours_of(h);
-    EXPECT_THROW(copy(fill_ghosts, n, same_names({"Bx", "rho"}),
-                      std::array{Member<&toy::PatchData::Bx>{}}, ld),
+    EXPECT_THROW(copy(fill_ghosts, n, same_names("Bx", "rho"), ld,
+                      std::array{Member<&toy::PatchData::Bx>{}}),
                  std::runtime_error);
 }
 
@@ -548,9 +550,9 @@ TEST(Copy, spansGiveWhatPointsGive)
 
         auto run = [&]<bool spans>() {
             auto n = neighbours_of(h);
-            copy(fill_ghosts, n, same_names({"Bx"}), std::array{SpanOrPoint<spans, 0>{}}, ld);
-            copy(sum_borders, n, same_names({"rho"}), std::array{SpanOrPoint<spans, 1>{}}, ld);
-            copy(max_borders, n, same_names({"Bx"}), std::array{SpanOrPoint<spans, 0>{}}, ld);
+            copy(fill_ghosts, n, same_names("Bx"), ld, std::array{SpanOrPoint<spans, 0>{}});
+            copy(sum_borders, n, same_names("rho"), ld, std::array{SpanOrPoint<spans, 1>{}});
+            copy(max_borders, n, same_names("Bx"), ld, std::array{SpanOrPoint<spans, 0>{}});
         };
         run.template operator()<true>();
         run.template operator()<false>();
@@ -576,9 +578,10 @@ TEST(Copy, rejectsUnknownAndNonBoxResources)
     auto ld      = allocate(h.levels[0], 0, make_patch_data);
     auto n       = neighbours_of(h);
 
-    EXPECT_THROW(copy(fill_ghosts, n, {"alpha_particles"}, ld), std::runtime_error);
-    EXPECT_THROW(copy(fill_ghosts, n, {"rhoo"}, ld), std::runtime_error);
-    EXPECT_THROW(copy(fill_ghosts, n, {"domain"}, ld), std::runtime_error); // CellItemData
+    EXPECT_THROW(copy(fill_ghosts, n, same_names("alpha_particles"), ld), std::runtime_error);
+    EXPECT_THROW(copy(fill_ghosts, n, same_names("rhoo"), ld), std::runtime_error);
+    EXPECT_THROW(copy(fill_ghosts, n, same_names("domain"), ld),
+                 std::runtime_error); // CellItemData
 }
 
 TEST(Copy, plansAreMadeOnceAndKeptInTheNeighbours)
@@ -587,18 +590,18 @@ TEST(Copy, plansAreMadeOnceAndKeptInTheNeighbours)
     auto ld      = allocate(h.levels[0], 0, make_patch_data);
     auto n       = neighbours_of(h);
 
-    copy(fill_ghosts, n, {"Bx"}, ld);
-    copy(sum_borders, n, {"rho"}, ld);
+    copy(fill_ghosts, n, same_names("Bx"), ld);
+    copy(sum_borders, n, same_names("rho"), ld);
     ASSERT_EQ(n.plans.size(), 2u);
     auto const* plan = &n.plans.begin()->second;
 
-    copy(fill_ghosts, n, {"Bx"}, ld);
+    copy(fill_ghosts, n, same_names("Bx"), ld);
     EXPECT_EQ(n.plans.size(), 2u);
     EXPECT_EQ(&n.plans.begin()->second, plan);
 
     // the border sum's buffer holds every copy, no more
-    auto const rho    = same_names({"rho"});
-    auto const& sum   = plan_for(Region::Borders, n, ld, rho); // a plan of n, not of the names
+    auto const rho    = same_names("rho");
+    auto const& sum   = plan_for(sum_borders, n, rho, ld); // a plan of n, not of the names
     std::size_t bytes = 0;
     for (auto const& c : sum.pieces)
         bytes += c.bytes;
@@ -618,11 +621,11 @@ TEST(Copy, aRegridNeedsNewNeighbours)
     ld = allocate(h.levels[0], 0, make_patch_data);
 
     EXPECT_FALSE(is_current(n, h.levels[0]));
-    EXPECT_THROW(copy(fill_ghosts, n, {"Bx"}, ld), std::runtime_error);
+    EXPECT_THROW(copy(fill_ghosts, n, same_names("Bx"), ld), std::runtime_error);
 
     n = neighbours_of(h);
     EXPECT_TRUE(is_current(n, h.levels[0]));
-    EXPECT_NO_THROW(copy(fill_ghosts, n, {"Bx"}, ld));
+    EXPECT_NO_THROW(copy(fill_ghosts, n, same_names("Bx"), ld));
 }
 
 TEST(Copy, theReachMustCoverEveryResource)
@@ -630,7 +633,7 @@ TEST(Copy, theReachMustCoverEveryResource)
     auto const h = make_hierarchy({true, true});
     auto ld      = allocate(h.levels[0], 0, make_patch_data);
     auto short_n = make_neighbours(h, 0, 0, single_node(), reach - 1);
-    EXPECT_THROW(copy(fill_ghosts, short_n, {"Bx"}, ld), std::runtime_error);
+    EXPECT_THROW(copy(fill_ghosts, short_n, same_names("Bx"), ld), std::runtime_error);
 }
 
 TEST(Copy, otherRanksAreNotDoneYet)
@@ -639,7 +642,7 @@ TEST(Copy, otherRanksAreNotDoneYet)
     auto ld      = allocate(h.levels[0], 0, make_patch_data);
     auto n       = neighbours_of(h, 0, single_node(2));
     EXPECT_EQ(farthest(n), Distance::Node);
-    EXPECT_THROW(copy(fill_ghosts, n, {"rho"}, ld), std::runtime_error);
+    EXPECT_THROW(copy(fill_ghosts, n, same_names("rho"), ld), std::runtime_error);
 }
 
 

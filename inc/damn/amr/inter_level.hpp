@@ -7,6 +7,8 @@
 
 #include "damn/core/def.hpp"
 #include "damn/core/def/damn_config.hpp"
+#include "damn/core/def/detail/mkn_gpu.hpp"
+#include "damn/core/exec/fan_out.hpp"
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/box_spans.hpp"
 #include "damn/core/geometry/point.hpp"
@@ -17,6 +19,7 @@
 #include "damn/amr/cell_item_data.hpp"
 #include "damn/amr/cell_items.hpp"
 #include "damn/amr/copy.hpp"
+#include "damn/amr/copy_dao.hpp"
 #include "damn/amr/level_data.hpp"
 #include "damn/amr/level_map.hpp"
 #include "damn/amr/neighbours.hpp"
@@ -31,12 +34,12 @@
 #include <limits>
 #include <map>
 #include <memory>
-#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <string>
 #include <tuple>
 #include <type_traits>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -95,16 +98,28 @@ namespace detail
     template<std::size_t dim, bool items, typename CoarseLD, typename FineLD, typename Fn>
     void with_any_resource(CoarseLD& coarse_ld, FineLD& fine_ld, std::string const& name, Fn&& fn);
 
+    // a level's patch images' boxes for a resource (domain_box, ghost_box), in level order then
+    //  shift order: computed once a plan pair, not per patch pair
+    template<std::size_t dim>
+    struct ImageBoxes
+    {
+        std::vector<core::Box<int, dim>> domain{}, ghost{};
+    };
+    template<std::size_t dim>
+    MKN_KUL_FN_SIG_RET ImageBoxes<dim> image_boxes(std::vector<Patch<dim>> const& patches,
+                                                   std::vector<core::Point<int, dim>> const& shifts,
+                                                   auto const& res);
     template<std::size_t dim>
     MKN_KUL_FN_SIG_RET std::vector<core::Box<int, dim>>
-    fine_boxes(LevelRegion region, LevelMap<dim> const& map, Patch<dim> const& f, auto const& res);
+    fine_boxes(LevelRegion region, Patch<dim> const& f, auto const& res,
+               ImageBoxes<dim> const& fines);
 
     // refine: coarse points past the coarse level's domains, from coarse patches' ghosts
     template<std::size_t dim>
     MKN_KUL_FN_SIG_RET std::vector<std::pair<Link<dim>, core::Box<int, dim>>>
-    coarse_ghost_sources(LevelMap<dim> const& map, Patch<dim> const& f, auto const& cres,
-                         core::Box<int, dim> const& coarse_box,
-                         std::vector<Link<dim>> const& links);
+    coarse_ghost_sources(LevelMap<dim> const& map, Patch<dim> const& f,
+                         core::Box<int, dim> const& coarse_box, std::vector<Link<dim>> const& links,
+                         ImageBoxes<dim> const& coarses);
 
     template<std::size_t dim>
     MKN_KUL_FN_SIG_RET std::size_t aligned(std::size_t bytes);
@@ -139,7 +154,25 @@ namespace detail
     template<std::size_t dim, typename Op, typename Access, typename CoarseLD, typename FineLD>
     bool refine_fields_on_device(Op& op, LevelPlan<dim>& plan, Access const& access,
                                  CoarseLD& coarse_ld, FineLD& fine_ld, double alpha);
-
+    // the plan's fanned out work (LevelPlan::by_fine, local_pieces), built on first use
+    template<std::size_t dim>
+    std::vector<typename LevelPlan<dim>::FineWork> const& fan_out_work(LevelPlan<dim>& plan);
+    // a calling thread's bytes of a local piece, kept
+    MKN_KUL_FN_SIG_RET std::vector<std::byte>& piece_bytes();
+    // refine, a fine patch's: its targets' scratch cleared, then its local pieces but those on
+    //  the device
+    template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD>
+    void refine_local(LevelPlan<dim>& plan, typename LevelPlan<dim>::FineWork const& work,
+                      std::vector<bool> const& on_device, Access const& access, CoarseLD& coarse_ld,
+                      FineLD& fine_ld, auto& op, double alpha);
+    // refine, a fine patch's after every piece: its item targets settled, its fields refined
+    template<std::size_t dim, typename Access, typename FineLD>
+    void refined(LevelPlan<dim>& plan, typename LevelPlan<dim>::FineWork const& work,
+                 Access const& access, FineLD& fine_ld, auto& op);
+    // coarsen: a piece with both sides here
+    template<std::size_t dim, typename Access, typename FineLD, typename CoarseLD>
+    void coarsen_local(LevelPlan<dim> const& plan, LevelPiece<dim> const& piece,
+                       Access const& access, FineLD& fine_ld, CoarseLD& coarse_ld, auto& op);
 } // namespace detail
 
 
@@ -182,54 +215,97 @@ void pack_coarse_piece(LevelPlan<dim> const& plan, LevelPiece<dim> const& piece,
     auto const& cbox  = piece.coarse.patch.box;
     auto const shift  = piece.coarse.shift;
 
-    bool found
-        = detail::with_side<Side::coarse>(access, coarse_data, pair, pi, [&](auto const& src) {
-              using R = std::decay_t<decltype(src)>;
-              if constexpr (CellItemData<R, dim>)
-              {
-                  DAMN_LOG_SCOPE(3, "damn::amr::refine::pack::items");
-                  cell_items::pack(src, piece.box, shift, out);
-              }
-              else if constexpr (BoxData<R, dim>)
-              {
-                  DAMN_LOG_SCOPE(3, "damn::amr::refine::pack::values");
-                  using T = box_data_value_t<R, dim>;
-                  out.reserve(out.size() + piece.bytes);
-                  if (pair.coarse_new.empty() or alpha == 0)
-                  {
-                      core::for_each_point(piece.box, [&](auto const& p) {
-                          detail::write(out, T{value(src, cbox, p - shift)});
-                      });
-                      return;
-                  }
-                  // at alpha 1 coarse_new only: coarse may not be set yet (0 * NaN is NaN)
-                  bool const found_new = detail::with_side<Side::coarse_new>(
-                      access, coarse_data, pair, pi, [&](auto& nsrc) {
-                          if constexpr (std::is_same_v<std::decay_t<decltype(nsrc)>, R>)
-                          {
-                              if (alpha == 1)
-                                  core::for_each_point(piece.box, [&](auto const& p) {
-                                      detail::write(out, T{value(nsrc, cbox, p - shift)});
-                                  });
-                              else
-                                  core::for_each_point(piece.box, [&](auto const& p) {
-                                      detail::write(
-                                          out, detail::interpolate(T{value(src, cbox, p - shift)},
-                                                                   T{value(nsrc, cbox, p - shift)},
-                                                                   alpha));
-                                  });
-                          }
-                          else
-                              throw std::runtime_error("damn::amr::refine: " + pair.coarse_new
-                                                       + " is not of " + pair.coarse + "'s kind");
-                      });
-                  if (!found_new)
-                      throw std::runtime_error("damn::amr::refine: no resource " + pair.coarse_new);
-              }
-              else
-                  throw std::runtime_error("damn::amr::refine: " + pair.coarse
-                                           + " is neither BoxData nor CellItemData");
-          });
+    bool found = detail::with_side<Side::coarse>(
+        access, coarse_data, pair, pi, [&](auto const& src) {
+            using R = std::decay_t<decltype(src)>;
+            if constexpr (CellItemData<R, dim>)
+            {
+                DAMN_LOG_SCOPE(3, "damn::amr::refine::pack::items");
+                cell_items::pack(src, piece.box, shift, out);
+            }
+            else if constexpr (detail::SpanBoxData<R const, dim>)
+            {
+                // a row (along the last direction) at a time, in the per point order
+                using T       = box_data_value_t<R, dim>;
+                auto const sp = box_span(src, cbox);
+                auto at       = out.size();
+                out.resize(at + static_cast<std::size_t>(piece.box.size()) * sizeof(T));
+                auto const rows = [&](auto&& row_fn) {
+                    core::for_each_span(piece.box, [&](auto const& p, std::uint32_t const n) {
+                        row_fn(p - shift, n, reinterpret_cast<T*>(out.data() + at));
+                        at += n * sizeof(T);
+                    });
+                };
+                if (pair.coarse_new.empty() or alpha == 0)
+                    return rows([&](auto const& p, std::uint32_t const n, T* to) {
+                        std::memcpy(to, detail::row<dim>(sp, p), n * sizeof(T));
+                    });
+                // at alpha 1 coarse_new only: coarse may not be set yet (0 * NaN is NaN)
+                bool const found_new = detail::with_side<Side::coarse_new>(
+                    access, coarse_data, pair, pi, [&](auto& nsrc) {
+                        if constexpr (std::is_same_v<std::decay_t<decltype(nsrc)>, R>)
+                        {
+                            auto const nsp = box_span(nsrc, cbox);
+                            if (alpha == 1)
+                                return rows([&](auto const& p, std::uint32_t const n, T* to) {
+                                    std::memcpy(to, detail::row<dim>(nsp, p), n * sizeof(T));
+                                });
+                            rows([&](auto const& p, std::uint32_t const n, T* to) {
+                                auto const* a = detail::row<dim>(sp, p);
+                                auto const* b = detail::row<dim>(nsp, p);
+                                for (std::uint32_t k = 0; k < n; ++k)
+                                {
+                                    T const v = detail::interpolate(T{a[k]}, T{b[k]}, alpha);
+                                    std::memcpy(to + k, &v, sizeof(T));
+                                }
+                            });
+                        }
+                        else
+                            throw std::runtime_error("damn::amr::refine: " + pair.coarse_new
+                                                     + " is not of " + pair.coarse + "'s kind");
+                    });
+                if (!found_new)
+                    throw std::runtime_error("damn::amr::refine: no resource " + pair.coarse_new);
+            }
+            else if constexpr (BoxData<R, dim>)
+            {
+                DAMN_LOG_SCOPE(3, "damn::amr::refine::pack::values");
+                using T = box_data_value_t<R, dim>;
+                out.reserve(out.size() + piece.bytes);
+                if (pair.coarse_new.empty() or alpha == 0)
+                {
+                    core::for_each_point(piece.box, [&](auto const& p) {
+                        detail::write(out, T{value(src, cbox, p - shift)});
+                    });
+                    return;
+                }
+                // at alpha 1 coarse_new only: coarse may not be set yet (0 * NaN is NaN)
+                bool const found_new = detail::with_side<Side::coarse_new>(
+                    access, coarse_data, pair, pi, [&](auto& nsrc) {
+                        if constexpr (std::is_same_v<std::decay_t<decltype(nsrc)>, R>)
+                        {
+                            if (alpha == 1)
+                                core::for_each_point(piece.box, [&](auto const& p) {
+                                    detail::write(out, T{value(nsrc, cbox, p - shift)});
+                                });
+                            else
+                                core::for_each_point(piece.box, [&](auto const& p) {
+                                    detail::write(out, detail::interpolate(
+                                                           T{value(src, cbox, p - shift)},
+                                                           T{value(nsrc, cbox, p - shift)}, alpha));
+                                });
+                        }
+                        else
+                            throw std::runtime_error("damn::amr::refine: " + pair.coarse_new
+                                                     + " is not of " + pair.coarse + "'s kind");
+                    });
+                if (!found_new)
+                    throw std::runtime_error("damn::amr::refine: no resource " + pair.coarse_new);
+            }
+            else
+                throw std::runtime_error("damn::amr::refine: " + pair.coarse
+                                         + " is neither BoxData nor CellItemData");
+        });
     if (!found)
         throw std::runtime_error("damn::amr::refine: no resource " + pair.coarse);
 }
@@ -243,36 +319,36 @@ void unpack_coarse_piece(LevelPlan<dim>& plan, LevelPiece<dim> const& piece, Acc
     auto const& pair   = plan.pairs[target.pair];
     auto& fine_data    = fine_ld.data[target.fine_local];
 
-    bool found = detail::with_side<
-        detail::Side::fine>(access, fine_data, pair, target.pair, [&](auto& dst) {
-        using R = std::decay_t<decltype(dst)>;
-        if constexpr (CellItemData<R, dim>)
-        {
-            using Item       = typename R::value_type;
-            auto const items = cell_items::read(dst, at); // the coarse items
-            if constexpr (std::invocable<decltype(op)&, R&, core::Box<int, dim> const&,
-                                         core::Box<int, dim> const&, std::span<Item const>,
-                                         core::Point<int, dim> const&>)
+    bool found = detail::with_side<detail::Side::fine>(
+        access, fine_data, pair, target.pair, [&](auto& dst) {
+            using R = std::decay_t<decltype(dst)>;
+            if constexpr (CellItemData<R, dim>)
             {
-                DAMN_LOG_SCOPE(3, "damn::amr::refine::split");
-                op(dst, target.fine.box, target.box, std::span<Item const>{items},
-                   piece.coarse.shift);
+                using Item       = typename R::value_type;
+                auto const items = cell_items::read(dst, at); // the coarse items
+                if constexpr (std::invocable<decltype(op)&, R&, core::Box<int, dim> const&,
+                                             core::Box<int, dim> const&, std::span<Item const>,
+                                             core::Point<int, dim> const&>)
+                {
+                    DAMN_LOG_SCOPE(3, "damn::amr::refine::split");
+                    op(dst, target.fine.box, target.box, std::span<Item const>{items},
+                       piece.coarse.shift);
+                }
+                else
+                    throw std::runtime_error("damn::amr::refine: the operator does not refine "
+                                             + pair.fine);
             }
-            else
-                throw std::runtime_error("damn::amr::refine: the operator does not refine "
-                                         + pair.fine);
-        }
-        else if constexpr (BoxData<R, dim>)
-        {
-            using T = box_data_value_t<R, dim>;
-            BoxValues<T, dim> coarse{
-                target.coarse_box,
-                reinterpret_cast<T*>(reinterpret_cast<std::byte*>(plan.scratch.data())
-                                     + target.offset)};
-            core::for_each_point(piece.box,
-                                 [&](auto const& p) { coarse(p) = detail::read<T>(at); });
-        }
-    });
+            else if constexpr (BoxData<R, dim>)
+            {
+                using T = box_data_value_t<R, dim>;
+                BoxValues<T, dim> coarse{
+                    target.coarse_box,
+                    reinterpret_cast<T*>(reinterpret_cast<std::byte*>(plan.scratch.data())
+                                         + target.offset)};
+                core::for_each_point(piece.box,
+                                     [&](auto const& p) { coarse(p) = detail::read<T>(at); });
+            }
+        });
     if (!found)
         throw std::runtime_error("damn::amr::refine: no resource " + pair.fine);
 }
@@ -283,9 +359,15 @@ template<std::size_t dim, typename Access, typename FineLD>
 void clear_scratch(LevelPlan<dim>& plan, Access const& access, FineLD& fine_ld)
 {
     for (auto const& target : plan.targets)
+        if (target.fine_local != not_local)
+            clear_scratch(plan, target, access, fine_ld);
+}
+
+template<std::size_t dim, typename Access, typename FineLD>
+void clear_scratch(LevelPlan<dim>& plan, LevelTarget<dim> const& target, Access const& access,
+                   FineLD& fine_ld)
+{
     {
-        if (target.fine_local == not_local)
-            continue;
         detail::with_side<detail::Side::fine>(
             access, fine_ld.data[target.fine_local], plan.pairs[target.pair], target.pair,
             [&](auto& dst) {
@@ -304,15 +386,22 @@ void clear_scratch(LevelPlan<dim>& plan, Access const& access, FineLD& fine_ld)
     }
 }
 
-// refine: after every piece, each local fine item target once (cell_items::appended): what the
+// refine: after every piece, each local fine item target once (cell_items::appended): what
+// the
 //  operator gave it per piece settled together, not per piece
 template<std::size_t dim, typename Access, typename FineLD>
 void refined_items(LevelPlan<dim> const& plan, Access const& access, FineLD& fine_ld)
 {
     for (auto const& target : plan.targets)
+        if (target.fine_local != not_local)
+            refined_items(plan, target, access, fine_ld);
+}
+
+template<std::size_t dim, typename Access, typename FineLD>
+void refined_items(LevelPlan<dim> const& plan, LevelTarget<dim> const& target, Access const& access,
+                   FineLD& fine_ld)
+{
     {
-        if (target.fine_local == not_local)
-            continue;
         detail::with_side<detail::Side::fine>(
             access, fine_ld.data[target.fine_local], plan.pairs[target.pair], target.pair,
             [&](auto& dst) { // device item destinations too: their hook, host path or not
@@ -327,9 +416,15 @@ template<std::size_t dim, typename Access, typename FineLD>
 void refine_fields(LevelPlan<dim>& plan, Access const& access, FineLD& fine_ld, auto& op)
 {
     for (auto const& target : plan.targets)
+        if (target.fine_local != not_local)
+            refine_fields(plan, target, access, fine_ld, op);
+}
+
+template<std::size_t dim, typename Access, typename FineLD>
+void refine_fields(LevelPlan<dim>& plan, LevelTarget<dim> const& target, Access const& access,
+                   FineLD& fine_ld, auto& op)
+{
     {
-        if (target.fine_local == not_local)
-            continue;
         auto const& pair = plan.pairs[target.pair];
         detail::with_side<detail::Side::fine>(
             access, fine_ld.data[target.fine_local], pair, target.pair, [&](auto& dst) {
@@ -441,25 +536,12 @@ void refine(auto op, LevelRegion const region, LevelMap<dim>& map,
         if (detail::refine_fields_on_device(op, plan, access, coarse_ld, fine_ld, alpha))
             return;
     }
-    clear_scratch(plan, access, fine_ld);
-
     auto const& on_device = detail::refine_items_on_device(plan, access, coarse_ld, fine_ld, op);
-    for (std::size_t i = 0; i < plan.pieces.size(); ++i)
-    {
-        if (i < on_device.size() and on_device[i])
-            continue;
-        auto const& piece = plan.pieces[i];
-        plan.local.clear();
-        pack_coarse_piece(plan, piece, access, coarse_ld, alpha, plan.local);
-        std::byte const* at = plan.local.data();
-        unpack_coarse_piece(plan, piece, access, fine_ld, op, at);
-    }
-    {
-        DAMN_LOG_SCOPE(2, "damn::amr::refine::items");
-        refined_items(plan, access, fine_ld);
-    }
-    DAMN_LOG_SCOPE(2, "damn::amr::refine::fields");
-    refine_fields(plan, access, fine_ld, op);
+    auto const& work      = detail::fan_out_work(plan);
+    core::fan_out(work.size(), [&](std::size_t const k) {
+        detail::refine_local(plan, work[k], on_device, access, coarse_ld, fine_ld, op, alpha);
+        detail::refined(plan, work[k], access, fine_ld, op);
+    });
 }
 
 template<std::size_t dim, typename CoarseLD, typename FineLD>
@@ -481,13 +563,11 @@ void coarsen(auto op, LevelMap<dim>& map, std::vector<LevelPair> const& pairs, A
     auto& plan = level_plan_for(LevelRegion::Coarsened, 0, map, pairs, coarse_ld, fine_ld);
     detail::check_local(plan);
 
-    for (auto const& piece : plan.pieces) // one per target
-    {
-        plan.local.clear();
-        pack_coarsened(plan, plan.targets[piece.target], access, fine_ld, op, plan.local);
-        std::byte const* at = plan.local.data();
-        unpack_coarsened(plan, piece, access, coarse_ld, at);
-    }
+    std::ignore        = detail::fan_out_work(plan); // the local pieces built
+    auto const& pieces = plan.local_pieces;
+    core::fan_out(pieces.size(), [&](std::size_t const k) {
+        detail::coarsen_local(plan, plan.pieces[pieces[k]], access, fine_ld, coarse_ld, op);
+    });
 }
 
 template<std::size_t dim, typename FineLD, typename CoarseLD>
@@ -503,6 +583,83 @@ void coarsen(auto op, LevelMap<dim>& map, std::vector<LevelPair> const& pairs, F
 
 namespace detail
 {
+    template<std::size_t dim>
+    std::vector<typename LevelPlan<dim>::FineWork> const& fan_out_work(LevelPlan<dim>& plan)
+    {
+        if (plan.work_built)
+            return plan.by_fine;
+        std::vector<std::size_t> at; // fine_local -> by_fine index + 1
+        for (std::size_t t = 0; t < plan.targets.size(); ++t)
+            if (auto const f = plan.targets[t].fine_local; f != not_local)
+            {
+                if (at.size() <= f)
+                    at.resize(f + 1, 0);
+                if (at[f] == 0)
+                {
+                    plan.by_fine.emplace_back();
+                    at[f] = plan.by_fine.size();
+                }
+                plan.by_fine[at[f] - 1].targets.push_back(t);
+            }
+        for (std::size_t i = 0; i < plan.pieces.size(); ++i)
+        {
+            auto const& piece = plan.pieces[i];
+            if (!coarse_is_local(piece) or !fine_is_local(plan, piece))
+                continue;
+            plan.local_pieces.push_back(i);
+            if (plan.region != LevelRegion::Coarsened)
+                plan.by_fine[at[plan.targets[piece.target].fine_local] - 1].pieces.push_back(i);
+        }
+        plan.work_built = true;
+        return plan.by_fine;
+    }
+
+    inline std::vector<std::byte>& piece_bytes()
+    {
+        static thread_local std::vector<std::byte> bytes;
+        return bytes;
+    }
+
+    template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD>
+    void refine_local(LevelPlan<dim>& plan, typename LevelPlan<dim>::FineWork const& work,
+                      std::vector<bool> const& on_device, Access const& access, CoarseLD& coarse_ld,
+                      FineLD& fine_ld, auto& op, double const alpha)
+    {
+        for (auto const t : work.targets)
+            clear_scratch(plan, plan.targets[t], access, fine_ld);
+        auto& bytes = piece_bytes();
+        for (auto const i : work.pieces)
+        {
+            if (i < on_device.size() and on_device[i])
+                continue;
+            bytes.clear();
+            pack_coarse_piece(plan, plan.pieces[i], access, coarse_ld, alpha, bytes);
+            std::byte const* at = bytes.data();
+            unpack_coarse_piece(plan, plan.pieces[i], access, fine_ld, op, at);
+        }
+    }
+
+    template<std::size_t dim, typename Access, typename FineLD>
+    void refined(LevelPlan<dim>& plan, typename LevelPlan<dim>::FineWork const& work,
+                 Access const& access, FineLD& fine_ld, auto& op)
+    {
+        for (auto const t : work.targets)
+            refined_items(plan, plan.targets[t], access, fine_ld);
+        for (auto const t : work.targets)
+            refine_fields(plan, plan.targets[t], access, fine_ld, op);
+    }
+
+    template<std::size_t dim, typename Access, typename FineLD, typename CoarseLD>
+    void coarsen_local(LevelPlan<dim> const& plan, LevelPiece<dim> const& piece,
+                       Access const& access, FineLD& fine_ld, CoarseLD& coarse_ld, auto& op)
+    {
+        auto& bytes = piece_bytes();
+        bytes.clear();
+        pack_coarsened(plan, plan.targets[piece.target], access, fine_ld, op, bytes);
+        std::byte const* at = bytes.data();
+        unpack_coarsened(plan, piece, access, coarse_ld, at);
+    }
+
     template<Side side>
     MKN_KUL_FN_SIG_RET std::string const& side_name(LevelPair const& pair)
         requires(side == Side::coarse)
@@ -562,8 +719,8 @@ template<std::size_t dim, bool items, typename CoarseLD, typename FineLD, typena
 void detail::with_any_resource(CoarseLD& coarse_ld, FineLD& fine_ld, std::string const& name,
                                Fn&& fn)
 {
-    // a rank without patches of one level still plans the other's sends: that level's
-    //  resources from its prototype (two patch data types: the names differ)
+    // a rank without patches of one level still plans the other's sends: the other level's
+    //  resources, else a prototype's (two patch data types: the names differ)
     auto const try_in = [&](auto& ld) {
         auto* const any = any_patch_data(ld);
         if (!any)
@@ -584,39 +741,53 @@ void detail::with_any_resource(CoarseLD& coarse_ld, FineLD& fine_ld, std::string
                 throw std::runtime_error("damn::amr::inter_level: " + name + " is not BoxData");
         });
     };
-    if (!try_in(fine_ld) and !try_in(coarse_ld))
+    // a level with patches first: a prototype's resources may be views of nothing (a tiled
+    //  field's untiled temporaries, leased on the patches only)
+    auto const with_patches = [&](auto& ld) { return !ld.data.empty() and try_in(ld); };
+    if (!with_patches(fine_ld) and !with_patches(coarse_ld) and !try_in(fine_ld)
+        and !try_in(coarse_ld))
         throw std::runtime_error("damn::amr::inter_level: no resource " + name);
 }
 
 template<std::size_t dim>
-std::vector<core::Box<int, dim>> detail::fine_boxes(LevelRegion const region,
-                                                    LevelMap<dim> const& map, Patch<dim> const& f,
-                                                    auto const& res)
+detail::ImageBoxes<dim> detail::image_boxes(std::vector<Patch<dim>> const& patches,
+                                            std::vector<core::Point<int, dim>> const& shifts,
+                                            auto const& res)
+{
+    ImageBoxes<dim> boxes;
+    boxes.domain.reserve(patches.size() * shifts.size());
+    boxes.ghost.reserve(patches.size() * shifts.size());
+    for (auto const& p : patches)
+        for (auto const& s : shifts)
+        {
+            auto const shifted = core::shift(p.box, s);
+            boxes.domain.push_back(domain_box(res, shifted));
+            boxes.ghost.push_back(ghost_box(res, shifted));
+        }
+    return boxes;
+}
+
+template<std::size_t dim>
+std::vector<core::Box<int, dim>> detail::fine_boxes(LevelRegion const region, Patch<dim> const& f,
+                                                    auto const& res, ImageBoxes<dim> const& fines)
 {
     if (region == LevelRegion::Interior)
         return {domain_box(res, f.box)};
 
-    // less every fine domain, periodic images included: image k the patch k / shifts, shifted
-    //  by shift k % shifts
-    auto const shifts = map.fine_shifts.size();
+    // less every fine domain, periodic images included
     std::vector<core::Box<int, dim>> boxes;
-    core::for_each_remaining(
-        ghost_box(res, f.box), std::views::iota(std::size_t{0}, map.fine_built_on.size() * shifts),
-        [&](auto const& piece) { boxes.push_back(piece); },
-        [&](std::size_t const k) {
-            return domain_box(
-                res, core::shift(map.fine_built_on[k / shifts].box, map.fine_shifts[k % shifts]));
-        });
+    core::for_each_remaining(ghost_box(res, f.box), fines.domain,
+                             [&](auto const& piece) { boxes.push_back(piece); });
     return boxes;
 }
 
-// the first coarse patch image in level order whose ghosts hold a point: decided from the coarse
-// level's geometry, the same on every rank; returned for the images in links only
+// the first coarse patch image in level order whose ghosts hold a point: decided from the
+// coarse level's geometry, the same on every rank; returned for the images in links only
 template<std::size_t dim>
 std::vector<std::pair<Link<dim>, core::Box<int, dim>>>
-detail::coarse_ghost_sources(LevelMap<dim> const& map, Patch<dim> const& f, auto const& cres,
+detail::coarse_ghost_sources(LevelMap<dim> const& map, Patch<dim> const& f,
                              core::Box<int, dim> const& coarse_box,
-                             std::vector<Link<dim>> const& links)
+                             std::vector<Link<dim>> const& links, ImageBoxes<dim> const& coarses)
 {
     std::vector<core::Box<int, dim>> rest{coarse_box};
     auto const remove = [&](core::Box<int, dim> const& b) {
@@ -626,21 +797,23 @@ detail::coarse_ghost_sources(LevelMap<dim> const& map, Patch<dim> const& f, auto
                 left.push_back(piece);
         rest = std::move(left);
     };
-    for (auto const& c : map.coarse_built_on)
-        for (auto const& s : map.coarse_shifts)
-            if (!rest.empty())
-                remove(domain_box(cres, core::shift(c.box, s)));
+    for (auto const& domain : coarses.domain)
+        if (!rest.empty() and domain * coarse_box)
+            remove(domain);
     if (rest.empty())
         return {};
 
     std::vector<std::pair<Link<dim>, core::Box<int, dim>>> sources;
     auto const footprint = core::coarsen(core::grow(f.box, map.reach), map.ratio);
-    for (auto const& c : map.coarse_built_on)
-        for (auto const& s : map.coarse_shifts)
+    auto const n_shifts  = map.coarse_shifts.size();
+    for (std::size_t ci = 0; ci < map.coarse_built_on.size(); ++ci)
+        for (std::size_t si = 0; si < n_shifts; ++si)
         {
+            auto const& c = map.coarse_built_on[ci];
+            auto const& s = map.coarse_shifts[si];
             if (rest.empty() or !(footprint * core::shift(c.box, s)))
                 continue;
-            auto const ghosts = ghost_box(cres, core::shift(c.box, s));
+            auto const& ghosts = coarses.ghost[ci * n_shifts + si];
             std::vector<core::Box<int, dim>> held;
             for (auto const& r : rest)
                 if (auto const overlap = r * ghosts)
@@ -687,10 +860,16 @@ detail::level_plan(LevelRegion const region, int const stencil, LevelMap<dim> co
                 fines.emplace_back(f, &map.remote[r++].second);
     }
 
+    // a fine patch's index in the local ones, by id (the last of a repeated id, as a scan
+    // had it)
+    std::unordered_map<std::uint32_t, std::size_t> local_of;
+    for (std::size_t i = 0; i < map.local_fine.size(); ++i)
+        local_of[map.local_fine[i].id] = i;
+
     for (std::size_t pi = 0; pi < pairs.size(); ++pi)
     {
-        auto const& pair     = pairs[pi];
-        bool const items     = [&] {
+        auto const& pair = pairs[pi];
+        bool const items = [&] {
             bool is          = false;
             auto const probe = [&](auto& ld) {
                 auto* const any = any_patch_data(ld);
@@ -710,14 +889,20 @@ detail::level_plan(LevelRegion const region, int const stencil, LevelMap<dim> co
             std::size_t value_size = 0;
             if constexpr (BoxData<CR, dim>)
                 value_size = sizeof(box_data_value_t<CR, dim>);
+            // the levels' images' boxes once a pair (their patches' every pair would take
+            // them
+            //  per pair of patches)
+            ImageBoxes<dim> fine_images, coarse_images;
+            if (region == LevelRegion::LevelGhosts)
+                fine_images = image_boxes(map.fine_built_on, map.fine_shifts, fres);
+            if (region != LevelRegion::Coarsened and !items)
+                coarse_images = image_boxes(map.coarse_built_on, map.coarse_shifts, cres);
 
             for (std::size_t fi = 0; fi < fines.size(); ++fi)
             {
-                auto const& [f, links] = fines[fi];
-                std::size_t fine_local = not_local;
-                for (std::size_t i = 0; i < map.local_fine.size(); ++i)
-                    if (map.local_fine[i].id == f.id)
-                        fine_local = i;
+                auto const& [f, links]       = fines[fi];
+                auto const at                = local_of.find(f.id);
+                std::size_t const fine_local = at == local_of.end() ? not_local : at->second;
 
                 // the coarse points reachable from f: what its links cover
                 auto const reachable
@@ -737,7 +922,7 @@ detail::level_plan(LevelRegion const region, int const stencil, LevelMap<dim> co
                     continue;
                 }
 
-                for (auto const& box : fine_boxes(region, map, f, fres))
+                for (auto const& box : fine_boxes(region, f, fres, fine_images))
                 {
                     auto const coarse_box = core::grow(core::coarsen(box, map.ratio), stencil);
                     if (!core::isIn(coarse_box.lower, reachable)
@@ -763,7 +948,7 @@ detail::level_plan(LevelRegion const region, int const stencil, LevelMap<dim> co
                     }
                     if (!items)
                         for (auto const& [link, overlap] :
-                             coarse_ghost_sources(map, f, cres, coarse_box, *links))
+                             coarse_ghost_sources(map, f, coarse_box, *links, coarse_images))
                             plan->pieces.push_back({plan->targets.size() - 1, link, overlap,
                                                     overlap.size() * value_size});
                 }
@@ -822,11 +1007,11 @@ void detail::check_local(LevelPlan<dim> const& plan)
 {
     for (auto const& piece : plan.pieces)
         if (!coarse_is_local(piece) or !fine_is_local(plan, piece))
-            throw std::runtime_error(
-                "damn::amr::inter_level: patches of other ranks, damn::mpi's refine/coarsen");
+            throw std::runtime_error("damn::amr::inter_level: patches of other ranks, "
+                                     "damn::mpi's refine/coarsen");
 }
 
-#if !DAMN_HAVE_GPU
+#if !DAMN_HAVE_MKN_GPU
 template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD, typename Op>
 std::vector<bool> const& detail::refine_items_on_device(LevelPlan<dim>&, Access const&, CoarseLD&,
                                                         FineLD&, Op&)
@@ -849,7 +1034,8 @@ T detail::interpolate(T const& a, T const& b, double const alpha)
     return T((1 - alpha) * a + alpha * b);
 }
 
-// alpha b fused with the rounded (1 - alpha) a, explicitly: a compiler contracting the plain sum
+// alpha b fused with the rounded (1 - alpha) a, explicitly: a compiler contracting the
+// plain sum
 //  (clang's device code does by default, a host build may not) gives another last bit
 inline double detail::interpolate(double const a, double const b, double const alpha) DAMN_ALL
 {

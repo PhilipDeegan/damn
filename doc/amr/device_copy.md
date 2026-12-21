@@ -1,11 +1,24 @@
 # Copies on the device
 
-GPU builds copy resources in unified memory on the device. The host never touches their values:
-not to copy them, not to pack them for another rank.
+Builds with mkn.gpu copy device resources on the device. The host never touches their values:
+not to copy them, not to pack them for another rank. Without GPU hardware, mkn.gpu's CPU backend
+runs the same paths, structures and kernels, emulated: damn's code does not tell the two apart.
+
+## Device resources
+
+`device_resident<R>()` (`device_copy.hpp`) says whether a resource takes the device path. There
+are two ways in:
+
+| Path | The resource type | |
+|---|---|---|
+| manual | `on_device` (`bool static constexpr`) | its memory is the device's, as it says; when given, it decides |
+| managed | `alloc_mode == AllocatorMode::GPU_UNIFIED`, or a container whose `allocator_type` is `mkn::gpu::ManagedAllocator` | managed memory, the device path whether or not there is GPU hardware |
+
+Without GPU hardware, a "device" buffer is host memory: any MPI takes it (`comm::takes_device_buffers()`).
 
 ## Which resources qualify
 
-A resource is on the device when its type says so (`on_device`). The device copy takes it
+A resource is on the device when it is a device resource (above). The device copy takes it
 (`DeviceBoxSpan`) when it also gives `box_span(resource, patch box)`: its data and the box of
 its points, in C order. The kernels further need `double` values: a source read through a
 pointer to (const) `double`, a destination written through a pointer to `double`.
@@ -29,7 +42,7 @@ Leaving items (Append) have their own device path: `doc/amr/device_items.md`.
 
 | Function | Copy | How |
 |---|---|---|
-| `copy_on_device<arrival>(plan, access, ld)` | Assign, Sum, Max on one rank | `finish_on_device`; false for host resources |
+| `copy_on_device<arrival>(res, plan)` | Assign, Sum, Max on one rank | `finish_on_device`; false for host resources |
 | `pack_on_device(table)` | messages | the outgoing pieces into the table's send buffer, one launch |
 | `finish_on_device<arrival>(plan, table, ld)` | Assign, Sum, Max | Assign: every piece's points in one launch, a thread per point, `dst(p) = src(p - shift)`; Sum and Max: every piece's source values snapshot into a device buffer (one launch), then a thread per destination point folds the contributions |
 

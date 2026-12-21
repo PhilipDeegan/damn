@@ -193,7 +193,7 @@ namespace
             return d;
         });
         auto nb        = make_neighbours(h, 0, 0, single_node(), 1);
-        copy(fill_ghosts, nb, site_names({"u", "phi"}), ld);
+        copy(fill_ghosts, nb, same_names(site_names({"u", "phi"})), ld);
 
         std::size_t filled = 0;
         for (std::size_t i = 0; i < size(ld); ++i)

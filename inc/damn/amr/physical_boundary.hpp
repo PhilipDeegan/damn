@@ -12,9 +12,9 @@
 
 #include "damn/amr/hierarchy.hpp"
 
+#include "mkn/kul/limits.hpp"
 #include "mkn/kul/std/array.hpp"
 
-#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -80,8 +80,8 @@ physical_boundary_regions(Hierarchy<dim, Lattice> const& h, int const ln,
             }
             else
             {
-                r.box.lower[i] = std::max(ghosts.lower[i], domain.lower[i]);
-                r.box.upper[i] = std::min(ghosts.upper[i], domain.upper[i]);
+                r.box.lower[i] = mkn::kul::max_of(ghosts.lower[i], domain.lower[i]);
+                r.box.upper[i] = mkn::kul::min_of(ghosts.upper[i], domain.upper[i]);
             }
             empty = empty or r.box.lower[i] > r.box.upper[i];
         }

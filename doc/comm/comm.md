@@ -10,7 +10,7 @@ backend is chosen per build, so the same call can go over MPI or, later, NCCL / 
 | `reduce.hpp` | `all_reduce(span, Op)`, `reduce_to(root, ...)`, `max`, `min`, `sum`, `any`, `all` |
 | `gather.hpp` | `all_gather(value)` one per rank (scalars, arrays, trivially copyable structs, strings, vectors), `all_gather_flat`, `all_gather_spans`, `gather_flat_to(root, ...)` |
 | `broadcast.hpp` | `broadcast(value, root)`, `broadcast_from(root, fn)`: `fn` runs on root only |
-| `exchange.hpp` | point to point: `send`, `receive`, `wait_all`, `done`; messages of a size the receiver does not know: `receive_message(peer, ...)`, `receive_any(...)` |
+| `exchange.hpp` | point to point: `send`, `receive`, `wait_all`, `done`; messages of a size the receiver does not know: `probe(peer, ...)` (its size, or none yet), `receive_message(peer, ...)`, `receive_any(...)` |
 | `node.hpp` | `hostname`, `is_node_leader` |
 
 Every collective takes a `Comm const&`, the world's when left out.
