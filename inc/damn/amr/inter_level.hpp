@@ -563,8 +563,8 @@ void coarsen(auto op, LevelMap<dim>& map, std::vector<LevelPair> const& pairs, A
     auto& plan = level_plan_for(LevelRegion::Coarsened, 0, map, pairs, coarse_ld, fine_ld);
     detail::check_local(plan);
 
-    auto const &local = detail::fan_out_work(plan), &pieces = plan.local_pieces;
-    std::ignore = local;
+    std::ignore        = detail::fan_out_work(plan); // the local pieces built
+    auto const& pieces = plan.local_pieces;
     core::fan_out(pieces.size(), [&](std::size_t const k) {
         detail::coarsen_local(plan, plan.pieces[pieces[k]], access, fine_ld, coarse_ld, op);
     });
