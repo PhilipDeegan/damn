@@ -286,6 +286,10 @@ TEST(LevelTable, rawRowsReadAtTheirWidth)
         EXPECT_THROW(
             read_rows(file, "/raw", 0, mkn::kul::StridedSpan<Bytes4>{four.data(), four.size(), 4}),
             std::runtime_error);
+        std::vector<std::uint8_t> bytes(written.size()); // a native type: one value per row
+        EXPECT_THROW(read_rows(file, "/raw", 0,
+                               mkn::kul::StridedSpan<std::uint8_t>{bytes.data(), bytes.size(), 1}),
+                     std::runtime_error);
     }
     damn::comm::barrier();
     { // written over at another width: refused, the rows as they were

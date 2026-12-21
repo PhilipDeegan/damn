@@ -242,6 +242,22 @@ namespace detail
                 throw std::runtime_error("damn::hdf5::checkpoint: no resource " + name);
         }
     }
+    // every dataset a resource's rows go to, where already there, of the shape and type schema
+    //  writes: checked before any is written, so a refused rewrite changes none
+    inline void rows_fit(h5::HighFiveFile& file, std::string const& path, std::string const& schema,
+                         std::uint64_t const total)
+    {
+        if (schema[0] == 'b')
+            return with_type(schema[1],
+                             [&]<typename T>() { rows_fit<T>(file, path + "/values", {total}); });
+        for (auto const& column : columns_of(schema))
+            if (column.type == 'r')
+                rows_fit<std::uint8_t>(file, path + "/" + column.name, {total, column.bytes});
+            else
+                with_type(column.type, [&]<typename T>() {
+                    rows_fit<T>(file, path + "/" + column.name, {total});
+                });
+    }
 } // namespace detail
 
 
@@ -270,6 +286,7 @@ void write_checkpoint(LevelCheckpoint<dim, PatchData> const& c)
         auto const schema = detail::agreed(local_schema, name);
         auto const rows   = level_rows(c.level, rank, local_rows);
         auto const path   = c.group + "/" + name;
+        detail::rows_fit(c.file, path, schema, rows.table.total());
         detail::write_on_rank_0(c.file, path + "/offsets", rows.table.offsets);
 
         if (schema[0] == 'b')
