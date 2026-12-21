@@ -1,7 +1,9 @@
 # A spec with modes: `OneOf`
 
-`inc/damn/core/one_of.hpp`. An option with several modes, each with its own parameters (a DAO),
-read from an input once and used where the option applies:
+`inc/damn/core/one_of.hpp`: mkn.kul's `mkn::kul::dao::OneOf` (`mkn/kul/dao/one_of.hpp`, its
+`doc/mkn/kul/dao.md`), so kul's readers read it (YAML: `{mode: greedy, max_tile_size: 8}`). An
+option with several modes, each with its own parameters (a DAO), read from an input once and used
+where the option applies:
 
 ```cpp
 enum class Mode : std::uint8_t { greedy, other };
