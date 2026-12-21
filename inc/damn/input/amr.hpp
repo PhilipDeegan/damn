@@ -9,7 +9,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -86,8 +85,8 @@ struct Tagging
 
 struct Amr
 {
-    // boxes: 1 + the levels given boxes, unset; tagging: 1 when unset
-    std::optional<int> max_nbr_levels{};
+    // tagging: as given; boxes: 1 + the levels given boxes (resolved)
+    int max_nbr_levels = 1;
     // per dimension, or one for every dimension
     std::vector<int> smallest_patch_size{}, largest_patch_size{}, nesting_buffer{};
     int tag_buffer        = 1;
@@ -113,7 +112,8 @@ struct Amr
     MKN_KUL_FN_SIG_RET bool refines() const;
 };
 
-// amr for grid (resolved): max_nbr_levels set; smallest_patch_size per dimension (3 unless
+// amr for grid (resolved): max_nbr_levels the boxes' if given boxes; smallest_patch_size per
+// dimension (3 unless
 //  given), largest_patch_size per dimension if given, nesting_buffer per dimension (1 unless
 //  given) if levels past 0 may exist else empty; checked
 Amr resolved(Amr amr, Grid const& grid, std::string const& where = "AMR");
@@ -145,7 +145,7 @@ inline bool Amr::refines() const
 {
     if (refinement.mode == Refinement::boxes)
         return !refinement.get<Refinement::boxes>().levels.empty();
-    return max_nbr_levels.value_or(1) > 1;
+    return max_nbr_levels > 1;
 }
 
 inline Amr resolved(Amr amr, Grid const& grid, std::string const& where)
@@ -187,9 +187,7 @@ inline Amr resolved(Amr amr, Grid const& grid, std::string const& where)
                 if (box.lower.size() != dim or box.upper.size() != dim)
                     detail::fail(where, "refinement boxes of " + std::to_string(dim) + " dims");
     }
-    else
-        amr.max_nbr_levels = amr.max_nbr_levels.value_or(1);
-    if (*amr.max_nbr_levels < 1)
+    if (amr.max_nbr_levels < 1)
         detail::fail(where, "max_nbr_levels must be >= 1");
 
     if (!amr.refines())

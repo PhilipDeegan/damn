@@ -20,7 +20,7 @@ then `dl` 0), `dl >= 0`, `dl` within `domain_size`.
 
 | Field | What |
 |---|---|
-| `max_nbr_levels` | boxes: 1 + the levels given boxes; tagging: 1 unless set |
+| `max_nbr_levels` | 1 if missing; boxes: 1 + the levels given boxes |
 | `smallest_patch_size` | per dimension or one for all, 3 unless given: `> 2`, at most the cells |
 | `largest_patch_size` | per dimension or one for all, if given: at least `smallest_patch_size`, at most the cells |
 | `nesting_buffer` | per dimension or one for all, 1 unless given, if levels past 0 may exist (else dropped): `>= 1`, at most half `smallest_patch_size`, at most the cells |

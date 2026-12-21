@@ -87,8 +87,7 @@ TEST(InputAmr, tagging)
     EXPECT_EQ(r.nesting_buffer, (std::vector<int>{2, 2}));
     EXPECT_EQ(r.refinement.get<Refinement::tagging>().threshold, .1);
 
-    amr.max_nbr_levels.reset();
-    EXPECT_EQ(resolved(amr, grid).max_nbr_levels, 1);
+    EXPECT_EQ(resolved(Amr{}, grid).max_nbr_levels, 1); // missing: 1
 }
 
 TEST(InputAmr, refused)
