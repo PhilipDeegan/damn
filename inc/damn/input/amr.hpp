@@ -7,6 +7,7 @@
 #include "mkn/kul/dao.hpp"
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -70,16 +71,52 @@ struct RefinementBoxes
     }
 };
 
-// what to refine found each regrid: the method by name (the model's taggers), its threshold
-struct Tagging
+// a criterion's own value for a quantity, by name (the model's: reltol...)
+struct TaggingParameter
 {
-    std::string method = "default";
-    double threshold   = 0.1;
+    std::string name{};
+    double value = 0;
 
     static auto fields(auto& self)
     {
         namespace dao = mkn::kul::dao;
-        return std::tuple{dao::kv{"method", self.method}, dao::kv{"threshold", self.threshold}};
+        return std::tuple{dao::kv{"name", self.name, dao::required},
+                          dao::kv{"value", self.value, dao::required}};
+    }
+};
+
+// a quantity tagged on, by name (the model's), its threshold and the criterion's parameters
+struct TaggedQuantity
+{
+    std::string name{};
+    double threshold = 0.1;
+    std::vector<TaggingParameter> parameters{};
+
+    static auto fields(auto& self)
+    {
+        namespace dao = mkn::kul::dao;
+        return std::tuple{dao::kv{"name", self.name, dao::required},
+                          dao::kv{"threshold", self.threshold},
+                          dao::kv{"parameters", self.parameters}};
+    }
+};
+
+// what to refine found each regrid: the criterion by name (the models' taggers), the quantities
+//  tagged on (none: the model's default one at threshold); tag_boxes, per level from 1 its boxes
+//  (that level's cells) supplied for initialization instead of tags
+struct Tagging
+{
+    std::string method = "default";
+    double threshold   = 0.1;
+    std::vector<TaggedQuantity> quantities{};
+    std::vector<std::vector<BoxInput>> tag_boxes{};
+
+    static auto fields(auto& self)
+    {
+        namespace dao = mkn::kul::dao;
+        return std::tuple{dao::kv{"method", self.method}, dao::kv{"threshold", self.threshold},
+                          dao::kv{"quantities", self.quantities},
+                          dao::kv{"tag_boxes", self.tag_boxes}};
     }
 };
 
@@ -178,17 +215,43 @@ inline Amr resolved(Amr amr, Grid const& grid, std::string const& where)
         }
     }
 
+    auto const check_boxes = [&](auto const& levels, std::string const& what) {
+        for (auto const& boxes : levels)
+            for (auto const& box : boxes)
+            {
+                if (box.lower.size() != dim or box.upper.size() != dim)
+                    detail::fail(where, what + " of " + std::to_string(dim) + " dims");
+                for (std::size_t i = 0; i < dim; ++i)
+                    if (box.lower[i] > box.upper[i])
+                        detail::fail(where, what + ": lower above upper");
+            }
+    };
     if (amr.refinement.mode == Refinement::boxes)
     {
         auto const& levels = amr.refinement.get<Refinement::boxes>().levels;
         amr.max_nbr_levels = 1 + static_cast<int>(levels.size());
-        for (auto const& boxes : levels)
-            for (auto const& box : boxes)
-                if (box.lower.size() != dim or box.upper.size() != dim)
-                    detail::fail(where, "refinement boxes of " + std::to_string(dim) + " dims");
+        check_boxes(levels, "refinement boxes");
     }
     if (amr.max_nbr_levels < 1)
         detail::fail(where, "max_nbr_levels must be >= 1");
+    if (amr.refinement.mode == Refinement::tagging)
+    {
+        auto const& t = amr.refinement.get<Refinement::tagging>();
+        if (!std::isfinite(t.threshold))
+            detail::fail(where, "tagging threshold must be finite");
+        for (auto const& q : t.quantities)
+        {
+            if (q.name.empty() or !std::isfinite(q.threshold))
+                detail::fail(where, "a tagged quantity needs a name and a finite threshold");
+            for (auto const& p : q.parameters)
+                if (p.name.empty() or !std::isfinite(p.value))
+                    detail::fail(where, "tagged quantity " + q.name
+                                            + ": a parameter needs a name and a finite value");
+        }
+        if (static_cast<int>(t.tag_boxes.size()) >= amr.max_nbr_levels)
+            detail::fail(where, "tag_boxes for more levels than max_nbr_levels - 1");
+        check_boxes(t.tag_boxes, "tag_boxes");
+    }
 
     if (!amr.refines())
         amr.nesting_buffer.clear(); // no effect without levels past 0
