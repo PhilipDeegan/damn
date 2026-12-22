@@ -9,7 +9,8 @@
 #include "damn/core/def/damn_config.hpp"
 #include "damn/core/exec/kernels.hpp" // IWYU pragma: keep (gpu::sm_count, Vec_t, TileLauncher: GPU builds)
 
-#include <algorithm>
+#include "mkn/kul/limits.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -44,8 +45,9 @@ inline void append_region_chunks(std::uint32_t const item, std::uint32_t const c
     auto const n     = (size + target - 1) / target;
     auto const chunk = (size + n - 1) / n;
     for (std::size_t start = 0; start < size; start += chunk)
-        chunks.push_back(RegionChunk{item, comp, static_cast<std::uint32_t>(start),
-                                     static_cast<std::uint32_t>(std::min(chunk, size - start))});
+        chunks.push_back(
+            RegionChunk{item, comp, static_cast<std::uint32_t>(start),
+                        static_cast<std::uint32_t>(mkn::kul::min_of(chunk, size - start))});
 }
 
 // fn(item, comp, point) on the device for every point of every items[i].boxes[comp], one launch

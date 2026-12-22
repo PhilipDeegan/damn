@@ -7,6 +7,9 @@
 
 #include "tst/damn/core/geometry/test_box_fixtures.hpp"
 
+#include "mkn/kul/dao/fn.hpp"
+#include "mkn/kul/limits.hpp"
+
 #include "gtest/gtest.h"
 
 #include <algorithm>
@@ -221,7 +224,7 @@ TEST(DamnCore, scratch_gives_its_slot_back_when_it_cannot_grow)
 {
     using Slots      = damn::core::detail::ScratchSlots<damn::MinimizingVector<double>>;
     auto const depth = Slots::mine().depth;
-    EXPECT_ANY_THROW(damn::core::Scratch<double>{std::numeric_limits<std::size_t>::max()});
+    EXPECT_ANY_THROW(damn::core::Scratch<double>{mkn::kul::max_v<std::size_t>});
     EXPECT_EQ(Slots::mine().depth, depth);
     {
         damn::core::Scratch<double> s{8};
@@ -346,8 +349,8 @@ TEST(DamnCore, debug_do_switches)
     EXPECT_EQ(heavy, DAMN_SUPER_DEBUG);
 }
 
-// DAMN_DAO_FN: the DAO's template arguments deduced from the arguments, trailing members
-//  defaulted, and the DAO itself still accepted
+// MKN_KUL_DAO_FN as damn uses it: the DAO a class template, its template arguments deduced from
+//  the arguments, trailing members defaulted, and the DAO itself still accepted
 namespace damn::test
 {
 template<std::size_t dim>
@@ -366,7 +369,7 @@ std::array<int, dim> scaled(Scaled<dim> const& in)
     return out;
 }
 
-DAMN_DAO_RET_FN(inline, scaled, Scaled)
+MKN_KUL_DAO_FN([[nodiscard]] inline decltype(auto), scaled, Scaled)
 
 // no return value: the overload returns void too
 template<std::size_t dim>
@@ -385,7 +388,7 @@ void scale_into(ScaleInto<dim> const& s)
 {
     scale(s.in, s.out);
 }
-DAMN_DAO_FN(inline, scale_into, ScaleInto)
+MKN_KUL_DAO_FN(inline void, scale_into, ScaleInto)
 } // namespace damn::test
 
 TEST(DamnCore, dao_fn_builds_the_dao_from_arguments)

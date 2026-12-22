@@ -12,6 +12,7 @@
 #include "damn/hdf5/h5_file.hpp"
 
 #include "highfive/H5File.hpp"
+#include "mkn/kul/limits.hpp"
 
 #include <algorithm>
 #include <array>
@@ -115,7 +116,7 @@ namespace detail
                                                      std::size_t const n_components,
                                                      std::size_t const value_bytes)
     {
-        return std::max<std::size_t>(1, chunk_bytes / (n_components * value_bytes));
+        return mkn::kul::max_of<std::size_t>(1, chunk_bytes / (n_components * value_bytes));
     }
 
     inline void group(h5::HighFiveFile& file, std::string const& path)

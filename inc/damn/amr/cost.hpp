@@ -7,6 +7,8 @@
 #include "damn/core/def.hpp"
 #include "damn/core/geometry/box.hpp"
 
+#include "mkn/kul/limits.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -100,7 +102,8 @@ struct CostMap
             for (std::size_t d = 0; d < dim; ++d)
             {
                 cell_block.lower[d] = box.lower[d] + k[d] * block[d];
-                cell_block.upper[d] = std::min(cell_block.lower[d] + block[d] - 1, box.upper[d]);
+                cell_block.upper[d]
+                    = mkn::kul::min_of(cell_block.lower[d] + block[d] - 1, box.upper[d]);
                 flat += static_cast<std::size_t>(k[d]) * stride;
                 stride *= static_cast<std::size_t>(n[d]);
             }

@@ -6,7 +6,8 @@
 
 #include "damn/core/def.hpp"
 
-#include <algorithm>
+#include "mkn/kul/limits.hpp"
+
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -77,8 +78,9 @@ inline bool ExecutionModel::mpi_only() const
 
 inline std::size_t ExecutionModel::schedulable() const
 {
-    return std::max<std::size_t>(1, static_cast<std::size_t>(std::floor(
-                                        max_scheduled * static_cast<double>(usable_threads))));
+    return mkn::kul::max_of<std::size_t>(
+        1,
+        static_cast<std::size_t>(std::floor(max_scheduled * static_cast<double>(usable_threads))));
 }
 
 inline std::size_t ExecutionModel::available() const
@@ -108,7 +110,7 @@ inline ThreadLease ExecutionModel::use_threads(std::size_t const n)
     do
     {
         auto const most = schedulable();
-        granted         = std::min(n, used < most ? most - used : 0);
+        granted         = mkn::kul::min_of(n, used < most ? most - used : 0);
     } while (granted > 0 and !threads_used.compare_exchange_weak(used, used + granted));
     return ThreadLease{*this, granted};
 }

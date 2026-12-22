@@ -27,7 +27,7 @@ then `dl` 0), `dl >= 0`, `dl` within `domain_size`.
 | `tag_buffer` | 1, `>= 0` |
 | `clustering` | `tile` or `berger` |
 | `refinement_order` | 2 (linear prolongation), the only one |
-| `refinement` | a `OneOf`: `boxes` (`levels`: per level from 0 the boxes of it refined, `lower` / `upper` per dimension) or `tagging` (`method`, the model's taggers by name; `threshold`, 0.1) |
+| `refinement` | a `OneOf`: `boxes` (`levels`: per level from 0 the boxes of it refined, `lower` / `upper` per dimension) or `tagging`: `method`, the models' criterion by name; `quantities`, each a `name`, its `threshold` (0.1) and the criterion's `parameters` (`name`, `value`), none: the model's default quantity at `threshold` (0.1); `tag_boxes`, per level from 1 its boxes in that level's cells, supplied for initialization (fewer levels than `max_nbr_levels`). Boxes need `lower` at most `upper`; thresholds and parameters finite |
 
 `resolved(amr, grid)`: for a resolved grid.
 

@@ -6,8 +6,11 @@
 
 #include "gtest/gtest.h"
 
+#include <cmath>
+#include <limits>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace damn::input
@@ -16,6 +19,7 @@ namespace damn::input
 static_assert(mkn::kul::dao::Dao<Grid>);
 static_assert(mkn::kul::dao::Dao<Amr>);
 static_assert(mkn::kul::dao::Dao<Tagging>);
+static_assert(mkn::kul::dao::Dao<TaggedQuantity>);
 static_assert(mkn::kul::dao::Dao<RefinementBoxes>);
 
 TEST(InputGrid, twoOfThree)
@@ -95,6 +99,43 @@ TEST(InputAmr, tagging)
     EXPECT_EQ(r.refinement.get<Refinement::tagging>().threshold, .1);
 
     EXPECT_EQ(resolved(Amr{}, grid).max_nbr_levels, 1); // missing: 1
+}
+
+// quantities with their criterion's parameters, tag boxes per level from 1, checked
+TEST(InputAmr, taggingQuantities)
+{
+    auto const grid   = resolved(Grid{.cells = {200, 100}, .dl = {.4, .4}});
+    auto const tagged = [](Tagging t, int const levels = 3) {
+        Amr amr{.max_nbr_levels = levels};
+        amr.refinement.set<Refinement::tagging>(std::move(t));
+        return amr;
+    };
+    Tagging const lohner{
+        .method = "lohner-per-direction",
+        .quantities
+        = {{.name = "Bx", .threshold = .3, .parameters = {{"reltol", .01}}}, {.name = "By"}},
+        .tag_boxes
+        = {{{.lower = {20, 20}, .upper = {39, 39}}}, {{.lower = {50, 50}, .upper = {59, 59}}}}};
+    auto const r = resolved(tagged(lohner), grid).refinement.get<Refinement::tagging>();
+    ASSERT_EQ(r.quantities.size(), 2u);
+    EXPECT_EQ(r.quantities[0].parameters[0].value, .01);
+    EXPECT_EQ(r.quantities[1].threshold, .1); // its default
+    EXPECT_EQ(r.tag_boxes.size(), 2u);
+
+    EXPECT_THROW(resolved(tagged(lohner, 2), grid), std::runtime_error); // 2 levels of boxes
+    EXPECT_THROW(resolved(tagged({.threshold = std::nan("")}), grid), std::runtime_error);
+    EXPECT_THROW(resolved(tagged({.quantities = {{.threshold = .2}}}), grid),
+                 std::runtime_error); // no name
+    EXPECT_THROW(resolved(tagged({.quantities
+                                  = {{.name = "B",
+                                      .parameters
+                                      = {{"reltol", std::numeric_limits<double>::infinity()}}}}}),
+                          grid),
+                 std::runtime_error);
+    EXPECT_THROW(resolved(tagged({.tag_boxes = {{{.lower = {5}, .upper = {9}}}}}), grid),
+                 std::runtime_error); // 1D in 2D
+    EXPECT_THROW(resolved(tagged({.tag_boxes = {{{.lower = {9, 9}, .upper = {5, 9}}}}}), grid),
+                 std::runtime_error); // lower above upper
 }
 
 TEST(InputAmr, invariantDirection) // no cells: no size bounds there

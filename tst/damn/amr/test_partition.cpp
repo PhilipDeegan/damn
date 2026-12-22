@@ -4,6 +4,8 @@
 #include "damn/amr/partition.hpp"
 #include "damn/amr/topology.hpp"
 
+#include "mkn/kul/limits.hpp"
+
 #include "gtest/gtest.h"
 
 #include <algorithm>
@@ -72,7 +74,7 @@ namespace
                 {
                     auto const s = o->shape();
                     if ((s[0] == 1) != (s[1] == 1)) // a face, not a corner
-                        cut += static_cast<std::size_t>(std::max(s[0], s[1]));
+                        cut += static_cast<std::size_t>(mkn::kul::max_of(s[0], s[1]));
                 }
             }
         return cut;

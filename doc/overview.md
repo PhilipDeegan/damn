@@ -15,7 +15,7 @@ page.
 | `inc/damn/core/geometry` | `Point`, `Box`, ranges and box spans: index space |
 | `inc/damn/core/data` | n-dimensional arrays (`ndarray`), tile sets over boxes |
 | `inc/damn/core/memory` | spans and allocation (host, device, unified) |
-| `inc/damn/core/exec` | kernels (CPU loops, or mkn.gpu launches), the thread pools |
+| `inc/damn/core/exec` | kernels (CPU loops, or mkn.gpu launches), the thread pools (compute, and a sibling pool for data movement), CPU placement (`cpus.hpp`) |
 | `inc/damn/core/def` | build configuration, GPU/AVX/thrust detection, phlop scopes |
 | `inc/damn/amr` | the hierarchy and everything done on it, single process |
 | `inc/damn/comm` | communication between ranks, whatever the transport (`doc/comm/comm.md`) |
@@ -35,6 +35,9 @@ page.
   (the default) or `Kelvin` (BCC: a corner and a body site per cell, odd refinement ratios).
   Generic code takes any lattice; what differs is overloaded, the lattice's own constrained by its
   concept (`requires KelvinLattice<L>`), Cartesian's unconstrained and last.
+- **Cartesian** (`amr/cartesian/`, doc/amr/cartesian.md): what clients on boxes of cells share,
+  as plain structs they fill from their input: the patches' sizes (`PatchShape`), a level's links
+  (`Reach`, `Links`, `link`).
 - **Copies** (`copy.hpp`, `neighbours.hpp`): same level exchanges along neighbour links: ghost
   fills, border sums and maxes (deposits, reproducible bit for bit), leaving particles.
 - **Inter level** (`inter_level.hpp`, `level_map.hpp`): refine and coarsen between consecutive
@@ -61,7 +64,11 @@ the same exchanges from the same global patch list, so messages carry data only.
 Kernels run as plain loops on the host or as mkn.gpu launches (CUDA/HIP) depending on the
 build. `ThreadPool` maps patches to pools and tiles to a pool's threads;
 `-DDAMN_THREAD_POOL_SYNC=1` runs every task on the calling thread, for serial timings, hardware
-counters and debugging.
+counters and debugging. Beside the compute pools, an optional sibling pool runs data movement
+(copies' local moves), isolated from compute. `ThreadPool::Layout` pins each thread to a logical
+CPU: `cpus::split` puts compute threads on a core each and sibling threads on those cores' SMT
+siblings (sibling k on compute thread k's core), the configuring (MPI) thread on the first core's
+sibling; it is pinned after the threads start, and a thread that cannot be pinned fails `configure`.
 
 ## Instrumentation
 

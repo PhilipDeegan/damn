@@ -7,18 +7,22 @@
 #include "damn/core/def.hpp"
 #include "damn/core/geometry/box.hpp"
 
+#include "damn/amr/cartesian/patch_shape.hpp"
 #include "damn/amr/cost.hpp"
+#include "damn/amr/coupling.hpp"
 #include "damn/amr/hierarchy.hpp"
 #include "damn/amr/keep_partition.hpp"
 #include "damn/amr/partition.hpp"
 #include "damn/amr/topology.hpp"
 
+#include "mkn/kul/limits.hpp"
 #include "mkn/kul/std/array.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cstddef>
 #include <iterator>
+#include <optional>
 #include <ranges>
 #include <stdexcept>
 #include <string>
@@ -40,50 +44,68 @@ struct Decompose
 {
     Topology const& topology;
     Weigh<dim> weigh;
-    std::array<int, dim> patch_size{}; // the largest, in the level's cells
-    std::string partition = "levels";  // levels | keep | finest | aligned
-    double spill          = -1.;       // keep, finest, aligned: spill's tol; < 0: no spill
-    int block             = 8;         // cut_partition's block, cells per direction
-    bool cut              = true;      // levels: cut patches on several ranks; false: whole
-    std::vector<std::array<int, dim>> level_size{}; // per level, else patch_size
-    std::vector<std::array<int, dim>> under_size{}; // per level, under the finer level; 0: none
-    int near_band                 = 0;              // finest in pieces: doc/amr/decompose.md
-    std::array<int, dim> smallest = mkn::kul::ConstArray<int, dim>(3); // a patch's, cells
+    cartesian::PatchShape<dim> shape{};
+    std::string partition = "levels"; // levels | keep | finest | aligned
+    double spill          = -1.;      // keep, finest, aligned: spill's tol; < 0: no spill
+    int block             = 8;        // cut_partition's block, cells per direction
+    bool cut              = true;     // levels: cut patches on several ranks; false: whole
+    int near_band         = 0;        // finest in pieces: doc/amr/decompose.md
+    Coupling coupling{}; // coupled / edge / decoupled cells chopped apart: doc/amr/decompose.md
 };
 
 namespace detail
 {
-    // (size, under size), refined levels' in whole coarse cells
+    // a level's patch sizes per class, refined levels' in whole coarse cells; coupled and edge:
+    //  the rest's where not given
     template<std::size_t dim>
-    std::pair<std::array<int, dim>, std::array<int, dim>> chop_sizes(Decompose<dim> const& in,
-                                                                     int const ln, int const r)
+    struct ChopSizes
     {
-        auto const at = [&](auto const& v) {
-            return v[std::min(static_cast<std::size_t>(ln), v.size() - 1)];
+        std::array<int, dim> rest, coupled, edge;
+        bool coupled_given; // else the coupled cells are not chopped apart from the rest
+    };
+
+    template<std::size_t dim>
+    ChopSizes<dim> chop_sizes(Decompose<dim> const& in, int const ln, int const r)
+    {
+        auto const& shape = in.shape;
+        auto const given  = [&](auto const& v) {
+            auto const s
+                = v.empty() ? std::array<int, dim>{}
+                            : cartesian::as_cells(
+                                  v[mkn::kul::min_of(static_cast<std::size_t>(ln), v.size() - 1)]);
+            return s[0] > 0 ? std::optional{s} : std::nullopt;
         };
-        auto size  = in.level_size.empty() ? in.patch_size : at(in.level_size);
-        auto under = in.under_size.empty() ? std::array<int, dim>{} : at(in.under_size);
-        if (ln > 0)
-            for (std::size_t d = 0; d < dim; ++d)
-            {
-                size[d] = std::max(r, size[d] / r * r);
-                if (under[d] > 0)
-                    under[d] = std::max(r, under[d] / r * r);
-            }
-        return {size, under};
+        auto const whole = [&](std::array<int, dim> s) {
+            if (ln > 0)
+                for (std::size_t d = 0; d < dim; ++d)
+                    s[d] = mkn::kul::max_of(r, s[d] / r * r);
+            return s;
+        };
+        auto const rest    = whole(cartesian::as_cells(
+            shape.per_level.empty()
+                ? shape.largest
+                : shape.per_level[mkn::kul::min_of(static_cast<std::size_t>(ln),
+                                                   shape.per_level.size() - 1)]));
+        auto const coupled = given(shape.coupled);
+        auto const edge    = given(shape.edge);
+        return {rest, coupled ? whole(*coupled) : rest, edge ? whole(*edge) : rest,
+                coupled.has_value()};
     }
 
     // boxes split into (under, rest): under, their parts below the finer level's boxes
-    // (coarsened by r), finer box after finer box; rest, the others
+    // (coarsened by r; level ln > 0: out to whole coarser cells, as its patches are), finer box
+    // after finer box; rest, the others
     template<std::size_t dim>
     std::pair<std::vector<core::Box<int, dim>>, std::vector<core::Box<int, dim>>>
     split_under(std::vector<core::Box<int, dim>> const& boxes,
-                std::vector<core::Box<int, dim>> const& finer, int const r)
+                std::vector<core::Box<int, dim>> const& finer, int const ln, int const r)
     {
         std::vector<core::Box<int, dim>> under, rest = boxes;
         for (auto const& f : finer)
         {
-            auto const c = core::coarsen(f, r);
+            auto c = core::coarsen(f, r);
+            if (ln > 0)
+                c = core::refine(core::coarsen(c, r), r);
             std::vector<core::Box<int, dim>> left;
             for (auto const& b : rest)
             {
@@ -112,9 +134,9 @@ namespace detail
             for (auto const& b : boxes)
                 for (std::size_t d = 0; d < dim; ++d)
                 {
-                    lower_[d] = std::min(lower_[d], b.lower[d]);
-                    upper[d]  = std::max(upper[d], b.upper[d]);
-                    bin_[d]   = std::max(bin_[d], b.shape()[d]);
+                    lower_[d] = mkn::kul::min_of(lower_[d], b.lower[d]);
+                    upper[d]  = mkn::kul::max_of(upper[d], b.upper[d]);
+                    bin_[d]   = mkn::kul::max_of(bin_[d], b.shape()[d]);
                 }
             for (std::size_t d = 0; d < dim; ++d)
                 n_[d] = (upper[d] - lower_[d]) / bin_[d] + 1;
@@ -232,27 +254,40 @@ namespace detail
                                              + " patch not in whole coarse cells");
     }
 
-    // a level's patches: its boxes chopped; with an under size, the parts under the finer
-    // level's boxes first, chopped at it, then the rest
+    // a level's patches: its boxes chopped; with coupled regions, the coupled cells, the edge
+    //  and the rest chopped apart, each at its class's size; without, with a coupled size, the
+    //  parts under the finer level's boxes (the coupled cells at band 0) at it, then the rest
     template<std::size_t dim>
     std::vector<core::Box<int, dim>> chop_level(Decompose<dim> const& in, int const ln, int const r,
                                                 std::vector<core::Box<int, dim>> const& boxes,
-                                                std::vector<core::Box<int, dim>> const* finer)
+                                                std::vector<core::Box<int, dim>> const* finer,
+                                                CoupledRegions<dim> const& regions = {})
     {
-        auto const [size, under] = chop_sizes(in, ln, r);
-        auto const chop          = [&](std::vector<core::Box<int, dim>> const& bs, auto const& s) {
-            std::vector<core::Box<int, dim>> patches;
+        auto const sizes = chop_sizes(in, ln, r);
+        auto const chop  = [&](std::vector<core::Box<int, dim>> const& bs, auto const& s,
+                               std::vector<core::Box<int, dim>>& patches) {
             for (auto const& box : bs)
-                for (auto const& b : chop_evenly(box, s, ln > 0 ? r : 1, in.smallest))
+                for (auto const& b :
+                     chop_evenly(box, s, ln > 0 ? r : 1, cartesian::as_cells(in.shape.smallest)))
                     patches.push_back(b);
-            return patches;
         };
-        if (!finer or under[0] <= 0)
-            return chop(boxes, size);
-        auto const [below, rest] = split_under(boxes, *finer, r);
-        auto patches             = chop(below, under);
-        for (auto const& p : chop(rest, size))
-            patches.push_back(p);
+        std::vector<core::Box<int, dim>> patches;
+        if (regions.coupled.empty() and regions.edge.empty())
+        {
+            if (!finer or !sizes.coupled_given)
+                chop(boxes, sizes.rest, patches);
+            else
+            {
+                auto const [below, rest] = split_under(boxes, *finer, ln, r);
+                chop(below, sizes.coupled, patches);
+                chop(rest, sizes.rest, patches);
+            }
+            return patches;
+        }
+        auto const [coupled, edge, decoupled] = split_coupled(boxes, regions);
+        chop(coupled, sizes.coupled, patches);
+        chop(edge, sizes.edge, patches);
+        chop(decoupled, sizes.rest, patches);
         return patches;
     }
 
@@ -265,7 +300,7 @@ namespace detail
         {
             std::size_t k = 1;
             for (std::size_t d = 0; d < dim; ++d)
-                k *= static_cast<std::size_t>((std::max)(1, box.shape()[d] / b));
+                k *= static_cast<std::size_t>(mkn::kul::max_of(1, box.shape()[d] / b));
             n += k;
         }
         return n;
@@ -275,7 +310,7 @@ namespace detail
     template<std::size_t dim>
     int root_block_min(Decompose<dim> const& in)
     {
-        return (std::max)(1, *std::ranges::max_element(in.smallest));
+        return mkn::kul::max_of(1, static_cast<int>(*std::ranges::max_element(in.shape.smallest)));
     }
 
     // cut_partition's block on level ln: a refined level's in whole coarser cells; level 0's
@@ -285,7 +320,7 @@ namespace detail
                   std::vector<core::Box<int, dim>> const& patches)
     {
         if (ln > 0)
-            return (std::max)(r, in.block / r * r);
+            return mkn::kul::max_of(r, in.block / r * r);
         int b = in.block;
         while (b > root_block_min(in) and blocks_in(patches, b) < in.topology.ranks.size())
             --b;
@@ -315,12 +350,14 @@ namespace detail
 
 namespace detail
 {
-    // "finest" and "aligned": every level from boxes known
+    // "finest" and "aligned": every level from boxes known. above: the boxes of the level
+    //  over the last one, if known (its classes' sizes, not decomposed here)
     template<std::size_t dim, typename Lattice>
     std::vector<Level<dim>>
     decompose_together(Hierarchy<dim, Lattice> const& h, int const from,
                        std::vector<std::vector<core::Box<int, dim>>> const& boxes,
-                       Decompose<dim> const& in)
+                       Decompose<dim> const& in,
+                       std::vector<core::Box<int, dim>> const* above = nullptr)
     {
         using Box_t        = core::Box<int, dim>;
         auto const n       = boxes.size();
@@ -332,8 +369,11 @@ namespace detail
         std::vector<std::vector<double>> weights(n);
         for (std::size_t k = 0; k < n; ++k)
         {
-            auto const ln = from + static_cast<int>(k);
-            patches[k]    = chop_level(in, ln, r, boxes[k], k + 1 < n ? &boxes[k + 1] : nullptr);
+            auto const ln     = from + static_cast<int>(k);
+            auto const* finer = k + 1 < n ? &boxes[k + 1] : above;
+            patches[k]        = chop_level(in, ln, r, boxes[k], finer,
+                                           finer ? coupled_regions(h, ln, *finer, in.coupling)
+                                                 : CoupledRegions<dim>{});
             check_whole_coarse(ln, patches[k], r);
             weights[k] = in.weigh(ln, patches[k]);
         }
@@ -442,12 +482,14 @@ namespace detail
 
 namespace detail
 {
-    // a coarse patch is never given whole to one rank for the fine cells above part of it
+    // a coarse patch is never given whole to one rank for the fine cells above part of it.
+    //  above: as decompose_together's
     template<std::size_t dim, typename Lattice>
     std::vector<Level<dim>>
     finest_in_pieces(Hierarchy<dim, Lattice> const& h, int const from,
                      std::vector<std::vector<core::Box<int, dim>>> const& boxes,
-                     Decompose<dim> const& in)
+                     Decompose<dim> const& in,
+                     std::vector<core::Box<int, dim>> const* above = nullptr)
     {
         using Box_t             = core::Box<int, dim>;
         auto const n            = boxes.size();
@@ -461,9 +503,12 @@ namespace detail
         std::vector<Level<dim>> out(n);
         for (std::size_t k = n; k-- > 0;)
         {
-            auto const ln   = from + static_cast<int>(k);
+            auto const ln     = from + static_cast<int>(k);
+            auto const* finer = k + 1 < n ? &boxes[k + 1] : above;
+            auto const regions
+                = finer ? coupled_regions(h, ln, *finer, in.coupling) : CoupledRegions<dim>{};
             auto const chop = [&](std::vector<Box_t> const& bs) {
-                return chop_level<dim>(in, ln, r, bs, nullptr);
+                return chop_level<dim>(in, ln, r, bs, finer, regions);
             };
             auto const block = mkn::kul::ConstArray<int, dim>(cut_block(in, ln, r, chop(boxes[k])));
             auto const fresh = [&](std::vector<Box_t> const& rest) {
@@ -537,19 +582,43 @@ namespace detail
     }
 } // namespace detail
 
+namespace detail
+{
+    // decompose_level before its patches are split by class (in.coupling)
+    template<std::size_t dim, typename Lattice>
+    MKN_KUL_FN_SIG_RET Level<dim>
+    decompose_level_unsplit(Hierarchy<dim, Lattice> const& h, int const ln,
+                            std::vector<core::Box<int, dim>> const& boxes, Decompose<dim> const& in,
+                            std::vector<core::Box<int, dim>> const* finer);
+} // namespace detail
+
+// level ln from its boxes; finer: the next finer level's boxes, if known (shape.coupled,
+// coupling)
 template<std::size_t dim, typename Lattice>
 MKN_KUL_FN_SIG_RET Level<dim>
 decompose_level(Hierarchy<dim, Lattice> const& h, int const ln,
                 std::vector<core::Box<int, dim>> const& boxes, Decompose<dim> const& in,
                 std::vector<core::Box<int, dim>> const* finer = nullptr)
 {
+    auto level = detail::decompose_level_unsplit(h, ln, boxes, in, finer);
+    if (!finer)
+        return level;
+    return split_level(level, coupled_regions(h, ln, *finer, in.coupling));
+}
+
+template<std::size_t dim, typename Lattice>
+Level<dim> detail::decompose_level_unsplit(Hierarchy<dim, Lattice> const& h, int const ln,
+                                           std::vector<core::Box<int, dim>> const& boxes,
+                                           Decompose<dim> const& in,
+                                           std::vector<core::Box<int, dim>> const* finer)
+{
     using Box_t = core::Box<int, dim>;
     if (in.partition == "finest" or in.partition == "aligned")
     {
         if (ln > 0 and static_cast<std::size_t>(ln - 1) < h.levels.size())
             return in.partition == "finest" and in.cut and in.topology.ranks.size() > 1
-                       ? detail::finest_in_pieces(h, ln, {boxes}, in).front()
-                       : detail::decompose_together(h, ln, {boxes}, in).front();
+                       ? detail::finest_in_pieces(h, ln, {boxes}, in, finer).front()
+                       : detail::decompose_together(h, ln, {boxes}, in, finer).front();
         auto as_levels      = in;
         as_levels.partition = "levels";
         return decompose_level(h, ln, boxes, as_levels, finer);
@@ -562,8 +631,10 @@ decompose_level(Hierarchy<dim, Lattice> const& h, int const ln,
     auto const r       = static_cast<int>(h.ratio);
 
     // evenly: no patch left with a few cells
+    auto const regions
+        = finer ? coupled_regions(h, ln, *finer, in.coupling) : CoupledRegions<dim>{};
     auto const chop = [&](std::vector<Box_t> const& bs) {
-        return detail::chop_level<dim>(in, ln, r, bs, finer);
+        return detail::chop_level<dim>(in, ln, r, bs, finer, regions);
     };
     auto const capacity = node_share_capacity(in.topology);
     auto const curve    = [&](std::vector<Box_t> const& patches) {
@@ -620,6 +691,36 @@ decompose_level(Hierarchy<dim, Lattice> const& h, int const ln,
     return made(patches, ranks);
 }
 
+// level ln: the planned level numbered ln if the levels were decomposed together (decompose,
+//  every level's boxes known), on the same cells as boxes; else decompose_level with in(), made
+//  only then, and finer: the finer level's new boxes, if known (not h's: a regrid replaces them)
+template<std::size_t dim, typename Lattice>
+MKN_KUL_FN_SIG_RET Level<dim>
+decompose_level(Hierarchy<dim, Lattice> const& h, std::size_t const ln,
+                std::vector<core::Box<int, dim>> const& boxes,
+                std::vector<Level<dim>> const& planned, auto&& in,
+                std::vector<core::Box<int, dim>> const* finer = nullptr)
+{
+    auto const it = std::ranges::find(planned, static_cast<int>(ln), &Level<dim>::number);
+    if (it == planned.end())
+        return decompose_level(h, static_cast<int>(ln), boxes, in(), finer);
+    // patches and boxes each disjoint: the same cells if their overlap is all of both
+    std::size_t cells = 0, given = 0, both = 0;
+    for (auto const& p : it->patches)
+        cells += p.box.size();
+    for (auto const& b : boxes)
+    {
+        given += b.size();
+        for (auto const& p : it->patches)
+            if (auto const overlap = b * p.box)
+                both += overlap->size();
+    }
+    if (cells != given or both != given)
+        throw std::runtime_error("damn::amr::decompose_level: level " + std::to_string(ln)
+                                 + " planned on other cells");
+    return *it;
+}
+
 
 
 template<std::size_t dim, typename Lattice>
@@ -635,6 +736,9 @@ decompose(Hierarchy<dim, Lattice> h, int const from,
         auto levels = in.partition == "finest" and in.cut and in.topology.ranks.size() > 1
                           ? detail::finest_in_pieces(h, from, boxes, in)
                           : detail::decompose_together(h, from, boxes, in);
+        for (std::size_t k = 0; k + 1 < levels.size(); ++k)
+            levels[k] = split_level(levels[k], coupled_regions(h, from + static_cast<int>(k),
+                                                               boxes[k + 1], in.coupling));
         if (from == 0 and !levels.empty())
             levels.front() = detail::check_root(std::move(levels.front()), boxes.front(), in);
         return levels;

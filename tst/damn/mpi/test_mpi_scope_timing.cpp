@@ -59,14 +59,14 @@ TEST(MpiScopeTiming, aFilePerRankWithTheCopies)
 
     mpi::start_scope_timing((dir / "rank.").string());
     EXPECT_TRUE(mpi::scope_timing_active());
-    bool receives = false; // waits for another rank's message
+    bool receives = false; // takes another rank's message (waited for, or found by a poll)
     {
         auto const h = make_hierarchy({true, true}, mpi_size());
         auto ld      = allocate(h.levels[0], mpi_rank(), make_patch_data);
         auto n       = make_neighbours(h, 0, mpi_rank(), mpi::topology(), reach);
         receives     = farthest(n) >= Distance::Node;
-        mpi::copy(fill_ghosts, n, {"Bx"}, ld);
-        mpi::copy(sum_borders, n, {"rho"}, ld);
+        mpi::copy(fill_ghosts, n, same_names("Bx"), ld);
+        mpi::copy(sum_borders, n, same_names("rho"), ld);
     }
     mpi::stop_scope_timing();
     EXPECT_FALSE(mpi::scope_timing_active());
@@ -77,7 +77,7 @@ TEST(MpiScopeTiming, aFilePerRankWithTheCopies)
     for (auto const* scope : {"damn::mpi::copy<fill_ghosts>", "damn::mpi::copy<sum_borders>",
                               "damn::mpi::copy::pack_send", "damn::amr::make_neighbours"})
         EXPECT_NE(content.find(scope), std::string::npos) << scope;
-    EXPECT_EQ(content.find("damn::mpi::copy::wait") != std::string::npos, receives);
+    EXPECT_EQ(content.find("damn::mpi::copy::recv") != std::string::npos, receives);
 }
 
 TEST(MpiScopeTiming, envFlag)

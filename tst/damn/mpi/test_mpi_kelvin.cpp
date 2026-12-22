@@ -70,7 +70,7 @@ namespace
             return d;
         });
         auto nb        = make_neighbours(h, 0, rank, mpi::topology(), 1);
-        mpi::copy(fill_ghosts, nb, site_names({"u", "phi"}), ld);
+        mpi::copy(fill_ghosts, nb, same_names(site_names({"u", "phi"})), ld);
 
         for (std::size_t i = 0; i < size(ld); ++i)
         {

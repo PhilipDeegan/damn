@@ -10,14 +10,14 @@
 #include "damn/comm/mpi/comm.hpp"
 #include "damn/comm/mpi/mpi_header.hpp"
 
-#include "mkn/gpu/def.hpp"
+#include "mkn/gpu/def.hpp" // IWYU pragma: keep (MKN_GPU_CUDA, MKN_GPU_ROCM: GPU hardware builds)
+#include "mkn/kul/limits.hpp"
 
 #if DAMN_HAVE_GPU && __has_include(<mpi-ext.h>)
 #include <mpi-ext.h> // MPIX_Query_cuda_support, MPIX_Query_rocm_support (Open MPI)
 #endif
 
 #include <cstddef>
-#include <limits>
 #include <optional>
 #include <span>
 #include <stdexcept>
@@ -35,7 +35,14 @@ MKN_KUL_FN_SIG_RET Request receive(std::span<std::byte> bytes, int peer, int tag
 // received: each request's bytes (receives; sends give 0)
 void wait_all(std::span<Request> requests, std::span<std::size_t> received = {});
 MKN_KUL_FN_SIG_RET bool done(Request& request);
+// a receive's bytes once done: waited for, or none if not done yet
+MKN_KUL_FN_SIG_RET std::size_t wait(Request& request);
+MKN_KUL_FN_SIG_RET std::optional<std::size_t> test(Request& request);
+// a pending receive cancelled (true), or it had matched a message, now taken (false)
+MKN_KUL_FN_SIG_RET bool cancel(Request& request);
 
+// the size of peer's next message; wait false: none if it has not arrived
+MKN_KUL_FN_SIG_RET std::optional<std::size_t> probe(int peer, int tag, bool wait, Handle comm);
 // the next message from peer, its size probed, into buffer (resized)
 void receive_message(int peer, int tag, std::vector<std::byte>& buffer, Handle comm);
 // the next message from any rank into buffer: its sender; wait false: none if nothing has arrived
@@ -95,6 +102,51 @@ inline bool done(Request& request)
     return flag != 0;
 }
 
+inline std::size_t wait(Request& request)
+{
+    MPI_Status status;
+    MPI_Wait(&request.request, &status);
+    return detail::count(status);
+}
+
+inline std::optional<std::size_t> test(Request& request)
+{
+    int flag = 0;
+    MPI_Status status;
+    MPI_Test(&request.request, &flag, &status);
+    if (!flag)
+        return std::nullopt;
+    return detail::count(status);
+}
+
+inline bool cancel(Request& request)
+{
+    if (request.request == MPI_REQUEST_NULL)
+        return false;
+    MPI_Cancel(&request.request);
+    MPI_Status status;
+    MPI_Wait(&request.request, &status);
+    int cancelled = 0;
+    MPI_Test_cancelled(&status, &cancelled);
+    return cancelled != 0;
+}
+
+inline std::optional<std::size_t> probe(int const peer, int const tag, bool const wait,
+                                        Handle const comm)
+{
+    MPI_Status status;
+    if (wait)
+        MPI_Probe(peer, tag, comm, &status);
+    else
+    {
+        int flag = 0;
+        MPI_Iprobe(peer, tag, comm, &flag, &status);
+        if (!flag)
+            return std::nullopt;
+    }
+    return detail::count(status);
+}
+
 inline void receive_message(int const peer, int const tag, std::vector<std::byte>& buffer,
                             Handle const comm)
 {
@@ -120,11 +172,14 @@ inline std::optional<int> receive_any(int const tag, std::vector<std::byte>& buf
     return status.MPI_SOURCE;
 }
 
+// "device" buffers without GPU hardware (mkn.gpu's CPU backend) are the host's: any MPI takes them
 inline bool device_aware()
 {
-#if DAMN_HAVE_GPU && MKN_GPU_CUDA && defined(MPIX_CUDA_AWARE_SUPPORT) && MPIX_CUDA_AWARE_SUPPORT
+#if !DAMN_HAVE_GPU
+    return true;
+#elif MKN_GPU_CUDA && defined(MPIX_CUDA_AWARE_SUPPORT) && MPIX_CUDA_AWARE_SUPPORT
     return MPIX_Query_cuda_support() == 1;
-#elif DAMN_HAVE_GPU && MKN_GPU_ROCM && defined(MPIX_ROCM_AWARE_SUPPORT) && MPIX_ROCM_AWARE_SUPPORT
+#elif MKN_GPU_ROCM && defined(MPIX_ROCM_AWARE_SUPPORT) && MPIX_ROCM_AWARE_SUPPORT
     return MPIX_Query_rocm_support() == 1;
 #else
     return false;
@@ -133,7 +188,7 @@ inline bool device_aware()
 
 inline int detail::bytes(std::size_t const n)
 {
-    if (n > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+    if (n > static_cast<std::size_t>(mkn::kul::max_v<int>))
         throw std::runtime_error("damn::comm::mpi: a message over 2GB");
     return static_cast<int>(n);
 }
@@ -142,6 +197,8 @@ inline std::size_t detail::count(MPI_Status const& status)
 {
     int n = 0;
     MPI_Get_count(&status, MPI_BYTE, &n);
+    if (n == MPI_UNDEFINED or n < 0) // a native peer's message over 2GB: not supported
+        throw std::runtime_error("damn::comm::mpi: a message over 2GB");
     return static_cast<std::size_t>(n);
 }
 
