@@ -26,6 +26,7 @@ template<typename T, std::size_t dim>
 struct BoxValues;
 } // namespace damn::amr
 
+
 namespace damn::amr::kelvin
 {
 template<std::size_t dim>
@@ -76,11 +77,6 @@ struct InjectCoarsen
                     BoxValues<T, dim> const& out) const;
 };
 
-} // namespace damn::amr::kelvin
-
-
-namespace damn::amr::kelvin
-{
 inline void check_ratio(int const ratio)
 {
     if (ratio < 1 or ratio % 2 == 0)
@@ -139,22 +135,26 @@ KeyBox<dim> refined_keys(KeyBox<dim> const& keys, int const ratio)
     }
     return fine;
 }
+} // namespace damn::amr::kelvin
 
 
-namespace detail
+namespace damn::amr::kelvin::detail
 {
-    // out += w v, for a floating point or an array of them
-    template<typename T>
-    void add_scaled(T& out, double const w, T const& v)
-    {
-        if constexpr (std::is_floating_point_v<T>)
-            out += static_cast<T>(w) * v;
-        else
-            for (std::size_t i = 0; i < out.size(); ++i)
-                add_scaled(out[i], w, v[i]);
-    }
-} // namespace detail
+// out += w v, for a floating point or an array of them
+template<typename T>
+void add_scaled(T& out, double const w, T const& v)
+{
+    if constexpr (std::is_floating_point_v<T>)
+        out += static_cast<T>(w) * v;
+    else
+        for (std::size_t i = 0; i < out.size(); ++i)
+            add_scaled(out[i], w, v[i]);
+}
+} // namespace damn::amr::kelvin::detail
 
+
+namespace damn::amr::kelvin
+{
 template<typename T, std::size_t dim>
 void LinearRefine::operator()(SiteArray<T, dim>& fine, core::Box<int, dim> const& fine_patch_box,
                               core::Box<int, dim> const& box,
@@ -196,7 +196,6 @@ void InjectCoarsen::operator()(SiteArray<T, dim> const& fine,
         out(c) = value(fine, fine_patch_box, coincident_fine(c, fine.site, ratio));
     });
 }
-
 } // namespace damn::amr::kelvin
 
 #endif // DAMN_AMR_KELVIN_INTER_LEVEL_HPP

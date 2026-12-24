@@ -42,11 +42,6 @@ MKN_KUL_FN_SIG_RET FanOutTo& fan_out_to();
 void fan_out(std::size_t n, auto&& fn, auto&& meanwhile);
 void fan_out(std::size_t n, auto&& fn);
 
-} // namespace damn::core
-
-
-namespace damn::core
-{
 inline FanOutTo& fan_out_to()
 {
     static FanOutTo to;
@@ -110,7 +105,6 @@ void fan_out(std::size_t const n, auto&& fn)
 {
     fan_out(n, fn, [] {});
 }
-
 } // namespace damn::core
 
 #endif // DAMN_CORE_EXEC_FAN_OUT_HPP

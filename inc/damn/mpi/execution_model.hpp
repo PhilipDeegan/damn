@@ -19,11 +19,6 @@ void set_ranks(core::ExecutionModel& model);
 // model.check(), and its mpi_ranks those MPI has
 void check(core::ExecutionModel const& model);
 
-} // namespace damn::mpi
-
-
-namespace damn::mpi
-{
 inline void set_ranks(core::ExecutionModel& model)
 {
     model.mpi_ranks = comm::initialized() ? comm::size() : 0;
@@ -36,7 +31,6 @@ inline void check(core::ExecutionModel const& model)
         throw std::runtime_error("damn::mpi::check: mpi_ranks " + std::to_string(model.mpi_ranks)
                                  + ", MPI has " + std::to_string(ranks));
 }
-
 } // namespace damn::mpi
 
 #endif // DAMN_MPI_EXECUTION_MODEL_HPP

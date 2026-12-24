@@ -32,22 +32,27 @@ struct OwnedBox
 
     bool operator==(OwnedBox const&) const = default;
 };
+} // namespace damn::amr
 
-namespace detail
+
+namespace damn::amr::detail
 {
-    // the parts of `boxes` outside `cut`
-    template<std::size_t dim>
-    std::vector<core::Box<int, dim>> minus(std::vector<core::Box<int, dim>> const& boxes,
-                                           core::Box<int, dim> const& cut)
-    {
-        std::vector<core::Box<int, dim>> out;
-        for (auto const& b : boxes)
-            for (auto const& piece : b.remove(cut))
-                out.push_back(piece);
-        return out;
-    }
-} // namespace detail
+// the parts of `boxes` outside `cut`
+template<std::size_t dim>
+std::vector<core::Box<int, dim>> minus(std::vector<core::Box<int, dim>> const& boxes,
+                                       core::Box<int, dim> const& cut)
+{
+    std::vector<core::Box<int, dim>> out;
+    for (auto const& b : boxes)
+        for (auto const& piece : b.remove(cut))
+            out.push_back(piece);
+    return out;
+}
+} // namespace damn::amr::detail
 
+
+namespace damn::amr
+{
 template<std::size_t dim>
 MKN_KUL_FN_SIG_RET std::vector<OwnedBox<dim>>
 keep(std::vector<core::Box<int, dim>> const& boxes, std::vector<Patch<dim>> const& old,
@@ -187,7 +192,6 @@ spill(std::vector<core::Box<int, dim>> const& boxes, std::vector<int> ranks,
         }
     return ranks;
 }
-
 } // namespace damn::amr
 
 #endif // DAMN_AMR_KEEP_PARTITION_HPP

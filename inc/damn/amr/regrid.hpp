@@ -150,246 +150,249 @@ make_regrid_map(Level<dim> const& old_level, Level<dim> const& new_level, int co
             }
     return map;
 }
+} // namespace damn::amr
 
 
-namespace detail
+namespace damn::amr::detail
 {
-    // in an order both sides agree on: the domain points both share; with valid ghosts, the new
-    //  ghost nodes the old domain holds, then those the old patch's ghosts hold and no old
-    //  domain does
-    template<std::size_t dim>
-    MKN_KUL_FN_SIG_RET std::vector<core::Box<int, dim>>
-    transfer_points(RegridMap<dim> const& map, Transfer<dim> const& t, std::string_view const name,
-                    auto const& res)
+// in an order both sides agree on: the domain points both share; with valid ghosts, the new
+//  ghost nodes the old domain holds, then those the old patch's ghosts hold and no old
+//  domain does
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET std::vector<core::Box<int, dim>>
+transfer_points(RegridMap<dim> const& map, Transfer<dim> const& t, std::string_view const name,
+                auto const& res)
+{
+    auto const from = core::shift(t.from.box, t.shift);
+    if (!map.ghosts.field(name))
     {
-        auto const from = core::shift(t.from.box, t.shift);
-        if (!map.ghosts.field(name))
+        if (auto const b = domain_box(res, from) * domain_box(res, t.to.box))
+            return {*b};
+        return {};
+    }
+    std::vector<core::Box<int, dim>> out;
+    auto const to = ghost_box(res, t.to.box);
+    if (auto const b = domain_box(res, from) * to)
+        out.push_back(*b);
+    if (auto const g = ghost_box(res, from) * to)
+    {
+        core::for_each_remaining(
+            *g, t.near_old, [&](auto const& piece) { out.push_back(piece); },
+            [&](auto const& other) { return domain_box(res, other); });
+    }
+    return out;
+}
+
+// the shared cells, or, its ghosts valid, its ghost cells (own width) on both sides
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET std::optional<core::Box<int, dim>>
+transfer_cells(RegridMap<dim> const& map, Transfer<dim> const& t, std::string_view const name,
+               auto const& res)
+{
+    if (!map.ghosts.item(name))
+        return t.cells;
+    return ghost_box(res, core::shift(t.from.box, t.shift)) * ghost_box(res, t.to.box);
+}
+
+template<std::size_t dim, typename PatchData>
+void for_each_regridded(PatchData& data, auto&& fn)
+{
+    for_each_resource(data, [&](std::string_view const name, auto& resource) {
+        using R = std::decay_t<decltype(resource)>;
+        if constexpr (BoxData<R, dim> or CellItemData<R, dim>)
+            fn(name, resource);
+    });
+}
+
+// resource by resource: field values in the box's point order, or the number of items then
+//  the items
+template<std::size_t dim, typename PatchData>
+void pack_transfer(RegridMap<dim> const& map, Transfer<dim> const& t, PatchData& src,
+                   std::vector<std::byte>& out)
+{
+    for_each_regridded<dim>(src, [&](std::string_view const name, auto const& res) {
+        using R = std::decay_t<decltype(res)>;
+        if constexpr (CellItemData<R, dim>)
         {
-            if (auto const b = domain_box(res, from) * domain_box(res, t.to.box))
-                return {*b};
-            return {};
+            if (auto const cells = transfer_cells(map, t, name, res))
+                cell_items::pack(res, *cells, t.shift, out);
+            else // no cells: a zero count, damn's (both sides have the transfer)
+                write(out, std::uint64_t{0});
         }
-        std::vector<core::Box<int, dim>> out;
-        auto const to = ghost_box(res, t.to.box);
-        if (auto const b = domain_box(res, from) * to)
-            out.push_back(*b);
-        if (auto const g = ghost_box(res, from) * to)
+        else
+            for (auto const& box : transfer_points(map, t, name, res))
+            {
+                using T = box_data_value_t<R const, dim>;
+                out.reserve(out.size() + static_cast<std::size_t>(box.size()) * sizeof(T));
+                core::for_each_point(box, [&](auto const& p) {
+                    write(out, T{value(res, t.from.box, p - t.shift)});
+                });
+            }
+    });
+}
+
+// at moves past it
+template<std::size_t dim, typename PatchData>
+void unpack_transfer(RegridMap<dim> const& map, Transfer<dim> const& t, PatchData& dst,
+                     std::byte const*& at)
+{
+    for_each_regridded<dim>(dst, [&](std::string_view const name, auto& res) {
+        using R = std::decay_t<decltype(res)>;
+        if constexpr (CellItemData<R, dim>)
         {
-            core::for_each_remaining(
-                *g, t.near_old, [&](auto const& piece) { out.push_back(piece); },
-                [&](auto const& other) { return domain_box(res, other); });
+            if (transfer_cells(map, t, name, res))
+                cell_items::unpack(res, at, t.shift);
+            else
+                (void)read<std::uint64_t>(at);
         }
-        return out;
-    }
-
-    // the shared cells, or, its ghosts valid, its ghost cells (own width) on both sides
-    template<std::size_t dim>
-    MKN_KUL_FN_SIG_RET std::optional<core::Box<int, dim>>
-    transfer_cells(RegridMap<dim> const& map, Transfer<dim> const& t, std::string_view const name,
-                   auto const& res)
-    {
-        if (!map.ghosts.item(name))
-            return t.cells;
-        return ghost_box(res, core::shift(t.from.box, t.shift)) * ghost_box(res, t.to.box);
-    }
-
-    template<std::size_t dim, typename PatchData>
-    void for_each_regridded(PatchData& data, auto&& fn)
-    {
-        for_each_resource(data, [&](std::string_view const name, auto& resource) {
-            using R = std::decay_t<decltype(resource)>;
-            if constexpr (BoxData<R, dim> or CellItemData<R, dim>)
-                fn(name, resource);
-        });
-    }
-
-    // resource by resource: field values in the box's point order, or the number of items then
-    //  the items
-    template<std::size_t dim, typename PatchData>
-    void pack_transfer(RegridMap<dim> const& map, Transfer<dim> const& t, PatchData& src,
-                       std::vector<std::byte>& out)
-    {
-        for_each_regridded<dim>(src, [&](std::string_view const name, auto const& res) {
-            using R = std::decay_t<decltype(res)>;
-            if constexpr (CellItemData<R, dim>)
+        else
+            for (auto const& box : transfer_points(map, t, name, res))
             {
-                if (auto const cells = transfer_cells(map, t, name, res))
-                    cell_items::pack(res, *cells, t.shift, out);
-                else // no cells: a zero count, damn's (both sides have the transfer)
-                    write(out, std::uint64_t{0});
+                using T = box_data_value_t<R, dim>;
+                core::for_each_point(box,
+                                     [&](auto const& p) { value(res, t.to.box, p) = read<T>(at); });
             }
-            else
-                for (auto const& box : transfer_points(map, t, name, res))
-                {
-                    using T = box_data_value_t<R const, dim>;
-                    out.reserve(out.size() + static_cast<std::size_t>(box.size()) * sizeof(T));
-                    core::for_each_point(box, [&](auto const& p) {
-                        write(out, T{value(res, t.from.box, p - t.shift)});
-                    });
-                }
-        });
-    }
+    });
+}
 
-    // at moves past it
-    template<std::size_t dim, typename PatchData>
-    void unpack_transfer(RegridMap<dim> const& map, Transfer<dim> const& t, PatchData& dst,
-                         std::byte const*& at)
-    {
-        for_each_regridded<dim>(dst, [&](std::string_view const name, auto& res) {
-            using R = std::decay_t<decltype(res)>;
-            if constexpr (CellItemData<R, dim>)
+// adopt: src read no more after (its last transfer here): its items' storage free to take
+//  (cell_items::adopt_from)
+template<std::size_t dim, typename PatchData>
+void copy_transfer(RegridMap<dim> const& map, Transfer<dim> const& t, PatchData& src,
+                   PatchData& dst, bool const adopt = false)
+{
+    for_each_regridded<dim>(dst, [&](std::string_view const name, auto& d) {
+        using R          = std::decay_t<decltype(d)>;
+        bool const found = with_resource(src, name, [&](auto& s) {
+            if constexpr (std::is_same_v<std::decay_t<decltype(s)>, R>)
             {
-                if (transfer_cells(map, t, name, res))
-                    cell_items::unpack(res, at, t.shift);
-                else
-                    (void)read<std::uint64_t>(at);
-            }
-            else
-                for (auto const& box : transfer_points(map, t, name, res))
+                if constexpr (CellItemData<R, dim>)
                 {
-                    using T = box_data_value_t<R, dim>;
-                    core::for_each_point(
-                        box, [&](auto const& p) { value(res, t.to.box, p) = read<T>(at); });
-                }
-        });
-    }
-
-    // adopt: src read no more after (its last transfer here): its items' storage free to take
-    //  (cell_items::adopt_from)
-    template<std::size_t dim, typename PatchData>
-    void copy_transfer(RegridMap<dim> const& map, Transfer<dim> const& t, PatchData& src,
-                       PatchData& dst, bool const adopt = false)
-    {
-        for_each_regridded<dim>(dst, [&](std::string_view const name, auto& d) {
-            using R          = std::decay_t<decltype(d)>;
-            bool const found = with_resource(src, name, [&](auto& s) {
-                if constexpr (std::is_same_v<std::decay_t<decltype(s)>, R>)
-                {
-                    if constexpr (CellItemData<R, dim>)
+                    if (auto const cells = transfer_cells(map, t, name, d))
                     {
-                        if (auto const cells = transfer_cells(map, t, name, d))
-                        {
-                            if (adopt)
-                                cell_items::adopt_from(d, s, *cells, t.shift);
-                            else
-                                cell_items::append_from(d, s, *cells, t.shift);
-                        }
+                        if (adopt)
+                            cell_items::adopt_from(d, s, *cells, t.shift);
+                        else
+                            cell_items::append_from(d, s, *cells, t.shift);
                     }
-                    else
-                        for (auto const& box : transfer_points(map, t, name, d))
-                            core::for_each_point(box, [&](auto const& p) {
-                                value(d, t.to.box, p) = value(s, t.from.box, p - t.shift);
-                            });
                 }
                 else
-                    throw std::runtime_error("damn::amr::regrid: " + std::string{name}
-                                             + " is not the same kind on both sides");
-            });
-            if (!found)
-                throw std::runtime_error("damn::amr::regrid: no resource " + std::string{name}
-                                         + " in the old patch data");
+                    for (auto const& box : transfer_points(map, t, name, d))
+                        core::for_each_point(box, [&](auto const& p) {
+                            value(d, t.to.box, p) = value(s, t.from.box, p - t.shift);
+                        });
+            }
+            else
+                throw std::runtime_error("damn::amr::regrid: " + std::string{name}
+                                         + " is not the same kind on both sides");
         });
-    }
+        if (!found)
+            throw std::runtime_error("damn::amr::regrid: no resource " + std::string{name}
+                                     + " in the old patch data");
+    });
+}
 
-    // send(transfer, old data, new_data) packs the transfers to other ranks' patches;
-    //  finish(new_data) receives the rest. new_data(d): new local patch d's data, made on first
-    //  use
-    template<std::size_t dim, typename PatchData, typename Make, typename Send, typename Finish>
-    LevelData<dim, PatchData> regrid(RegridMap<dim> const& map, LevelData<dim, PatchData>&& old,
-                                     Make&& make, Send&& send, Finish&& finish)
+// send(transfer, old data, new_data) packs the transfers to other ranks' patches;
+//  finish(new_data) receives the rest. new_data(d): new local patch d's data, made on first
+//  use
+template<std::size_t dim, typename PatchData, typename Make, typename Send, typename Finish>
+LevelData<dim, PatchData> regrid(RegridMap<dim> const& map, LevelData<dim, PatchData>&& old,
+                                 Make&& make, Send&& send, Finish&& finish)
+{
+    DAMN_LOG_SCOPE(1, "damn::amr::regrid");
+    if (old.level != map.level or old.patches != map.old_local)
+        throw std::runtime_error("damn::amr::regrid: the map is not the level data's");
+
+    std::vector<std::optional<PatchData>> olds;
+    olds.reserve(old.data.size());
+    for (auto& d : old.data)
+        olds.emplace_back(std::move(d));
+    old.data.clear(); // not = {}: an initializer_list, copies (move only patch data)
+
+    std::vector<std::optional<PatchData>> news(map.new_local.size());
+    auto const make_new = [&](std::size_t const d) -> PatchData& {
+        if (!news[d])
+            news[d].emplace(make(map.new_local[d]));
+        return *news[d];
+    };
+
+    for (std::size_t d = 0; d < map.kept.size(); ++d)
+        if (map.kept[d] != not_local)
+        {
+            news[d] = std::move(olds[map.kept[d]]);
+            olds[map.kept[d]].reset();
+        }
+
+    std::vector<std::vector<Transfer<dim> const*>> from(olds.size());
+    for (auto const& t : map.transfers)
+        if (t.src != not_local)
+            from[t.src].push_back(&t);
+
+    // a kept old patch's data is in its new patch: its transfers (border points of the new
+    //  patches touching it) read from there
+    std::vector<std::size_t> kept_into(olds.size(), not_local);
+    for (std::size_t d = 0; d < map.kept.size(); ++d)
+        if (map.kept[d] != not_local)
+            kept_into[map.kept[d]] = d;
+
+    for (std::size_t s = 0; s < olds.size(); ++s)
     {
-        DAMN_LOG_SCOPE(1, "damn::amr::regrid");
-        if (old.level != map.level or old.patches != map.old_local)
-            throw std::runtime_error("damn::amr::regrid: the map is not the level data's");
-
-        std::vector<std::optional<PatchData>> olds;
-        olds.reserve(old.data.size());
-        for (auto& d : old.data)
-            olds.emplace_back(std::move(d));
-        old.data.clear(); // not = {}: an initializer_list, copies (move only patch data)
-
-        std::vector<std::optional<PatchData>> news(map.new_local.size());
-        auto const make_new = [&](std::size_t const d) -> PatchData& {
-            if (!news[d])
-                news[d].emplace(make(map.new_local[d]));
-            return *news[d];
-        };
-
-        for (std::size_t d = 0; d < map.kept.size(); ++d)
-            if (map.kept[d] != not_local)
-            {
-                news[d] = std::move(olds[map.kept[d]]);
-                olds[map.kept[d]].reset();
-            }
-
-        std::vector<std::vector<Transfer<dim> const*>> from(olds.size());
-        for (auto const& t : map.transfers)
-            if (t.src != not_local)
-                from[t.src].push_back(&t);
-
-        // a kept old patch's data is in its new patch: its transfers (border points of the new
-        //  patches touching it) read from there
-        std::vector<std::size_t> kept_into(olds.size(), not_local);
-        for (std::size_t d = 0; d < map.kept.size(); ++d)
-            if (map.kept[d] != not_local)
-                kept_into[map.kept[d]] = d;
-
-        for (std::size_t s = 0; s < olds.size(); ++s)
+        DAMN_LOG_SCOPE(2, "damn::amr::regrid::old_patch"); // copied, packed, freed
+        auto* src
+            = olds[s] ? &*olds[s] : (kept_into[s] != not_local ? &*news[kept_into[s]] : nullptr);
+        if (!src)
+            continue;
+        // the local transfer adopting the old data (its items' storage), last: the one with
+        //  the most cells, unshifted; none from a kept patch (its data lives on)
+        auto& ts = from[s];
+        if (olds[s])
         {
-            DAMN_LOG_SCOPE(2, "damn::amr::regrid::old_patch"); // copied, packed, freed
-            auto* src = olds[s] ? &*olds[s]
-                                : (kept_into[s] != not_local ? &*news[kept_into[s]] : nullptr);
-            if (!src)
-                continue;
-            // the local transfer adopting the old data (its items' storage), last: the one with
-            //  the most cells, unshifted; none from a kept patch (its data lives on)
-            auto& ts = from[s];
-            if (olds[s])
-            {
-                auto const unshifted = [](auto const* t) {
-                    return t->dst != not_local and t->shift == core::Point<int, dim>{};
-                };
-                auto const cells    = [](auto const* t) { return t->cells ? t->cells->size() : 0; };
-                std::size_t adopter = ts.size();
-                for (std::size_t i = 0; i < ts.size(); ++i)
-                    if (unshifted(ts[i])
-                        and (adopter == ts.size() or cells(ts[i]) > cells(ts[adopter])))
-                        adopter = i;
-                if (adopter < ts.size())
-                    std::rotate(ts.begin() + adopter, ts.begin() + adopter + 1, ts.end());
-            }
+            auto const unshifted = [](auto const* t) {
+                return t->dst != not_local and t->shift == core::Point<int, dim>{};
+            };
+            auto const cells    = [](auto const* t) { return t->cells ? t->cells->size() : 0; };
+            std::size_t adopter = ts.size();
             for (std::size_t i = 0; i < ts.size(); ++i)
-            {
-                auto const* t    = ts[i];
-                bool const adopt = olds[s] and i + 1 == ts.size() and t->dst != not_local
-                                   and t->shift == core::Point<int, dim>{};
-                if (t->dst != not_local)
-                    copy_transfer(map, *t, *src, make_new(t->dst), adopt);
-                else
-                    send(*t, *src, make_new);
-            }
-            olds[s].reset();
+                if (unshifted(ts[i])
+                    and (adopter == ts.size() or cells(ts[i]) > cells(ts[adopter])))
+                    adopter = i;
+            if (adopter < ts.size())
+                std::rotate(ts.begin() + adopter, ts.begin() + adopter + 1, ts.end());
         }
-
-        finish(make_new);
-
-        LevelData<dim, PatchData> out{map.level, map.new_local, {}, old.prototype};
-        set_prototype(out, make);
-        out.data.reserve(news.size());
-        for (std::size_t d = 0; d < news.size(); ++d)
+        for (std::size_t i = 0; i < ts.size(); ++i)
         {
-            auto& made = make_new(d); // made, if nothing reached it
-            for_each_regridded<dim>(made, [](std::string_view, auto& res) {
-                if constexpr (CellItemData<std::decay_t<decltype(res)>, dim>)
-                    cell_items::appended(res); // items in from every transfer
-            });
-            out.data.emplace_back(std::move(made));
+            auto const* t    = ts[i];
+            bool const adopt = olds[s] and i + 1 == ts.size() and t->dst != not_local
+                               and t->shift == core::Point<int, dim>{};
+            if (t->dst != not_local)
+                copy_transfer(map, *t, *src, make_new(t->dst), adopt);
+            else
+                send(*t, *src, make_new);
         }
-        return out;
+        olds[s].reset();
     }
-} // namespace detail
+
+    finish(make_new);
+
+    LevelData<dim, PatchData> out{map.level, map.new_local, {}, old.prototype};
+    set_prototype(out, make);
+    out.data.reserve(news.size());
+    for (std::size_t d = 0; d < news.size(); ++d)
+    {
+        auto& made = make_new(d); // made, if nothing reached it
+        for_each_regridded<dim>(made, [](std::string_view, auto& res) {
+            if constexpr (CellItemData<std::decay_t<decltype(res)>, dim>)
+                cell_items::appended(res); // items in from every transfer
+        });
+        out.data.emplace_back(std::move(made));
+    }
+    return out;
+}
+} // namespace damn::amr::detail
 
 
+namespace damn::amr
+{
 // on one rank: throws if anything comes from, or must go to, another rank
 template<std::size_t dim, typename PatchData, typename Make>
 MKN_KUL_FN_SIG_RET LevelData<dim, PatchData> regrid(RegridMap<dim> const& map,
@@ -413,7 +416,6 @@ MKN_KUL_FN_SIG_RET bool same_decomposition(Level<dim> const& a, Level<dim> const
             return false;
     return true;
 }
-
 } // namespace damn::amr
 
 #endif // DAMN_AMR_REGRID_HPP

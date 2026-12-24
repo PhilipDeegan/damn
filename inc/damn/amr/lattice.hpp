@@ -21,13 +21,13 @@ struct Kelvin
 
 template<typename Lattice>
 concept KelvinLattice = std::same_as<Lattice, Kelvin>;
-
-namespace kelvin
-{
-    // a Kelvin cell's two sites
-    enum class Site : std::uint8_t { corner, body };
-} // namespace kelvin
-
 } // namespace damn::amr
+
+
+namespace damn::amr::kelvin
+{
+// a Kelvin cell's two sites
+enum class Site : std::uint8_t { corner, body };
+} // namespace damn::amr::kelvin
 
 #endif // DAMN_AMR_LATTICE_HPP

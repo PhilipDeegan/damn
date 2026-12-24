@@ -358,11 +358,6 @@ TEST(Coarsen, theCoarsePointsUnderTheFineDomains)
     }
 }
 
-} // namespace damn::amr
-
-
-namespace damn::amr
-{
 // the caller's accessors (one per pair) reach what the names reach: the same bits, for a
 //  refine in time into the interior and the level ghosts, particles split, and a coarsen
 namespace
@@ -474,7 +469,6 @@ TEST(Coarsen, accessorsGiveWhatNamesGive)
         expect_same_fields(a.coarse, b.coarse);
     }
 }
-
 } // namespace damn::amr
 
 
