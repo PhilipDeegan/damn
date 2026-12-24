@@ -21,37 +21,39 @@ template<typename Type, std::size_t dim>
 struct Box;
 } // namespace damn::core
 
+
+namespace damn::amr::cell_items::detail
+{
+template<typename T>
+void write(std::vector<std::byte>& out, T const& v)
+{
+    static_assert(std::is_trivially_copyable_v<T>);
+    auto const at = out.size();
+    out.resize(at + sizeof(T));
+    std::memcpy(out.data() + at, &v, sizeof(T));
+}
+
+template<typename T>
+T read(std::byte const*& at)
+{
+    T v;
+    std::memcpy(&v, at, sizeof(T));
+    at += sizeof(T);
+    return v;
+}
+
+template<typename R, std::size_t dim>
+concept Packs = requires(R& r, R const& cr, core::Box<int, dim> const& box,
+                         core::Point<int, dim> const& shift, std::vector<std::byte>& out,
+                         std::byte const*& at) {
+    pack_items(cr, box, shift, out);
+    unpack_items(r, at, shift);
+};
+} // namespace damn::amr::cell_items::detail
+
+
 namespace damn::amr::cell_items
 {
-namespace detail
-{
-    template<typename T>
-    void write(std::vector<std::byte>& out, T const& v)
-    {
-        static_assert(std::is_trivially_copyable_v<T>);
-        auto const at = out.size();
-        out.resize(at + sizeof(T));
-        std::memcpy(out.data() + at, &v, sizeof(T));
-    }
-
-    template<typename T>
-    T read(std::byte const*& at)
-    {
-        T v;
-        std::memcpy(&v, at, sizeof(T));
-        at += sizeof(T);
-        return v;
-    }
-
-    template<typename R, std::size_t dim>
-    concept Packs = requires(R& r, R const& cr, core::Box<int, dim> const& box,
-                             core::Point<int, dim> const& shift, std::vector<std::byte>& out,
-                             std::byte const*& at) {
-        pack_items(cr, box, shift, out);
-        unpack_items(r, at, shift);
-    };
-} // namespace detail
-
 // src's items whose cell + shift is in box, appended to out
 template<std::size_t dim, typename R>
 void pack(R const& src, core::Box<int, dim> const& box, core::Point<int, dim> const& shift,
@@ -178,7 +180,6 @@ void appended_together(std::span<D> const dsts)
         for (auto& d : dsts)
             appended(static_cast<std::unwrap_reference_t<D>&>(d));
 }
-
 } // namespace damn::amr::cell_items
 
 #endif // DAMN_AMR_CELL_ITEMS_HPP

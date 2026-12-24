@@ -26,6 +26,7 @@ template<typename Type, std::size_t dim>
 class Point;
 } // namespace damn::core
 
+
 namespace damn::amr::kelvin
 {
 template<typename T, std::size_t dim>
@@ -76,11 +77,6 @@ void for_each_site_resource(std::string_view name, SiteField<T, dim>& field, aut
 MKN_KUL_FN_SIG_RET std::vector<std::string>
 site_names(std::initializer_list<std::string_view> names);
 
-} // namespace damn::amr::kelvin
-
-
-namespace damn::amr::kelvin
-{
 template<typename T, std::size_t dim>
 void SiteArray<T, dim>::allocate(core::Box<int, dim> const& cells, T const& init)
 {
@@ -167,7 +163,6 @@ inline std::vector<std::string> site_names(std::initializer_list<std::string_vie
 }
 
 static_assert(BoxData<SiteArray<double, 3>, 3>);
-
 } // namespace damn::amr::kelvin
 
 #endif // DAMN_AMR_KELVIN_SITE_DATA_HPP

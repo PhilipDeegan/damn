@@ -20,7 +20,6 @@
 
 namespace damn::amr
 {
-
 // one step of a level, for hooks.advance / hooks.next_dt
 struct Step
 {
@@ -47,34 +46,39 @@ struct TimeRefinementOptions
     int regrid_interval = 1;   // a refinable level's substeps: a multiple of this
     double grow_dt      = 1e3; // dt_max grows by at most this factor per step (SAMRAI's 1)
 };
+} // namespace damn::amr
 
-namespace detail
+
+namespace damn::amr::detail
 {
-    void advance_hook(auto& hooks, int const ln, Step const& step)
-        requires requires { hooks.advance(ln, step); }
-    {
-        hooks.advance(ln, step);
-    }
-    void advance_hook(auto& hooks, int const ln, Step const& step)
-        requires(!requires { hooks.advance(ln, step); })
-    {
-        hooks.advance(ln, step.t, step.dt);
-    }
+void advance_hook(auto& hooks, int const ln, Step const& step)
+    requires requires { hooks.advance(ln, step); }
+{
+    hooks.advance(ln, step);
+}
+void advance_hook(auto& hooks, int const ln, Step const& step)
+    requires(!requires { hooks.advance(ln, step); })
+{
+    hooks.advance(ln, step.t, step.dt);
+}
 
-    double next_dt_hook(auto& hooks, int const ln, Step const& step,
-                        [[maybe_unused]] int const time_ratio)
-        requires requires {
-            { hooks.next_dt(ln, step) } -> std::convertible_to<double>;
-        }
-    {
-        return hooks.next_dt(ln, step);
+double next_dt_hook(auto& hooks, int const ln, Step const& step,
+                    [[maybe_unused]] int const time_ratio)
+    requires requires {
+        { hooks.next_dt(ln, step) } -> std::convertible_to<double>;
     }
-    double next_dt_hook(auto&, int const ln, Step const& step, int const time_ratio)
-    {
-        return ln == 0 ? step.dt : step.coarse_dt / time_ratio;
-    }
-} // namespace detail
+{
+    return hooks.next_dt(ln, step);
+}
+double next_dt_hook(auto&, int const ln, Step const& step, int const time_ratio)
+{
+    return ln == 0 ? step.dt : step.coarse_dt / time_ratio;
+}
+} // namespace damn::amr::detail
 
+
+namespace damn::amr
+{
 template<std::size_t dim>
 class TimeRefinement
 {
@@ -270,7 +274,6 @@ void advance(Hierarchy<dim, Lattice> const& h, auto& hooks, double const t, doub
     TimeRefinement<dim> stepping{{.time_ratio = time_ratio}};
     stepping.advance(h, hooks, t, dt);
 }
-
 } // namespace damn::amr
 
 #endif // DAMN_AMR_TIME_REFINEMENT_HPP

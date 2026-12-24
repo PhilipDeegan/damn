@@ -139,22 +139,24 @@ void for_each_patch(LevelData<dim, PatchData> const& ld, auto&& fn)
     for (std::size_t i = 0; i < ld.patches.size(); ++i)
         fn(ld.patches[i], ld.data[i]);
 }
+} // namespace damn::amr
 
 
 // ---------------------------------------------------------------- resources
-
-namespace detail
+namespace damn::amr::detail
 {
-    struct AnyResource // what for_each_resource is checked with
-    {
-        void operator()(std::string_view, auto&) const {}
-    };
-} // namespace detail
-
-template<typename PatchData>
-concept HasResources = requires(PatchData& data) {
-    for_each_resource(data, detail::AnyResource{});
+struct AnyResource // what for_each_resource is checked with
+{
+    void operator()(std::string_view, auto&) const {}
 };
+} // namespace damn::amr::detail
+
+
+namespace damn::amr
+{
+template<typename PatchData>
+concept HasResources
+    = requires(PatchData& data) { for_each_resource(data, detail::AnyResource{}); };
 
 // names of data's resources, in for_each_resource's order
 template<HasResources PatchData>
@@ -179,7 +181,6 @@ bool with_resource(PatchData& data, std::string_view const name, auto&& fn)
     });
     return found;
 }
-
 } // namespace damn::amr
 
 #endif // DAMN_AMR_LEVEL_DATA_HPP

@@ -33,14 +33,17 @@ void barrier(Handle comm);
 MKN_KUL_FN_SIG_RET Handle node(Handle comm);
 void free(Handle& comm);
 MKN_KUL_FN_SIG_RET std::string processor_name();
+} // namespace damn::comm::mpi
 
-namespace detail
+
+namespace damn::comm::mpi::detail
 {
-    MKN_KUL_FN_SIG_RET int level(Threads threads);
-} // namespace detail
+MKN_KUL_FN_SIG_RET int level(Threads threads);
+} // namespace damn::comm::mpi::detail
 
 
-
+namespace damn::comm::mpi
+{
 inline Handle world()
 {
     return MPI_COMM_WORLD;
@@ -147,7 +150,6 @@ inline int detail::level(Threads const threads)
     }
     return MPI_THREAD_SINGLE;
 }
-
 } // namespace damn::comm::mpi
 
 #endif // DAMN_COMM_MPI_COMM_HPP

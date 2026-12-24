@@ -56,11 +56,6 @@ struct ExecutionModel
     MKN_KUL_FN_SIG_RET ThreadLease use_threads(std::size_t n);
 };
 
-} // namespace damn::core
-
-
-namespace damn::core
-{
 inline bool ExecutionModel::mpi() const
 {
     return mpi_ranks > 0;
@@ -155,7 +150,6 @@ inline void ThreadLease::release()
         model_->threads_used -= threads_;
     threads_ = 0;
 }
-
 } // namespace damn::core
 
 #endif // DAMN_CORE_EXEC_EXECUTION_MODEL_HPP

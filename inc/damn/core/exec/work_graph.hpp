@@ -280,8 +280,8 @@ inline bool cut_axis(std::span<double const> const marginal, std::size_t const i
             double const share = before[n] * (i + 1) / k;
             int const cut = static_cast<int>(std::lower_bound(before.begin(), before.end(), share)
                                              - before.begin());
-            end                = mkn::kul::min_of(mkn::kul::max_of(cut - gap / 2, at + shortest),
-                                                  n - (k - 1 - i) * (gap + shortest));
+            end           = mkn::kul::min_of(mkn::kul::max_of(cut - gap / 2, at + shortest),
+                                             n - (k - 1 - i) * (gap + shortest));
         }
         if (end - at < shortest)
             return false;
@@ -293,11 +293,6 @@ inline bool cut_axis(std::span<double const> const marginal, std::size_t const i
     return true;
 }
 
-} // namespace damn::core
-
-
-namespace damn::core
-{
 inline void GraphWorkers::start(std::size_t const threads)
 {
     {
@@ -693,7 +688,6 @@ void WorkGraph<dim, Allocator_t>::run(auto&& fn)
     if (state.error)
         std::rethrow_exception(state.error);
 }
-
 } // namespace damn::core
 
 #endif /* DAMN_CORE_EXEC_WORK_GRAPH_HPP */

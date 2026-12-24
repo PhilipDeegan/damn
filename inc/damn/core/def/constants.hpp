@@ -4,36 +4,32 @@
 #include <cstddef>
 #include <cstdint>
 #include <type_traits>
-namespace damn
+namespace damn::core
 {
-namespace core
+constexpr std::uint32_t NBR_COMPO{3};
+
+constexpr std::size_t dirX{0};
+constexpr std::size_t dirY{1};
+constexpr std::size_t dirZ{2};
+
+template<std::size_t Constant>
+class StrongIntegralConstant
 {
-    constexpr std::uint32_t NBR_COMPO{3};
+public:
+    constexpr decltype(auto) operator()() const { return constant(); }
 
-    constexpr std::size_t dirX{0};
-    constexpr std::size_t dirY{1};
-    constexpr std::size_t dirZ{2};
+protected:
+    static constexpr std::integral_constant<std::size_t, Constant> constant{};
+};
 
-    template<std::size_t Constant>
-    class StrongIntegralConstant
-    {
-    public:
-        constexpr decltype(auto) operator()() const { return constant(); }
-
-    protected:
-        static constexpr std::integral_constant<std::size_t, Constant> constant{};
-    };
-
-    template<std::size_t Constant>
-    class DimConst : public StrongIntegralConstant<Constant>
-    {
-    };
-    template<std::size_t Constant>
-    class InterpConst : public StrongIntegralConstant<Constant>
-    {
-    };
-
-} // namespace core
-} // namespace damn
+template<std::size_t Constant>
+class DimConst : public StrongIntegralConstant<Constant>
+{
+};
+template<std::size_t Constant>
+class InterpConst : public StrongIntegralConstant<Constant>
+{
+};
+} // namespace damn::core
 
 #endif
