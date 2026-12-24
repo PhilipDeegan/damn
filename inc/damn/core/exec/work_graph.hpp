@@ -280,8 +280,8 @@ inline bool cut_axis(std::span<double const> const marginal, std::size_t const i
             double const share = before[n] * (i + 1) / k;
             int const cut = static_cast<int>(std::lower_bound(before.begin(), before.end(), share)
                                              - before.begin());
-            end           = mkn::kul::min_of(mkn::kul::max_of(cut - gap / 2, at + shortest),
-                                             n - (k - 1 - i) * (gap + shortest));
+            end                = mkn::kul::min_of(mkn::kul::max_of(cut - gap / 2, at + shortest),
+                                                  n - (k - 1 - i) * (gap + shortest));
         }
         if (end - at < shortest)
             return false;
