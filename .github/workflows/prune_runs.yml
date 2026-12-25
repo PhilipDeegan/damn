@@ -1,17 +1,18 @@
 name: prune runs
 
-# keep the newest KEEP finished runs of each workflow, whatever started them (pull requests,
-#  pushes, schedules, dispatches), and delete the older ones, their logs and artifacts with them.
-#  Runs still going are left alone. Daily, or by hand (gh workflow run prune_runs.yml -f keep=N)
+# delete every finished run older than DAYS days, of every workflow, whatever started it (pull
+#  requests, pushes, schedules, dispatches), its logs and artifacts with it. Runs still going are
+#  left alone. Twice a month (the 1st and the 15th, cron has no every two weeks), or by hand:
+#  gh workflow run prune_runs.yml -f days=N
 
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 3 1,15 * *"
   workflow_dispatch:
     inputs:
-      keep:
-        description: finished runs kept per workflow
-        default: "20"
+      days:
+        description: finished runs older than this many days are deleted
+        default: "14"
 
 permissions:
   actions: write
@@ -23,19 +24,19 @@ concurrency:
 jobs:
   prune:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       GH_TOKEN: ${{ github.token }}
-      KEEP: ${{ inputs.keep || '20' }}
+      DAYS: ${{ inputs.days || '14' }}
     steps:
     - run: |
         set -euo pipefail
-        for wf in $(gh workflow list -R "$GITHUB_REPOSITORY" --all --json id -q '.[].id'); do
-          # newest first: everything after the KEEP newest goes
-          gh run list -R "$GITHUB_REPOSITORY" --workflow "$wf" \
-              --status completed --limit 1000 --json databaseId -q ".[$KEEP:][].databaseId" \
-            | while read -r id; do
-                echo "workflow $wf: deleting run $id"
-                gh run delete -R "$GITHUB_REPOSITORY" "$id" || true
-              done
-        done
+        before=$(date -u -d "$DAYS days ago" +%Y-%m-%d)
+        echo "deleting finished runs created before $before"
+        # every id first: deleting while paging would shift the pages and skip runs
+        gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?per_page=100&status=completed&created=<$before" \
+            -q '.workflow_runs[].id' > runs.txt
+        echo "$(wc -l < runs.txt) runs to delete"
+        while read -r id; do
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id" --silent || echo "run $id: not deleted"
+        done < runs.txt
