@@ -4,6 +4,7 @@
 // built threaded and synchronous (DAMN_THREAD_POOL_SYNC): the same results either way
 
 #include "damn/core/exec/cpus.hpp"
+#include "damn/core/exec/fan_out.hpp"
 #include "damn/core/exec/reset.hpp"
 #include "damn/core/exec/thread_pool.hpp"
 #include "damn/core/reset_ids.hpp"
@@ -409,6 +410,31 @@ TEST(ThreadPool, patchExecHookThrowDropsTheTasks)
         std::logic_error);
     EXPECT_NO_THROW(ThreadPool::INSTANCE().patch_exec(n, make, [](View const&) {}));
     EXPECT_TRUE(ThreadPool::INSTANCE().all_finished());
+}
+
+// fan_out through the pools (FanOutTo::run): every k once, a task's own fan_out in order on its
+//  thread (patch_exec does not nest), a task's exception rethrown
+TEST(ThreadPool, fanOutRunsOnThePools)
+{
+    Pools pools{2, 2};
+    fan_out_to() = {.run = &ThreadPool::fan_out_run, .tasks = 8};
+    std::vector<std::atomic<int>> hits(1000), nested(1000 * 3);
+    fan_out(hits.size(), [&](std::size_t const k) {
+        hits[k].fetch_add(1);
+        fan_out(3, [&](std::size_t const j) { nested[k * 3 + j].fetch_add(1); });
+    });
+    for (auto const& h : hits)
+        EXPECT_EQ(h.load(), 1);
+    for (auto const& h : nested)
+        EXPECT_EQ(h.load(), 1);
+    EXPECT_FALSE(ThreadPool::in_task());
+    EXPECT_THROW(fan_out(8,
+                         [](std::size_t const k) {
+                             if (k == 5)
+                                 throw std::runtime_error("k 5");
+                         }),
+                 std::runtime_error);
+    fan_out_to() = {};
 }
 
 } // namespace damn::core

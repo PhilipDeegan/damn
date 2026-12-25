@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <initializer_list>
 #include <memory>
+#include <mutex>
 #include <ostream>
 #include <string>
 #include <type_traits>
@@ -17,7 +18,9 @@
 namespace damn::core
 {
 
-// not thread safe!
+// counts per operation name, process wide: its static functions thread safe (one lock; the
+//  particle arrays' constructions and reserves log from the pools' threads), an instance's own
+//  (print, a MOVE()d one's ops) not
 struct MemoryMonitoring
 {
     static auto& INSTANCE()
@@ -31,20 +34,27 @@ struct MemoryMonitoring
         for (std::string const needle : {"damn::core::", "damn::"})
             for (auto pos = s.find(needle); pos != std::string::npos; pos = s.find(needle))
                 s.erase(pos, needle.size());
+        std::scoped_lock lock{mutex_()};
         INSTANCE().ops[s] += 1;
     }
 
     std::size_t static COUNT(std::string const& s)
     {
+        std::scoped_lock lock{mutex_()};
         auto const& ops = INSTANCE().ops;
         auto const it   = ops.find(s);
         return it == ops.end() ? 0 : it->second;
     }
 
-    void static RESET() { INSTANCE().ops.clear(); }
+    void static RESET()
+    {
+        std::scoped_lock lock{mutex_()};
+        INSTANCE().ops.clear();
+    }
 
     auto static MOVE()
     {
+        std::scoped_lock lock{mutex_()};
         MemoryMonitoring mm{std::move(INSTANCE().ops)};
         INSTANCE().ops = {};
         return mm;
@@ -58,9 +68,19 @@ struct MemoryMonitoring
         }
     }
 
-    void static PRINT() { INSTANCE().print(); }
+    void static PRINT()
+    {
+        std::scoped_lock lock{mutex_()};
+        INSTANCE().print();
+    }
 
     std::unordered_map<std::string, std::size_t> ops;
+
+    static std::mutex& mutex_()
+    {
+        static std::mutex m;
+        return m;
+    }
 };
 
 

@@ -65,6 +65,17 @@ driving thread) or `n < 2`: `meanwhile()` then `fn(k)` in order. Loops over patc
 it once, whoever runs them: damn's refine (a fine patch a `k`), coarsen and local copies (a
 destination a `k`, its pieces in plan order: corners overlap) (`fanOutRunsEachOnce`).
 
+Without an executor, `fan_out_to()`'s `run` can take the same runs instead (after `meanwhile()`):
+`run(n, task)` runs `task(t)` for every `t < n` and returns once each has, rethrowing a task's
+exception. `ThreadPool::fan_out_run` is one, on the thread pools (`patch_exec`: a run a task on the
+first free thread); in one of the pools' own tasks (`ThreadPool::in_task()`), where `patch_exec`
+does not nest, or with one thread in all, it runs them in order (`fanOutRunsOnThePools`).
+
+`amr::allocate_concurrently(level, rank, make)` (`amr/level_data.hpp`) makes a level's patch data
+this way: `data[i] = make(i, patches[i])` as `fan_out`'s tasks, the prototype
+`make(npos, Patch{})`; `make` may share only what it reads (`allocatesConcurrentlyTheSameData`).
+`MemoryMonitoring`'s counts, which particle arrays update as they are made, take a lock.
+
 ## Granularity
 
 A task should cost well above what the executor adds to it (`overheadPerTask` prints it: queueing
