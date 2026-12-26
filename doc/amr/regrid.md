@@ -74,3 +74,10 @@ kept patch: its data lives on.
 
 A kept old patch's data is already in its new patch, so its transfers (border points of the new
 patches touching it) read from there.
+
+## Only the new cells (`Masked`, `amr/masked.hpp`)
+
+`Masked<Op, dim>` runs an operation (a refinement, say) where none of the covered boxes are, their periodic images
+included: a regridded level's new cells, those it kept holding their data already. Each box is
+split into what the covered boxes leave of it (`Box::remove`) and `op` runs on each piece; its
+stencil is the op's. Tests: `tst/damn/amr/test_masked.cpp`.
