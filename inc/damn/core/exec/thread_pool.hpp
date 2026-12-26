@@ -383,17 +383,31 @@ struct ThreadPool
         InDispatch const in_dispatch{};
         auto& slots = view_slots_<View>(n_pools);
 
-        for (std::size_t i = 0; i < n_patches; ++i)
+        // the tasks joined (they hold fn and their views), then the views destroyed here: on
+        //  return, and before a make_view, n_tiles or submission exception leaves
+        auto const finish = [&]() {
+            join_();
+            for (auto& slot : slots) // don't keep views of patch data past this call
+                slot.reset();
+        };
+        try
         {
-            auto const pool_idx = first_ready_idx();
-            auto& view          = slots[pool_idx].emplace(make_view(i));
-            auto const tile_cnt = n_tiles(view);
-            for (std::size_t t = 0; t < tile_cnt; ++t)
-                get_pool(pool_idx).detach_task(guard([&fn, &view, t] { fn(view, t); }));
+            for (std::size_t i = 0; i < n_patches; ++i)
+            {
+                auto const pool_idx = first_ready_idx();
+                auto& view          = slots[pool_idx].emplace(make_view(i));
+                auto const tile_cnt = n_tiles(view);
+                for (std::size_t t = 0; t < tile_cnt; ++t)
+                    get_pool(pool_idx).detach_task(guard([&fn, &view, t] { fn(view, t); }));
+            }
         }
-        join_();
-        for (auto& slot : slots) // don't keep views of patch data past this call
-            slot.reset();
+        catch (...)
+        { // make_view's, n_tiles' or a submission's: it leaves, a task's exception is dropped
+            finish();
+            drop_error_();
+            throw;
+        }
+        finish();
         rethrow_();
     }
 

@@ -490,6 +490,29 @@ TEST(ThreadPool, fanOutInlineWithinADispatch)
     fan_out_to() = {};
 }
 
+// tile_exec's make_view throwing after a patch's tiles went out: they have all run when the
+//  exception leaves (they hold fn and their views)
+TEST(ThreadPool, tileExecJoinsBeforeAViewsExceptionLeaves)
+{
+    Pools pools{2, 2};
+    std::size_t constexpr tiles = 8;
+    std::atomic<std::size_t> ran{0};
+    EXPECT_THROW(ThreadPool::INSTANCE().tile_exec(
+                     2,
+                     [](std::size_t const i) {
+                         if (i == 1)
+                             throw std::runtime_error("patch 1");
+                         return i;
+                     },
+                     [](auto const&) { return tiles; },
+                     [&](auto const&, std::size_t) {
+                         std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                         ran.fetch_add(1);
+                     }),
+                 std::runtime_error);
+    EXPECT_EQ(ran.load(), tiles); // patch 0's, joined before the throw left
+}
+
 } // namespace damn::core
 
 int main(int argc, char** argv)
