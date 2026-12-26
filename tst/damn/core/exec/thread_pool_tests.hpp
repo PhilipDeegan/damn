@@ -17,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <latch>
 #include <mutex>
 #include <span>
 #include <stdexcept>
@@ -435,6 +436,81 @@ TEST(ThreadPool, fanOutRunsOnThePools)
                          }),
                  std::runtime_error);
     fan_out_to() = {};
+}
+
+// fan_out within a patch_exec on its own thread (make_view) and from a task submitted to a pool
+//  directly: in order on that thread, every k once, the outer views intact (a nested patch_exec
+//  would take their slots; a direct task waiting on the pools would wait on itself)
+TEST(ThreadPool, fanOutInlineWithinADispatch)
+{
+    Pools pools{2, 2};
+    fan_out_to()            = {.run = &ThreadPool::fan_out_run, .tasks = 8};
+    std::size_t constexpr n = 16;
+    std::vector<std::atomic<int>> hits(n), nested(n * 3);
+    std::vector<std::atomic<bool>> off_thread(n);
+    auto const caller = std::this_thread::get_id();
+    ThreadPool::INSTANCE().patch_exec(
+        n,
+        [&](std::size_t const i) {
+            fan_out(3, [&](std::size_t const j) {
+                off_thread[i] = off_thread[i] or std::this_thread::get_id() != caller;
+                nested[i * 3 + j].fetch_add(1);
+            });
+            return std::vector<std::size_t>(64, i); // the view: intact until its task reads it
+        },
+        [&](auto const& view) {
+            for (auto const v : view)
+                if (v != view[0])
+                    return;
+            hits[view[0]].fetch_add(1);
+        });
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        EXPECT_EQ(hits[i].load(), 1) << i;
+        EXPECT_FALSE(off_thread[i].load()) << i; // make_view's fan_out on the caller
+    }
+    for (auto const& h : nested)
+        EXPECT_EQ(h.load(), 1);
+
+    std::atomic<int> direct{0};
+    std::atomic<bool> direct_on_its_thread{true};
+    std::latch ran{1};
+    ThreadPool::pool(0).detach_task([&] {
+        auto const self = std::this_thread::get_id();
+        fan_out(8, [&](std::size_t) {
+            direct.fetch_add(1);
+            if (std::this_thread::get_id() != self)
+                direct_on_its_thread = false;
+        });
+        ran.count_down();
+    });
+    ran.wait();
+    EXPECT_EQ(direct.load(), 8);
+    EXPECT_TRUE(direct_on_its_thread.load());
+    fan_out_to() = {};
+}
+
+// tile_exec's make_view throwing after a patch's tiles went out: they have all run when the
+//  exception leaves (they hold fn and their views)
+TEST(ThreadPool, tileExecJoinsBeforeAViewsExceptionLeaves)
+{
+    Pools pools{2, 2};
+    std::size_t constexpr tiles = 8;
+    std::atomic<std::size_t> ran{0};
+    EXPECT_THROW(ThreadPool::INSTANCE().tile_exec(
+                     2,
+                     [](std::size_t const i) {
+                         if (i == 1)
+                             throw std::runtime_error("patch 1");
+                         return i;
+                     },
+                     [](auto const&) { return tiles; },
+                     [&](auto const&, std::size_t) {
+                         std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                         ran.fetch_add(1);
+                     }),
+                 std::runtime_error);
+    EXPECT_EQ(ran.load(), tiles); // patch 0's, joined before the throw left
 }
 
 } // namespace damn::core

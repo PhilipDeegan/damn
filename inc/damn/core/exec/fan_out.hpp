@@ -35,8 +35,9 @@ struct FanOutTask
 struct FanOutTo
 {
     Executor* executor = nullptr;
-    // without an executor: task(t) for every t < n, returning once each has run, rethrowing a
-    //  task's exception; on threads, or in order where it cannot (in one of its tasks)
+    // without an executor: task(t) for every t < n, returning once they have run, rethrowing a
+    //  task's exception; on threads (each runs, the first exception after), or in order where it
+    //  cannot (in one of its tasks; stopping at an exception)
     void (*run)(std::size_t n, FanOutTask task) = nullptr;
     std::size_t group                           = 0;
     // the most tasks a fan_out makes (runs of consecutive k), 0: a task each; a few per worker

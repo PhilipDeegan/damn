@@ -160,7 +160,8 @@ template<std::size_t dim>
 std::vector<typename LevelPlan<dim>::FineWork> const& fan_out_work(LevelPlan<dim>& plan);
 // coarsen's local pieces (indices in plan.pieces, plan order) grouped: a coarse patch's
 //  resource's pieces whose points meet in one group (connected: a writes a point b writes, b one
-//  c writes), groups by their first piece
+//  c writes), groups by their first piece. A resource is a pair's coarse name: accessors must
+//  not give two names the same storage (doc/amr/inter_level.md)
 template<std::size_t dim>
 std::vector<std::vector<std::size_t>> coarsened_groups(LevelPlan<dim> const& plan,
                                                        std::vector<std::size_t> const& local);
