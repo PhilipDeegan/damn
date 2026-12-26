@@ -62,8 +62,10 @@ without scanning them; a nested `wait` takes over any it shares with an outer on
 executor goes), at most `tasks` of them (runs of consecutive `k`), the driving thread running
 `meanwhile()` (receiving messages) and then waiting. With none installed, inside a task (not the
 driving thread) or `n < 2`: `meanwhile()` then `fn(k)` in order. Loops over patches or pieces call
-it once, whoever runs them: damn's refine (a fine patch a `k`), coarsen and local copies (a
-destination a `k`, its pieces in plan order: corners overlap) (`fanOutRunsEachOnce`).
+it once, whoever runs them: damn's refine (a fine patch a `k`), coarsen (a group of pieces a `k`:
+those writing a coarse point in common, such as a primal value on two fine patches' shared edge,
+in plan order) and local copies (a destination a `k`, its pieces in plan order: corners overlap)
+(`fanOutRunsEachOnce`).
 
 ## Granularity
 
