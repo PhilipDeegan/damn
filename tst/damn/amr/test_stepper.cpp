@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <stdexcept>
 #include <tuple>
 #include <vector>
@@ -140,6 +141,81 @@ TEST(Stepper, aRestartContinuesTheClock)
     other_dt.restore({.time = first.time().t, .clock = first.clock_state()});
     run(other_dt, h, ops);
     EXPECT_EQ(other_dt.time().t, first.time().t + dt / 2);
+}
+
+TEST(Stepper, anInfiniteBoundStops)
+{
+    Ops infinite{.bound_of = [](std::size_t) { return std::numeric_limits<double>::infinity(); }};
+    Stepper<1> stepper;
+    stepper.set(adaptive_steps(1.));
+    EXPECT_THROW(run(stepper, levels(1), infinite), std::runtime_error);
+}
+
+TEST(Stepper, adaptiveEndsOnTheFinalTime)
+{
+    Stepper<1> stepper;
+    stepper.set(adaptive_steps(.3));
+    Ops ops{.bound_of = [](std::size_t) { return .03; }};
+    run(stepper, levels(1), ops);
+    EXPECT_EQ(stepper.time().t, .3);
+    EXPECT_EQ(ops.dts[0].size(), 10u);
+}
+
+TEST(Stepper, aNewLevelsFirstSubstepIsWithinItsBound)
+{
+    Stepper<1> stepper;
+    stepper.set(adaptive_steps(1.));
+    Ops ops{.bound_of = [](std::size_t const ln) { return ln == 0 ? 1. : .125; }};
+    run(stepper, levels(2), ops);
+    EXPECT_EQ(ops.dts[1], std::vector<double>(8, .125));
+}
+
+TEST(Stepper, aRestoredJobCountsItsOwnSteps)
+{
+    auto const h = levels(1);
+    Stepper<1> stepper;
+    stepper.set(constant_steps(.1, 3));
+    Ops ops;
+    run(stepper, h, ops);
+    stepper.restore({.time = stepper.time().t, .steps = 3, .clock = stepper.clock_state()});
+    run(stepper, h, ops);
+    EXPECT_EQ(stepper.time().steps, 6);
+    EXPECT_EQ(stepper.time().t, 6 * .1);
+}
+
+TEST(Stepper, aRestartKeepsTheShrinkReference)
+{
+    auto const h = levels(1);
+    Stepper<1> first;
+    first.set(adaptive_steps(1., 1000, 10));
+    Ops ops{.bound_of = [](std::size_t) { return .5; }};
+    first.start(ops);
+    std::ignore = first.advance(h, ops, {});
+
+    Stepper<1> rest;
+    rest.set(adaptive_steps(1., 1000, 10));
+    rest.restore({.time = first.time().t, .steps = 1, .clock = first.clock_state()});
+    Ops shrunk{.bound_of = [](std::size_t) { return .02; }};
+    EXPECT_THROW(run(rest, h, shrunk), std::runtime_error);
+}
+
+TEST(Stepper, aRestartWithAnotherDtSplitsAfresh)
+{
+    auto const h = levels(2);
+    Stepper<1> first;
+    first.set(constant_steps(1., 1));
+    Ops ops;
+    run(first, h, ops, {.time_ratio = 2});
+
+    Stepper<1> rest;
+    rest.set(constant_steps(.5, 1));
+    rest.restore({.time  = first.time().t,
+                  .steps = 1,
+                  .clock = first.clock_state(),
+                  .split = first.split_state()});
+    Ops after;
+    run(rest, h, after, {.time_ratio = 2});
+    EXPECT_EQ(after.dts[1], (std::vector{.25, .25}));
 }
 } // namespace damn::amr
 

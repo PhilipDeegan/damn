@@ -27,8 +27,8 @@ level0_dt_shrink_max)` make the `StepSpec`, its mode's functions chosen once (`s
 
 | Function | `constant` | `adaptive` |
 |---|---|---|
-| `next_dt` | `dt` | level 0's stable dt, at most `final_time - t` |
-| `level_dt` | the table: level `ln`'s dt its coarser level's over `ln`'s time ratio | level 0 its step's; a finer level its stable dt, at most its coarser level's step |
+| `next_dt` | `dt` | level 0's stable dt, at most what is left to `final_time` (the compensated time's: the last step ends on it) |
+| `level_dt` | the table: level `ln`'s dt its coarser level's over `ln`'s time ratio | level 0 its step's; a finer level its stable dt, at most its coarser level's step: after each substep, and before a new level's first (`TimeRefinement`'s `level_dt` hook) |
 | `end_step` | `start + n * dt`: no rounding accumulated | a Kahan sum |
 | `finished` | `step_count` steps by this job | `final_time` reached |
 | `resumes` | a restart's clock of the same mode and dt | a restart's clock of the same mode |
@@ -40,7 +40,7 @@ refinement ratio, as `TimeRefinement`'s.
 
 The adaptive run throws when:
 
-- a stable dt is not above 0;
+- a stable dt is not above 0, or not finite;
 - a finer level's stable dt is more than `fine_level_substeps_max` times smaller than its coarser
   level's;
 - level 0's is more than `level0_dt_shrink_max` times smaller than the run's first.
@@ -49,7 +49,9 @@ The adaptive run throws when:
 
 `start` is 0, or a restart's time (`restore`): the steps are counted from it, so a restart may
 change dt or the mode. A restart of the same mode, and for `constant` the same dt, continues the
-clock (`StepClock`: its start, steps and Kahan compensation), so its times are those of the run
-that kept going, bit for bit.
+clock (`StepClock`: its start, steps, Kahan compensation and the shrink limit's reference), so its
+times are those of the run that kept going, bit for bit, and the split's state with it. One that
+doesn't starts both afresh: the saved levels' dt bounds are the old steps'. `finished()` counts the
+restarted job's steps from `restore`.
 
 Tests: `tst/damn/amr/test_stepper.cpp`.

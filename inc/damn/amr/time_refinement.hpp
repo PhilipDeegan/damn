@@ -230,6 +230,9 @@ private:
             if (last_finest_ < ln) // new since the last regrid: bounded by the coarser level
             {
                 l.dt_max = mkn::kul::min_of(coarse.dt_actual, coarse.dt_actual / ratio_of_(ln));
+                if constexpr (requires { hooks.level_dt(ln, l.sim_time, coarse.dt_actual); })
+                    l.dt_max = mkn::kul::min_of(l.dt_max,
+                                                hooks.level_dt(ln, l.sim_time, coarse.dt_actual));
                 if (can_be_refined_(h, ln))
                     l.dt_max = mkn::kul::min_of(
                         l.dt_max,

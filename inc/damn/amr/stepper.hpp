@@ -10,6 +10,7 @@
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <iomanip>
@@ -27,11 +28,12 @@ enum class StepMode : std::uint8_t { constant = 0, adaptive = 1 };
 // what a restart keeps of the clock
 struct StepClock
 {
-    StepMode mode       = StepMode::constant;
-    double dt           = 0;
-    double start        = 0;
-    std::uint64_t steps = 0;
-    double compensation = 0;
+    StepMode mode          = StepMode::constant;
+    double dt              = 0;
+    double start           = 0;
+    std::uint64_t steps    = 0;
+    double compensation    = 0;
+    double first_level0_dt = -1; // adaptive: the shrink limit's reference
 };
 
 // where the run is in time
@@ -226,6 +228,10 @@ struct Stepper<dim>::Hooks
             {static_cast<std::size_t>(ln), step, self.max_levels_, self.time_ratios_},
             stable_(*this));
     }
+    double level_dt(int const ln, double const t, double const coarse_dt)
+    {
+        return next_dt(ln, {.t = t, .dt = 0, .coarse_t = t, .coarse_dt = coarse_dt});
+    }
     void prepare_step(int const ln, double const t) { ops.prepare_step(ln, t); }
     void first_step(int const ln, double const t, double const ct, double const cdt)
     {
@@ -258,15 +264,17 @@ void Stepper<dim>::start(auto& ops)
     s.t = s.start;
     if (restored_clock_ and spec_.resumes(spec_, *restored_clock_))
     {
-        s.clock_start  = restored_clock_->start;
-        s.clock_steps  = restored_clock_->steps;
-        s.compensation = restored_clock_->compensation;
+        s.clock_start     = restored_clock_->start;
+        s.clock_steps     = restored_clock_->steps;
+        s.compensation    = restored_clock_->compensation;
+        s.first_level0_dt = restored_clock_->first_level0_dt;
     }
     else
     {
         s.clock_start  = s.t;
         s.clock_steps  = 0;
         s.compensation = 0;
+        restored_split_.reset(); // its levels' dt bounds are the old steps'
     }
     restored_clock_.reset();
     Hooks<std::remove_reference_t<decltype(ops)>> hooks{*this, ops};
@@ -308,21 +316,23 @@ double Stepper<dim>::advance(Hierarchy<dim, Lattice> const& h, auto& ops,
 template<std::size_t dim>
 StepClock Stepper<dim>::clock_state() const
 {
-    return {.mode         = spec_.mode,
-            .dt           = stepping_.dt,
-            .start        = stepping_.clock_start,
-            .steps        = stepping_.clock_steps,
-            .compensation = stepping_.compensation};
+    return {.mode            = spec_.mode,
+            .dt              = stepping_.dt,
+            .start           = stepping_.clock_start,
+            .steps           = stepping_.clock_steps,
+            .compensation    = stepping_.compensation,
+            .first_level0_dt = stepping_.first_level0_dt};
 }
 
 template<std::size_t dim>
 void Stepper<dim>::restore(Restored const& r)
 {
-    stepping_.start = r.time;
-    stepping_.t     = r.time;
-    stepping_.steps = r.steps;
-    restored_clock_ = r.clock;
-    restored_split_ = r.split;
+    stepping_.start       = r.time;
+    stepping_.t           = r.time;
+    stepping_.steps       = r.steps;
+    stepping_.steps_taken = 0;
+    restored_clock_       = r.clock;
+    restored_split_       = r.split;
 }
 
 template<std::size_t dim>
@@ -340,7 +350,7 @@ double Stepper<dim>::stable_dt_(std::size_t const ln, double const t, auto& ops)
 {
     auto& s       = stepping_;
     auto const dt = ops.bound(ln);
-    if (!(dt > 0))
+    if (!(dt > 0) or !std::isfinite(dt))
         throw std::runtime_error("damn::amr::Stepper: no finite stable dt"
                                  + detail::at_level(ln, t));
     if (s.level_dts.size() <= ln)
@@ -409,7 +419,7 @@ namespace damn::amr::steps::adaptive
 {
 inline double next_dt(StepSpec const& spec, Stepping const& s, StableDt const& stable)
 {
-    return std::min(stable(0, s.t), spec.final_time - s.t);
+    return std::min(stable(0, s.t), spec.final_time - s.t + s.compensation);
 }
 
 inline double level_dt(StepSpec const&, Stepping&, LevelStepAt const& at, StableDt const& stable)
