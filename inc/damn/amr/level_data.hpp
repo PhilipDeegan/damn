@@ -12,6 +12,7 @@
 // which may also walk runtime sized members (e.g. a vector of populations)
 
 #include "damn/core/def.hpp"
+#include "damn/core/exec/fan_out.hpp"
 
 #include "damn/amr/hierarchy.hpp"
 
@@ -81,6 +82,24 @@ MKN_KUL_FN_SIG_RET auto allocate(Level<dim> const& level, int const rank, auto&&
     ld.data.reserve(ld.patches.size());
     for (auto const& patch : ld.patches)
         ld.data.emplace_back(make(patch));
+    return ld;
+}
+
+// allocate's, the patches made at once: data[i] = make(i, patches[i]) for every local i as
+//  core::fan_out's tasks (in any order, on any thread: make may share only what it reads, each
+//  call writing its own patch's), the prototype make(npos, Patch{}). PatchData default
+//  constructible and move assignable
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET auto allocate_concurrently(Level<dim> const& level, int const rank, auto&& make)
+{
+    auto constexpr npos = static_cast<std::size_t>(-1);
+    using PatchData     = std::decay_t<decltype(make(npos, level.patches[0]))>;
+
+    LevelData<dim, PatchData> ld{level.number, local_patches(level, rank), {}};
+    set_prototype(ld, [&](Patch<dim> const& p) { return make(npos, p); });
+    ld.data.resize(ld.patches.size());
+    core::fan_out(ld.patches.size(),
+                  [&](std::size_t const i) { ld.data[i] = make(i, ld.patches[i]); });
     return ld;
 }
 

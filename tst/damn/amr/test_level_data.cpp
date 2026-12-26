@@ -4,6 +4,7 @@
 
 #include "gtest/gtest.h"
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -80,6 +81,32 @@ TEST(LevelData, allocatesOnePatchDataPerLocalPatch)
         EXPECT_EQ(ld.data[i].Bx.size(), ld.patches[i].box.size());
         EXPECT_EQ(ld.data[i].Bx[0], ld.patches[i].id);
     }
+}
+
+// the patches made at once (fan_out: in order here, none installed), each from its index: the
+//  same data as allocate's, the prototype made with npos
+TEST(LevelData, allocatesConcurrentlyTheSameData)
+{
+    auto const level = level_0();
+    std::vector<std::size_t> indices;
+    auto const ld = allocate_concurrently(level, 1, [&](std::size_t const i, Patch<2> const& p) {
+        indices.push_back(i);
+        return make_patch_data(p);
+    });
+    auto const serial = allocate(level, 1, make_patch_data);
+    ASSERT_EQ(ld.data.size(), serial.data.size());
+    for (std::size_t i = 0; i < size(ld); ++i)
+        EXPECT_EQ(ld.data[i].Bx, serial.data[i].Bx);
+    EXPECT_EQ(indices, (std::vector<std::size_t>{0, 1, 2}));
+
+    bool prototype  = false;
+    auto const none = allocate_concurrently(level, 2, [&](std::size_t const i, Patch<2> const& p) {
+        prototype = i == static_cast<std::size_t>(-1);
+        return make_patch_data(p);
+    });
+    EXPECT_EQ(size(none), 0u);
+    EXPECT_TRUE(prototype);
+    EXPECT_TRUE(none.prototype);
 }
 
 TEST(LevelData, findsPatchDataById)

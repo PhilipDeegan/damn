@@ -13,6 +13,7 @@
 
 #include "BS_thread_pool.hpp"
 #include "damn/core/exec/cpus.hpp"
+#include "damn/core/exec/fan_out.hpp"
 #include "damn/core/memory/scratch.hpp"
 
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
@@ -132,6 +133,23 @@ struct ThreadPool
 
     MKN_KUL_FN_SIG_RET bool running() const { return !thread_pools.empty(); }
 
+    // whether this thread is running one of the pools' tasks (a synchronous pool's too)
+    MKN_KUL_FN_SIG_RET static bool in_task() { return in_task_(); }
+
+    // FanOutTo::run on the pools: task(t) for every t < n, a task each on the first free thread
+    //  of any pool (patch_exec). In order on this thread when the pools cannot take them: in one
+    //  of their tasks (patch_exec does not nest), or with one thread in all
+    static void fan_out_run(std::size_t const n, FanOutTask const task)
+    {
+        if (in_task() or n_pools * threads_per_pool < 2 or n < 2)
+        {
+            for (std::size_t t = 0; t < n; ++t)
+                task(t);
+            return;
+        }
+        INSTANCE().patch_exec(n, [](std::size_t const t) { return t; }, task);
+    }
+
     // the sibling pool's threads, 0: none
     MKN_KUL_FN_SIG_RET std::size_t siblings() const { return sibling_threads_; }
 
@@ -187,6 +205,7 @@ struct ThreadPool
     auto guard(auto&& fn)
     {
         return [this, fn = std::forward<decltype(fn)>(fn)]() mutable {
+            InTask const in{};
             try
             {
                 fn();
@@ -427,6 +446,22 @@ struct ThreadPool
     std::size_t sibling_threads_ = 0;
 
 private:
+    MKN_KUL_FN_SIG_RET static bool& in_task_()
+    {
+        thread_local bool in = false;
+        return in;
+    }
+
+    // in_task() while it lives: set around each task, nested ones keep the outer's
+    struct InTask
+    {
+        bool const was = in_task_();
+        InTask() { in_task_() = true; }
+        ~InTask() { in_task_() = was; }
+        InTask(InTask const&)            = delete;
+        InTask& operator=(InTask const&) = delete;
+    };
+
     // a dispatch order is each of the n patches once
     static void check_order_(std::span<std::size_t const> const order, std::size_t const n)
     {
