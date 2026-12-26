@@ -53,6 +53,7 @@ The user's hooks, per level `ln`. All but `advance` are optional.
 | `advance(ln, step)` | one step of level `ln`; `step` is a `Step` (`t`, `dt`, `coarse_t`, `coarse_dt`, `first`, `last`, `substep`) |
 | `advance(ln, t, dt)` | the same with only its `t` and `dt` |
 | `next_dt(ln, step) -> double` | after that step: the dt the level asks for next (its stable dt, a fixed fraction, ...); default: the coarser level's dt over the level's time ratio (level 0: `step.dt`) |
+| `level_dt(ln, t, coarse_dt) -> double` | before a new level's first substep (new since the last regrid, or the first advance): the most it may step, e.g. its stable dt; the first substep's dt is at most this (SAMRAI's `getLevelDt`) |
 | `prepare_step(ln, t)` | before each step of `ln`, e.g. to keep the data at `t`: the next finer level interpolates between it and the data at `t + dt` |
 | `first_step(ln, t, coarse_t, coarse_dt)` | before the first of `ln`'s substeps (`ln > 0`): the coarser level is already at `coarse_t + coarse_dt`, and was at `coarse_t` |
 | `last_step(ln)` | after the last of `ln`'s substeps (`ln > 0`) |
