@@ -550,7 +550,7 @@ TEST(ThreadPool, fanOutInlineWithinADispatch)
 TEST(ThreadPool, tileExecJoinsBeforeAViewsExceptionLeaves)
 {
     Pools pools{2, 2};
-    std::size_t static constexpr tiles = 8; // static: no capture (hipcc wants one of a local)
+    std::size_t static constexpr tiles = 8;
     std::atomic<std::size_t> ran{0};
     EXPECT_THROW(ThreadPool::INSTANCE().tile_exec(
                      2,
