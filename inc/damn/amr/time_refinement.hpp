@@ -10,9 +10,11 @@
 
 #include "mkn/kul/limits.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <concepts>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -173,24 +175,34 @@ private:
         bool const steps_remaining = ln == 0 ? !level0_advanced_ : l.step < l.max_steps;
         if (steps_remaining)
         {
-            auto n = static_cast<int>(time_remaining / l.dt_max);
-            if (time_remaining - l.dt_max * n
+            // the count checked before it is an int (a time ratio or dt bound may ask for more
+            //  substeps than an int holds): the coarser levels have advanced, as when a hook throws
+            double const steps  = time_remaining / l.dt_max;
+            auto const too_many = [&]() {
+                return std::runtime_error("damn::amr::TimeRefinement: level " + std::to_string(ln)
+                                          + " asks for more substeps than an int holds ("
+                                          + std::to_string(steps) + ")");
+            };
+            auto constexpr int_max = std::numeric_limits<int>::max();
+            if (!(steps < int_max - 1.)) // NaN too
+                throw too_many();
+            auto n = static_cast<std::int64_t>(steps);
+            if (time_remaining - l.dt_max * static_cast<double>(n)
                 > std::sqrt(std::numeric_limits<double>::epsilon()) * time_remaining)
                 ++n;
-            if (ln > 0)
-                l.max_steps = l.step + n;
+            std::int64_t max_steps = ln > 0 ? l.step + n : std::int64_t{l.max_steps};
             if (ln > 0 and can_be_refined_(h, ln))
             {
-                auto const interval = mkn::kul::max_of(options_.regrid_interval, 1);
-                l.max_steps         = mkn::kul::max_of(l.max_steps, interval);
-                auto regrids        = l.max_steps / interval;
-                if (l.max_steps % interval)
-                    ++regrids;
-                l.max_steps = regrids * interval;
-                if (l.step >= l.max_steps)
-                    throw std::runtime_error("damn::amr::TimeRefinement: no steps left on level "
-                                             + std::to_string(ln));
+                std::int64_t const interval = mkn::kul::max_of(options_.regrid_interval, 1);
+                max_steps                   = std::max(max_steps, interval);
+                max_steps                   = (max_steps + interval - 1) / interval * interval;
             }
+            if (max_steps > int_max)
+                throw too_many();
+            l.max_steps = static_cast<int>(max_steps);
+            if (ln > 0 and can_be_refined_(h, ln) and l.step >= l.max_steps)
+                throw std::runtime_error("damn::amr::TimeRefinement: no steps left on level "
+                                         + std::to_string(ln));
             l.dt_actual = ln == 0 ? time_remaining
                                   : time_remaining / static_cast<double>(l.max_steps - l.step);
         }

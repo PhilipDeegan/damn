@@ -86,10 +86,12 @@ How the transfers reach a pair's resources on a patch's data follows `damn::amr:
 - **accessors**: the caller's, one per pair in the pairs' order, with `access[i].coarse(data)`,
   `.coarse_new(data)` (for pairs interpolated in time) and `.fine(data)` returning the typed
   resources (a reference, or a handle holding a pointer).
-  Each pair's coarse resource must be its own: coarsen groups its pieces by the coarse patch
-  and the pair's coarse name (pieces of one resource writing a point in common in one task, in
-  plan order), so accessors giving two names the same storage would write it from two groups,
-  in no set order.
+  Each pair's coarse resource must be its own: coarsen groups its local pieces by the coarse
+  patch and the pair's coarse name (local pieces of one resource writing a point in common in
+  one task, in plan order), so accessors giving two names the same storage would write it from
+  two groups, in no set order. With ranks (`damn::mpi`), the other ranks' pieces are unpacked
+  after the local groups, in their plan order: where a remote piece and a local one write a point
+  in common, the remote one's value is kept, whatever their order in the plan.
 
 Plans are still made from the names. Resources' boxes come from the user's `domain_box` /
 `ghost_box` for the resource kind, from any patch data holding the name on either level: the

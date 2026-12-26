@@ -438,6 +438,61 @@ TEST(ThreadPool, fanOutRunsOnThePools)
     fan_out_to() = {};
 }
 
+// fan_out between an async() and its sync(): it waits for its own tasks, not for the async one
+//  (which waits for the caller here: waiting for the pools would never return), and leaves an
+//  async task's exception to sync(). Synchronous pools run an async() task on the caller, before
+//  it goes on: none can wait for it
+TEST(ThreadPool, fanOutWaitsForItsOwnWorkOnly)
+{
+    Pools pools{2, 2};
+    fan_out_to() = {.run = &ThreadPool::fan_out_run, .tasks = 8};
+    auto& tp     = ThreadPool::INSTANCE();
+    if (!ThreadPool::synchronous)
+    {
+        auto const lock = tp.dispatching();
+        std::atomic<bool> released{false}, timed_out{false};
+        tp.async([&] {
+            auto const until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (!released.load() and std::chrono::steady_clock::now() < until)
+                std::this_thread::yield();
+            timed_out = !released.load();
+        });
+        std::vector<std::atomic<int>> hits(64);
+        fan_out(hits.size(), [&](std::size_t const k) { hits[k].fetch_add(1); });
+        released = true; // after the fan-out returned: the async task waited for this
+        tp.sync();
+        EXPECT_FALSE(timed_out.load());
+        for (auto const& h : hits)
+            EXPECT_EQ(h.load(), 1);
+    }
+    {
+        auto const lock = tp.dispatching();
+        std::atomic<bool> thrown{false};
+        tp.async([&] {
+            thrown = true;
+            throw std::runtime_error("async");
+        });
+        while (!thrown.load())
+            std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5)); // its guard keeps it
+        EXPECT_NO_THROW(fan_out(8, [](std::size_t) {}));
+        EXPECT_THROW(
+            {
+                try
+                {
+                    tp.sync();
+                }
+                catch (std::runtime_error const& e)
+                {
+                    EXPECT_STREQ(e.what(), "async");
+                    throw;
+                }
+            },
+            std::runtime_error);
+    }
+    fan_out_to() = {};
+}
+
 // fan_out within a patch_exec on its own thread (make_view) and from a task submitted to a pool
 //  directly: in order on that thread, every k once, the outer views intact (a nested patch_exec
 //  would take their slots; a direct task waiting on the pools would wait on itself)

@@ -69,8 +69,11 @@ in plan order) and local copies (a destination a `k`, its pieces in plan order: 
 
 Without an executor, `fan_out_to()`'s `run` can take the same runs instead (after `meanwhile()`):
 `run(n, task)` runs `task(t)` for every `t < n` and returns once they have, rethrowing a task's
-exception. `ThreadPool::fan_out_run` is one, on the thread pools (`patch_exec`: a run a task on the
-first free thread; every one runs, the first exception rethrown after). Where the pools cannot take
+exception. `ThreadPool::fan_out_run` is one, on the thread pools: helper tasks on the pools and the
+calling thread claim the runs in turn; every one runs, the first exception rethrown after. It waits
+for its own runs only, not for the pools, and keeps its own exceptions: a task the caller gave
+`async()` and has not `sync()`ed yet is neither waited for (it may wait on the caller) nor has its
+exception taken (`sync()` rethrows it) (`fanOutWaitsForItsOwnWorkOnly`). Where the pools cannot take
 them it runs them in order on the calling thread, and stops at the first exception: in one of the
 pools' own tasks (`ThreadPool::in_task()`) or on any pool's thread (a task submitted to a pool
 directly: waiting on the pools would wait on itself), within a `patch_exec` or `tile_exec` on this
