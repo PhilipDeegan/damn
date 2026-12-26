@@ -1,0 +1,51 @@
+name: prune runs
+
+# delete every finished run older than DAYS days, of every workflow, whatever started it (pull
+#  requests, pushes, schedules, dispatches), its logs and artifacts with it. Runs still going are
+#  left alone. Twice a month (the 1st and the 15th, cron has no every two weeks), or by hand:
+#  gh workflow run prune_runs.yml -f days=N
+
+on:
+  schedule:
+    - cron: "17 3 1,15 * *"
+  workflow_dispatch:
+    inputs:
+      days:
+        description: finished runs older than this many days are deleted
+        default: "14"
+
+permissions:
+  actions: write
+
+concurrency:
+  group: prune-runs
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DAYS: ${{ inputs.days || '14' }}
+    steps:
+    - run: |
+        set -euo pipefail
+        # a whole number of days, 0 or more: date's relative forms ("-1", "1 week") would put the
+        #  cutoff in the future and delete recent runs
+        if ! [[ "$DAYS" =~ ^[0-9]+$ ]]; then
+          echo "days: a whole number of days, 0 or more, not '$DAYS'" >&2
+          exit 1
+        fi
+        before=$(date -u -d "$DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)
+        echo "deleting finished runs created before $before"
+        # every id first: deleting while paging would shift the pages and skip runs. Every run
+        #  listed, the cutoff and the status applied here: the API's filters (created, status)
+        #  cap a listing at 1000 runs, and status=completed leaves some of them out
+        gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs?per_page=100" \
+            -q ".workflow_runs[] | select(.status == \"completed\" and .created_at < \"$before\") | .id" \
+            > runs.txt
+        echo "$(wc -l < runs.txt) runs to delete"
+        while read -r id; do
+          gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/runs/$id" --silent || echo "run $id: not deleted"
+        done < runs.txt

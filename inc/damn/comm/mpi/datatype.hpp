@@ -60,19 +60,24 @@ MPI_Datatype native()
     else
         return MPI_BYTE;
 }
+} // namespace damn::comm::mpi
 
-namespace detail
+
+namespace damn::comm::mpi::detail
 {
-    template<typename T>
-    struct IsNativeArray : std::false_type
-    {
-    };
-    template<Native T, std::size_t N>
-    struct IsNativeArray<std::array<T, N>> : std::true_type
-    {
-    };
-} // namespace detail
+template<typename T>
+struct IsNativeArray : std::false_type
+{
+};
+template<Native T, std::size_t N>
+struct IsNativeArray<std::array<T, N>> : std::true_type
+{
+};
+} // namespace damn::comm::mpi::detail
 
+
+namespace damn::comm::mpi
+{
 template<typename T>
     requires std::is_trivially_copyable_v<T>
 Datatype datatype()
@@ -84,7 +89,6 @@ Datatype datatype()
     else
         return {MPI_BYTE, static_cast<int>(sizeof(T))};
 }
-
 } // namespace damn::comm::mpi
 
 #endif // DAMN_COMM_MPI_DATATYPE_HPP

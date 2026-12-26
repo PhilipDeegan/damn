@@ -38,77 +38,80 @@ struct ClusteringOptions
 // a tile: its index on the tile grid of level ln (std::array: ordered)
 template<std::size_t dim>
 using Tile = std::array<int, dim>;
+} // namespace damn::amr
 
 
-namespace detail
+namespace damn::amr::detail
 {
-    // the cell wrapped into the level's domain where periodic, std::nullopt if outside it
-    template<std::size_t dim, typename Lattice>
-    MKN_KUL_FN_SIG_RET std::optional<core::Point<int, dim>>
-    wrap(Hierarchy<dim, Lattice> const& h, int const ln, core::Point<int, dim> cell)
+// the cell wrapped into the level's domain where periodic, std::nullopt if outside it
+template<std::size_t dim, typename Lattice>
+MKN_KUL_FN_SIG_RET std::optional<core::Point<int, dim>>
+wrap(Hierarchy<dim, Lattice> const& h, int const ln, core::Point<int, dim> cell)
+{
+    auto const domain = level_domain(h, ln);
+    auto const shape  = domain.shape();
+    for (std::size_t i = 0; i < dim; ++i)
     {
-        auto const domain = level_domain(h, ln);
-        auto const shape  = domain.shape();
-        for (std::size_t i = 0; i < dim; ++i)
+        if (h.periodic[i])
+            cell[i]
+                = domain.lower[i] + ((cell[i] - domain.lower[i]) % shape[i] + shape[i]) % shape[i];
+        else if (cell[i] < domain.lower[i] or cell[i] > domain.upper[i])
+            return std::nullopt;
+    }
+    return cell;
+}
+
+template<std::size_t dim, typename Lattice>
+MKN_KUL_FN_SIG_RET core::Box<int, dim> tile_box(Hierarchy<dim, Lattice> const& h, int const ln,
+                                                Tile<dim> const& tile,
+                                                std::array<int, dim> const& size)
+{
+    core::Box<int, dim> box;
+    for (std::size_t i = 0; i < dim; ++i)
+    {
+        box.lower[i] = tile[i] * size[i];
+        box.upper[i] = box.lower[i] + size[i] - 1;
+    }
+    auto const clipped = box * level_domain(h, ln);
+    if (!clipped)
+        throw std::runtime_error("damn::amr::cluster: a tile outside the domain");
+    return *clipped;
+}
+
+// true if cell is properly nested in level ln: every cell within nesting_buffer of it is on
+// a patch of level ln (or past a non periodic domain boundary)
+template<std::size_t dim, typename Lattice>
+MKN_KUL_FN_SIG_RET bool nested(Hierarchy<dim, Lattice> const& h, int const ln,
+                               core::Point<int, dim> const& cell, int const buffer)
+{
+    auto around       = core::grow(core::Box<int, dim>{cell, cell}, buffer);
+    auto const domain = level_domain(h, ln);
+    for (std::size_t i = 0; i < dim; ++i)
+        if (!h.periodic[i])
         {
-            if (h.periodic[i])
-                cell[i] = domain.lower[i]
-                          + ((cell[i] - domain.lower[i]) % shape[i] + shape[i]) % shape[i];
-            else if (cell[i] < domain.lower[i] or cell[i] > domain.upper[i])
-                return std::nullopt;
+            around.lower[i] = mkn::kul::max_of(around.lower[i], domain.lower[i]);
+            around.upper[i] = mkn::kul::min_of(around.upper[i], domain.upper[i]);
         }
-        return cell;
-    }
+    std::size_t covered = 0;
+    for (auto const& b : covered_by_level(h, ln, around))
+        covered += b.size();
+    return covered >= around.size(); // patches of a level do not overlap
+}
 
-    template<std::size_t dim, typename Lattice>
-    MKN_KUL_FN_SIG_RET core::Box<int, dim> tile_box(Hierarchy<dim, Lattice> const& h, int const ln,
-                                                    Tile<dim> const& tile,
-                                                    std::array<int, dim> const& size)
-    {
-        core::Box<int, dim> box;
-        for (std::size_t i = 0; i < dim; ++i)
-        {
-            box.lower[i] = tile[i] * size[i];
-            box.upper[i] = box.lower[i] + size[i] - 1;
-        }
-        auto const clipped = box * level_domain(h, ln);
-        if (!clipped)
-            throw std::runtime_error("damn::amr::cluster: a tile outside the domain");
-        return *clipped;
-    }
-
-    // true if cell is properly nested in level ln: every cell within nesting_buffer of it is on
-    // a patch of level ln (or past a non periodic domain boundary)
-    template<std::size_t dim, typename Lattice>
-    MKN_KUL_FN_SIG_RET bool nested(Hierarchy<dim, Lattice> const& h, int const ln,
-                                   core::Point<int, dim> const& cell, int const buffer)
-    {
-        auto around       = core::grow(core::Box<int, dim>{cell, cell}, buffer);
-        auto const domain = level_domain(h, ln);
-        for (std::size_t i = 0; i < dim; ++i)
-            if (!h.periodic[i])
-            {
-                around.lower[i] = mkn::kul::max_of(around.lower[i], domain.lower[i]);
-                around.upper[i] = mkn::kul::min_of(around.upper[i], domain.upper[i]);
-            }
-        std::size_t covered = 0;
-        for (auto const& b : covered_by_level(h, ln, around))
-            covered += b.size();
-        return covered >= around.size(); // patches of a level do not overlap
-    }
-
-    template<std::size_t dim>
-    MKN_KUL_FN_SIG_RET Tile<dim> tile_of(core::Point<int, dim> const& cell,
-                                         std::array<int, dim> const& size)
-    {
-        Tile<dim> tile;
-        for (std::size_t i = 0; i < dim; ++i)
-            tile[i] = core::floor_div(cell[i], size[i]);
-        return tile;
-    }
-} // namespace detail
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET Tile<dim> tile_of(core::Point<int, dim> const& cell,
+                                     std::array<int, dim> const& size)
+{
+    Tile<dim> tile;
+    for (std::size_t i = 0; i < dim; ++i)
+        tile[i] = core::floor_div(cell[i], size[i]);
+    return tile;
+}
+} // namespace damn::amr::detail
 
 
+namespace damn::amr
+{
 // the tiles holding this rank's tagged cells (level ln), grown by the tag buffer
 template<std::size_t dim, typename Lattice>
 MKN_KUL_FN_SIG_RET std::set<Tile<dim>>
@@ -157,7 +160,6 @@ cluster(Hierarchy<dim, Lattice> const& h, int const ln, std::set<Tile<dim>> cons
         box = core::refine(box, h.ratio);
     return boxes;
 }
-
 } // namespace damn::amr
 
 #endif // DAMN_AMR_CLUSTERING_HPP

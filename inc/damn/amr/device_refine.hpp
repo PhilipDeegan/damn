@@ -76,29 +76,32 @@ concept RefinesFromDevice = std::invocable<Op&, R&, core::Box<int, dim> const&,
 //  about blocks: a deduced return type would instantiate its body)
 template<typename Op, typename R, std::size_t dim>
 concept RefinedOnDevice = DeviceItemDestination<R, dim> and RefinesFromDevice<Op, R, dim>;
+} // namespace damn::amr
 
-namespace detail
+
+namespace damn::amr::detail
 {
-    // per plan (made on first use, kept in it): its pieces refined on the device (chosen per
-    //  call: a plan's accessors and operators may change), their pack
-    template<std::size_t dim>
-    struct RefineItemTable
-    {
-        std::vector<bool> on_device{};   // per plan piece
-        std::vector<std::size_t> pieces; // those on the device, plan order
-        core::gpu::Vec_t<PackPiece<dim>> pack;
-        core::gpu::Vec_t<std::uint64_t> counts, scan, totals;
-        std::vector<std::uint64_t> totals_host{};
-        std::vector<std::size_t> at{}; // per pack piece its block in blocks (bytes)
-    };
+// per plan (made on first use, kept in it): its pieces refined on the device (chosen per
+//  call: a plan's accessors and operators may change), their pack
+template<std::size_t dim>
+struct RefineItemTable
+{
+    std::vector<bool> on_device{};   // per plan piece
+    std::vector<std::size_t> pieces; // those on the device, plan order
+    core::gpu::Vec_t<PackPiece<dim>> pack;
+    core::gpu::Vec_t<std::uint64_t> counts, scan, totals;
+    std::vector<std::uint64_t> totals_host{};
+    std::vector<std::size_t> at{}; // per pack piece its block in blocks (bytes)
+};
 
-    template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD, typename Op>
-    RefineItemTable<dim>& refine_item_table(LevelPlan<dim>& plan, Access const& access,
-                                            CoarseLD& coarse_ld, FineLD& fine_ld, Op const& op);
-} // namespace detail
+template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD, typename Op>
+RefineItemTable<dim>& refine_item_table(LevelPlan<dim>& plan, Access const& access,
+                                        CoarseLD& coarse_ld, FineLD& fine_ld, Op const& op);
+} // namespace damn::amr::detail
 
 
-
+namespace damn::amr
+{
 template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD, typename Op>
 std::vector<bool> const& detail::refine_items_on_device(LevelPlan<dim>& plan, Access const& access,
                                                         CoarseLD& coarse_ld, FineLD& fine_ld,
@@ -214,7 +217,6 @@ detail::RefineItemTable<dim>& detail::refine_item_table(LevelPlan<dim>& plan, Ac
     }
     return *table;
 }
-
 } // namespace damn::amr
 
 #endif // DAMN_HAVE_MKN_GPU

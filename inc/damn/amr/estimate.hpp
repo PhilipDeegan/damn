@@ -58,7 +58,7 @@ MKN_KUL_FN_SIG_RET inline ExchangeCosts bootstrapped_exchange_costs(double const
     auto c = exchange_costs(bootstrap::get<double>("mpi/exchange_node/latency_s", 1e-6),
                             bootstrap::get<double>("mpi/exchange_node/s_per_byte", 1e-10),
                             bytes_per_cell);
-    auto const socket = static_cast<std::size_t>(Distance::Socket);
+    auto const socket  = static_cast<std::size_t>(Distance::Socket);
     c.latency[socket]  = bootstrap::get<double>("mpi/exchange_socket/latency_s", c.latency[socket]);
     c.per_cell[socket] = bootstrap::get<double>("mpi/exchange_socket/s_per_byte",
                                                 c.per_cell[socket] / bytes_per_cell)
@@ -68,9 +68,9 @@ MKN_KUL_FN_SIG_RET inline ExchangeCosts bootstrapped_exchange_costs(double const
 
 struct Threads
 {
-    int per_rank      = 1;
-    double main_busy  = 0.; // the main thread's share not on tiles (MPI)
-    double efficiency = 1.; // the threads' parallel efficiency (shared bandwidth), > 1 thread
+    int per_rank            = 1;
+    double main_busy        = 0.; // the main thread's share not on tiles (MPI)
+    double efficiency       = 1.; // the threads' parallel efficiency (shared bandwidth), > 1 thread
     core::TilingSpec tiling = core::default_tiling(); // a patch's tiles, the threads' work units
 };
 
@@ -94,97 +94,100 @@ struct Estimate
     double step     = 0; // sum over levels of ratio^level times its time
     double detached = 0; // Detached and threads: far level 0 in the background, else 0
 };
+} // namespace damn::amr
 
-namespace detail
+
+namespace damn::amr::detail
 {
-    template<std::size_t dim>
-    std::vector<double> compute_times(std::vector<Patch<dim>> const& patches,
-                                      std::vector<double> const& w, std::size_t const n_ranks,
-                                      Threads const& threads)
+template<std::size_t dim>
+std::vector<double> compute_times(std::vector<Patch<dim>> const& patches,
+                                  std::vector<double> const& w, std::size_t const n_ranks,
+                                  Threads const& threads)
+{
+    std::vector<double> out(n_ranks, 0.);
+    if (threads.per_rank <= 1)
     {
-        std::vector<double> out(n_ranks, 0.);
-        if (threads.per_rank <= 1)
-        {
-            for (std::size_t i = 0; i < patches.size(); ++i)
-                out[static_cast<std::size_t>(patches[i].rank)] += w[i];
-            for (auto& x : out)
-                x /= 1. - threads.main_busy;
-            return out;
-        }
-        // tiles: (rank, cost), patch after patch, a patch's cost shared by its tiles' cells
-        std::vector<std::pair<int, double>> tiles;
         for (std::size_t i = 0; i < patches.size(); ++i)
-        {
-            core::TileSet<core::Box<int, dim>> const set{patches[i].box, threads.tiling};
-            auto const cells = static_cast<double>(patches[i].box.size());
-            for (auto const& tile : set())
-                tiles.emplace_back(patches[i].rank,
-                                   w[i] * static_cast<double>(tile.size()) / cells);
-        }
-        // per rank, largest first (ties: tile order)
-        std::stable_sort(tiles.begin(), tiles.end(), [](auto const& a, auto const& b) {
-            return a.first != b.first ? a.first < b.first : a.second > b.second;
-        });
-        auto const n_threads = static_cast<std::size_t>(threads.per_rank);
-        std::vector<double> speed(n_threads, 1.);
-        speed[0]      = 1. - threads.main_busy;
-        using Load    = std::pair<double, std::size_t>; // load, thread: least first, then thread
-        std::size_t k = 0;
-        for (std::size_t r = 0; r < n_ranks; ++r)
-        {
-            std::priority_queue<Load, std::vector<Load>, std::greater<Load>> heap;
-            for (std::size_t t = speed[0] <= 0. ? 1 : 0; t < n_threads; ++t)
-                heap.push({0., t});
-            for (; k < tiles.size() and static_cast<std::size_t>(tiles[k].first) == r; ++k)
-            {
-                auto const [load, t] = heap.top();
-                heap.pop();
-                heap.push({load + tiles[k].second / speed[t], t});
-            }
-            double busiest = 0.;
-            for (; !heap.empty(); heap.pop())
-                busiest = mkn::kul::max_of(busiest, heap.top().first);
-            out[r] = busiest / threads.efficiency;
-        }
+            out[static_cast<std::size_t>(patches[i].rank)] += w[i];
+        for (auto& x : out)
+            x /= 1. - threads.main_busy;
         return out;
     }
-
-    // per rank, the exchange of the patches' overlaps with `others` (their images by `shifts`)
-    //  within each patch's `around` box
-    template<std::size_t dim>
-    void add_exchange(std::vector<double>& exchange, std::vector<Patch<dim>> const& patches,
-                      std::vector<core::Box<int, dim>> const& around,
-                      std::vector<Patch<dim>> const& others,
-                      std::vector<core::Point<int, dim>> const& shifts, bool const same_level,
-                      Topology const& t, ExchangeCosts const& c)
+    // tiles: (rank, cost), patch after patch, a patch's cost shared by its tiles' cells
+    std::vector<std::pair<int, double>> tiles;
+    for (std::size_t i = 0; i < patches.size(); ++i)
     {
-        std::vector<core::Box<int, dim>> boxes;
-        boxes.reserve(others.size());
-        for (auto const& o : others)
-            boxes.push_back(o.box);
-        PatchIndex<dim> index{boxes};
-        for (std::size_t i = 0; i < patches.size(); ++i)
+        core::TileSet<core::Box<int, dim>> const set{patches[i].box, threads.tiling};
+        auto const cells = static_cast<double>(patches[i].box.size());
+        for (auto const& tile : set())
+            tiles.emplace_back(patches[i].rank, w[i] * static_cast<double>(tile.size()) / cells);
+    }
+    // per rank, largest first (ties: tile order)
+    std::stable_sort(tiles.begin(), tiles.end(), [](auto const& a, auto const& b) {
+        return a.first != b.first ? a.first < b.first : a.second > b.second;
+    });
+    auto const n_threads = static_cast<std::size_t>(threads.per_rank);
+    std::vector<double> speed(n_threads, 1.);
+    speed[0]      = 1. - threads.main_busy;
+    using Load    = std::pair<double, std::size_t>; // load, thread: least first, then thread
+    std::size_t k = 0;
+    for (std::size_t r = 0; r < n_ranks; ++r)
+    {
+        std::priority_queue<Load, std::vector<Load>, std::greater<Load>> heap;
+        for (std::size_t t = speed[0] <= 0. ? 1 : 0; t < n_threads; ++t)
+            heap.push({0., t});
+        for (; k < tiles.size() and static_cast<std::size_t>(tiles[k].first) == r; ++k)
         {
-            auto const& p = patches[i];
-            for (auto const& s : shifts)
-            {
-                // the others' images shifted by s inside around: the others inside around - s
-                auto const query = core::shift(around[i], s * -1);
-                index.overlaps(query, [&](std::size_t const j, double const cells) {
-                    auto const& o   = others[j];
-                    bool const self = same_level and o.id == p.id;
-                    if (self and s == core::Point<int, dim>{})
-                        return; // its own cells
-                    auto const d = static_cast<std::size_t>(self ? Distance::Self
-                                                                 : distance(t, p.rank, o.rank));
-                    exchange[static_cast<std::size_t>(p.rank)]
-                        += c.latency[d] + c.per_cell[d] * cells;
-                });
-            }
+            auto const [load, t] = heap.top();
+            heap.pop();
+            heap.push({load + tiles[k].second / speed[t], t});
+        }
+        double busiest = 0.;
+        for (; !heap.empty(); heap.pop())
+            busiest = mkn::kul::max_of(busiest, heap.top().first);
+        out[r] = busiest / threads.efficiency;
+    }
+    return out;
+}
+
+// per rank, the exchange of the patches' overlaps with `others` (their images by `shifts`)
+//  within each patch's `around` box
+template<std::size_t dim>
+void add_exchange(std::vector<double>& exchange, std::vector<Patch<dim>> const& patches,
+                  std::vector<core::Box<int, dim>> const& around,
+                  std::vector<Patch<dim>> const& others,
+                  std::vector<core::Point<int, dim>> const& shifts, bool const same_level,
+                  Topology const& t, ExchangeCosts const& c)
+{
+    std::vector<core::Box<int, dim>> boxes;
+    boxes.reserve(others.size());
+    for (auto const& o : others)
+        boxes.push_back(o.box);
+    PatchIndex<dim> index{boxes};
+    for (std::size_t i = 0; i < patches.size(); ++i)
+    {
+        auto const& p = patches[i];
+        for (auto const& s : shifts)
+        {
+            // the others' images shifted by s inside around: the others inside around - s
+            auto const query = core::shift(around[i], s * -1);
+            index.overlaps(query, [&](std::size_t const j, double const cells) {
+                auto const& o   = others[j];
+                bool const self = same_level and o.id == p.id;
+                if (self and s == core::Point<int, dim>{})
+                    return; // its own cells
+                auto const d
+                    = static_cast<std::size_t>(self ? Distance::Self : distance(t, p.rank, o.rank));
+                exchange[static_cast<std::size_t>(p.rank)] += c.latency[d] + c.per_cell[d] * cells;
+            });
         }
     }
-} // namespace detail
+}
+} // namespace damn::amr::detail
 
+
+namespace damn::amr
+{
 // weights[ln]: one per patch of level ln, seconds (empty or missing: its cells, seconds a cell
 // of 1); reach in each level's cells
 template<std::size_t dim, typename Lattice>
@@ -339,7 +342,6 @@ MKN_KUL_FN_SIG_RET Choice<dim> choose(Hierarchy<dim, Lattice> const& h, int cons
             "damn::amr::choose: no candidate gives every rank a level 0 patch");
     return out;
 }
-
 } // namespace damn::amr
 
 #endif // DAMN_AMR_ESTIMATE_HPP

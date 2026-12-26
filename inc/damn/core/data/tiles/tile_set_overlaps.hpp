@@ -25,11 +25,7 @@ namespace damn::core
 {
 template<typename Type, std::size_t dim>
 class Point;
-} // namespace damn::core
 
-
-namespace damn::core
-{
 template<std::size_t dim, typename T>
 struct NdSpanSet
 {
@@ -109,8 +105,8 @@ auto make_nd_span_set_from(GridLayout_t const& layout, auto const ghostboxer,
     std::size_t offset = 0;
     for_each_point(patch_ghost_box, [&](auto const& bix) {
         spanset.cells(bix).set_size(tiles_per_cell(bix));
-        auto const idx       = NdArrViewer::idx(patch_ghost_box.shape(), *bix);
-        spanset.displs[idx]  = offset;
+        auto const idx      = NdArrViewer::idx(patch_ghost_box.shape(), *bix);
+        spanset.displs[idx] = offset;
         offset += spanset.cells(bix).size();
     });
 
@@ -170,8 +166,8 @@ auto make_nd_span_set_from(TileSet_t& tiles, GridLayout_t const& layout, auto&& 
     std::size_t offset = 0;
     for_each_point(patch_ghost_box, [&](auto const& bix) {
         spanset.cells(bix).set_size(tiles_per_cell(bix));
-        auto const idx       = NdArrViewer::idx(patch_ghost_box.shape(), *bix);
-        spanset.displs[idx]  = offset;
+        auto const idx      = NdArrViewer::idx(patch_ghost_box.shape(), *bix);
+        spanset.displs[idx] = offset;
         offset += spanset.cells(bix).size();
     });
 
@@ -232,8 +228,6 @@ void check_tile_span_set(auto const& spanset)
             if (!p)
                 throw std::runtime_error("bad pointer");
 }
-
-
 } // namespace damn::core
 
 

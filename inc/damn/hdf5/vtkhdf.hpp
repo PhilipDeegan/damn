@@ -32,11 +32,14 @@ namespace damn::amr
 template<std::size_t dim>
 struct Level;
 } // namespace damn::amr
+
+
 namespace damn::core
 {
 template<typename Type, std::size_t dim>
 struct Box;
 } // namespace damn::core
+
 
 namespace damn::hdf5::vtkhdf
 {
@@ -83,68 +86,72 @@ struct VtkInit
     int ratio                     = 2;
     std::size_t n_cell_components = 0;
 };
+} // namespace damn::hdf5::vtkhdf
 
-namespace detail
+
+namespace damn::hdf5::vtkhdf::detail
 {
-    MKN_KUL_FN_SIG_RET inline std::string level_path(int const ln)
-    {
-        return std::string{base} + "/Level" + std::to_string(ln);
-    }
-    MKN_KUL_FN_SIG_RET inline std::string step_level_path(int const ln)
-    {
-        return std::string{base} + "/Steps/Level" + std::to_string(ln);
-    }
+MKN_KUL_FN_SIG_RET inline std::string level_path(int const ln)
+{
+    return std::string{base} + "/Level" + std::to_string(ln);
+}
+MKN_KUL_FN_SIG_RET inline std::string step_level_path(int const ln)
+{
+    return std::string{base} + "/Steps/Level" + std::to_string(ln);
+}
 
-    template<typename T>
-    auto resizable_1d(h5::HighFiveFile& file, std::string const& path)
-    {
-        return file.create_chunked_data_set<T>(
-            path, std::vector<hsize_t>{steps_chunk},
-            HighFive::DataSpace({0}, {HighFive::DataSpace::UNLIMITED}));
-    }
+template<typename T>
+auto resizable_1d(h5::HighFiveFile& file, std::string const& path)
+{
+    return file.create_chunked_data_set<T>(
+        path, std::vector<hsize_t>{steps_chunk},
+        HighFive::DataSpace({0}, {HighFive::DataSpace::UNLIMITED}));
+}
 
-    template<typename T>
-    auto resizable_2d(h5::HighFiveFile& file, std::string const& path, std::size_t const cols,
-                      std::size_t const chunk_rows)
-    {
-        return file.create_chunked_data_set<T>(
-            path, std::vector<hsize_t>{chunk_rows, cols},
-            HighFive::DataSpace({0, cols}, {HighFive::DataSpace::UNLIMITED, cols}));
-    }
+template<typename T>
+auto resizable_2d(h5::HighFiveFile& file, std::string const& path, std::size_t const cols,
+                  std::size_t const chunk_rows)
+{
+    return file.create_chunked_data_set<T>(
+        path, std::vector<hsize_t>{chunk_rows, cols},
+        HighFive::DataSpace({0, cols}, {HighFive::DataSpace::UNLIMITED, cols}));
+}
 
-    MKN_KUL_FN_SIG_RET inline std::size_t chunk_rows(std::size_t const chunk_bytes,
-                                                     std::size_t const n_components,
-                                                     std::size_t const value_bytes)
-    {
-        return mkn::kul::max_of<std::size_t>(1, chunk_bytes / (n_components * value_bytes));
-    }
+MKN_KUL_FN_SIG_RET inline std::size_t chunk_rows(std::size_t const chunk_bytes,
+                                                 std::size_t const n_components,
+                                                 std::size_t const value_bytes)
+{
+    return mkn::kul::max_of<std::size_t>(1, chunk_bytes / (n_components * value_bytes));
+}
 
-    inline void group(h5::HighFiveFile& file, std::string const& path)
-    {
-        if (!file.exist(path))
-            file.file().createGroup(path);
-    }
+inline void group(h5::HighFiveFile& file, std::string const& path)
+{
+    if (!file.exist(path))
+        file.file().createGroup(path);
+}
 
-    // value appended to the 1D dataset at path (collective resize, rank 0 writes)
-    template<typename T>
-    void append_1d(h5::HighFiveFile& file, std::string const& path, T const value)
-    {
-        auto ds        = file.getDataSet(path);
-        auto const old = ds.getDimensions()[0];
-        ds.resize({old + 1});
-        if (comm::rank() == 0)
-            ds.select({old}, {1}).write(value);
-    }
+// value appended to the 1D dataset at path (collective resize, rank 0 writes)
+template<typename T>
+void append_1d(h5::HighFiveFile& file, std::string const& path, T const value)
+{
+    auto ds        = file.getDataSet(path);
+    auto const old = ds.getDimensions()[0];
+    ds.resize({old + 1});
+    if (comm::rank() == 0)
+        ds.select({old}, {1}).write(value);
+}
 
-    template<typename T>
-    void attribute(auto node, std::string const& key, T const& value)
-    {
-        if (!node.hasAttribute(key))
-            node.createAttribute(key, value);
-    }
-} // namespace detail
+template<typename T>
+void attribute(auto node, std::string const& key, T const& value)
+{
+    if (!node.hasAttribute(key))
+        node.createAttribute(key, value);
+}
+} // namespace damn::hdf5::vtkhdf::detail
 
 
+namespace damn::hdf5::vtkhdf
+{
 // the file's groups, datasets and attributes, every level up to max_levels (collective, as
 // HDF5's creations; what is there already is kept)
 template<typename Float = float, std::size_t dim>
@@ -226,44 +233,46 @@ struct VtkLevel
     std::size_t n_cell_components = 0;
     std::span<Float const> cell_data{};
 };
+} // namespace damn::hdf5::vtkhdf
 
-namespace detail
+
+namespace damn::hdf5::vtkhdf::detail
 {
-    // this rank's rows of level's patches (rows(box) each, in order: rank major) appended to the
-    //  2D dataset at path, the step's first row to the 1D one at offset_path (collective)
-    template<typename Float, std::size_t dim>
-    void append_rows(h5::HighFiveFile& file, std::string const& path,
-                     std::string const& offset_path, amr::Level<dim> const& level,
-                     std::vector<std::size_t> const& order, int const rank,
-                     std::size_t const n_components, std::span<Float const> const data,
-                     auto&& rows_of_box)
+// this rank's rows of level's patches (rows(box) each, in order: rank major) appended to the
+//  2D dataset at path, the step's first row to the 1D one at offset_path (collective)
+template<typename Float, std::size_t dim>
+void append_rows(h5::HighFiveFile& file, std::string const& path, std::string const& offset_path,
+                 amr::Level<dim> const& level, std::vector<std::size_t> const& order,
+                 int const rank, std::size_t const n_components, std::span<Float const> const data,
+                 auto&& rows_of_box)
+{
+    std::uint64_t rows_before = 0, my_rows = 0, total_rows = 0;
+    for (auto const k : order)
     {
-        std::uint64_t rows_before = 0, my_rows = 0, total_rows = 0;
-        for (auto const k : order)
-        {
-            auto const rows = rows_of_box(level.patches[k].box);
-            if (level.patches[k].rank < rank)
-                rows_before += rows;
-            if (level.patches[k].rank == rank)
-                my_rows += rows;
-            total_rows += rows;
-        }
-        if (data.size() != my_rows * n_components)
-            throw std::runtime_error("damn::hdf5::vtkhdf::append_level: "
-                                     + std::to_string(data.size()) + " values for "
-                                     + std::to_string(my_rows) + " rows of "
-                                     + std::to_string(n_components) + " at " + path);
-
-        auto points         = file.getDataSet(path);
-        auto const old_rows = points.getDimensions()[0];
-        append_1d(file, offset_path, static_cast<std::int64_t>(old_rows));
-        points.resize({old_rows + total_rows, n_components});
-        if (my_rows > 0)
-            points.select({old_rows + rows_before, 0}, {my_rows, n_components})
-                .write_raw(data.data());
+        auto const rows = rows_of_box(level.patches[k].box);
+        if (level.patches[k].rank < rank)
+            rows_before += rows;
+        if (level.patches[k].rank == rank)
+            my_rows += rows;
+        total_rows += rows;
     }
-} // namespace detail
+    if (data.size() != my_rows * n_components)
+        throw std::runtime_error("damn::hdf5::vtkhdf::append_level: " + std::to_string(data.size())
+                                 + " values for " + std::to_string(my_rows) + " rows of "
+                                 + std::to_string(n_components) + " at " + path);
 
+    auto points         = file.getDataSet(path);
+    auto const old_rows = points.getDimensions()[0];
+    append_1d(file, offset_path, static_cast<std::int64_t>(old_rows));
+    points.resize({old_rows + total_rows, n_components});
+    if (my_rows > 0)
+        points.select({old_rows + rows_before, 0}, {my_rows, n_components}).write_raw(data.data());
+}
+} // namespace damn::hdf5::vtkhdf::detail
+
+
+namespace damn::hdf5::vtkhdf
+{
 template<typename Float, std::size_t dim>
 void append_level(h5::HighFiveFile& file, VtkLevel<Float, dim> const& in)
 {
@@ -311,7 +320,6 @@ void append_level(h5::HighFiveFile& file, int const ln, amr::Level<dim> const& l
 {
     append_level(file, VtkLevel<Float, dim>{ln, level, std::forward<decltype(args)>(args)...});
 }
-
 } // namespace damn::hdf5::vtkhdf
 
 #endif // DAMN_HDF5_VTKHDF_HPP

@@ -51,17 +51,19 @@ MKN_KUL_FN_SIG_RET std::optional<int> receive_any(int tag, std::vector<std::byte
 
 // whether MPI reads and writes device buffers itself (CUDA / ROCm aware)
 MKN_KUL_FN_SIG_RET bool device_aware();
+} // namespace damn::comm::mpi
 
-namespace detail
+
+namespace damn::comm::mpi::detail
 {
-    MKN_KUL_FN_SIG_RET int bytes(std::size_t n);
-    MKN_KUL_FN_SIG_RET std::size_t count(MPI_Status const& status);
-    void receive_probed(MPI_Status const& status, int tag, std::vector<std::byte>& buffer,
-                        Handle comm);
-} // namespace detail
+MKN_KUL_FN_SIG_RET int bytes(std::size_t n);
+MKN_KUL_FN_SIG_RET std::size_t count(MPI_Status const& status);
+void receive_probed(MPI_Status const& status, int tag, std::vector<std::byte>& buffer, Handle comm);
+} // namespace damn::comm::mpi::detail
 
 
-
+namespace damn::comm::mpi
+{
 inline Request send(std::span<std::byte const> const bytes, int const peer, int const tag,
                     Handle const comm)
 {
@@ -209,7 +211,6 @@ inline void detail::receive_probed(MPI_Status const& status, int const tag,
     MPI_Recv(buffer.data(), bytes(buffer.size()), MPI_BYTE, status.MPI_SOURCE, tag, comm,
              MPI_STATUS_IGNORE);
 }
-
 } // namespace damn::comm::mpi
 
 #endif // DAMN_COMM_MPI_EXCHANGE_HPP

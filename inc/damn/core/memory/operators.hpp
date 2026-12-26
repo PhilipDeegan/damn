@@ -29,35 +29,40 @@ struct VectorOps
     template<typename V, typename T>
     static void fill(V& v, T const& val);
 };
+} // namespace damn
 
-namespace detail
+
+namespace damn::detail
 {
-    // host memory: std::vector's own growth (copy = false is not worth a special case)
-    struct HostOps
+// host memory: std::vector's own growth (copy = false is not worth a special case)
+struct HostOps
+{
+    bool static constexpr host = true;
+
+    template<typename V>
+    static void reserve(V& v, std::size_t const s, bool /*copy*/)
     {
-        bool static constexpr host = true;
+        v.reserve(s);
+    }
 
-        template<typename V>
-        static void reserve(V& v, std::size_t const s, bool /*copy*/)
-        {
-            v.reserve(s);
-        }
+    template<typename V>
+    MKN_KUL_FN_SIG_RET static V resize(V& v, std::size_t const s, bool /*copy*/)
+    {
+        v.resize(s);
+        return V(v.get_allocator());
+    }
 
-        template<typename V>
-        MKN_KUL_FN_SIG_RET static V resize(V& v, std::size_t const s, bool /*copy*/)
-        {
-            v.resize(s);
-            return V(v.get_allocator());
-        }
+    template<typename V, typename T>
+    static void fill(V& v, T const& val)
+    {
+        std::fill(v.begin(), v.end(), val);
+    }
+};
+} // namespace damn::detail
 
-        template<typename V, typename T>
-        static void fill(V& v, T const& val)
-        {
-            std::fill(v.begin(), v.end(), val);
-        }
-    };
-} // namespace detail
 
+namespace damn
+{
 template<>
 struct VectorOps<Allocators::cpu> : detail::HostOps
 {
@@ -139,7 +144,6 @@ struct VectorOps<Allocators::device> : detail::HostOps
 {
 };
 #endif
-
 } // namespace damn
 
 

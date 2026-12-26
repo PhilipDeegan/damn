@@ -10,6 +10,9 @@
 //   void do_coarsen_by(access, op, map, pairs, fine_ld, coarse_ld);
 //   Topology test_topology();
 
+#include "damn/core/exec/executor.hpp"
+#include "damn/core/exec/fan_out.hpp"
+
 #include "damn/amr/inter_level.hpp"
 #include "damn/amr/level_map.hpp"
 
@@ -25,6 +28,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace damn::amr
@@ -358,11 +362,6 @@ TEST(Coarsen, theCoarsePointsUnderTheFineDomains)
     }
 }
 
-} // namespace damn::amr
-
-
-namespace damn::amr
-{
 // the caller's accessors (one per pair) reach what the names reach: the same bits, for a
 //  refine in time into the interior and the level ghosts, particles split, and a coarsen
 namespace
@@ -394,6 +393,69 @@ namespace
                 });
     }
 } // namespace
+
+// pieces writing a coarse point in common (a primal value on fine patches 0 and 1's shared
+//  edge) in one task, in plan order: on an executor the same bits as on one thread, though the
+//  fine patches disagree there; no two groups write the same point
+TEST(Coarsen, piecesWritingAPointInCommonInOneTask)
+{
+    auto const coarsened = [](bool const threaded) {
+        auto l = make_levels({false, false});
+        for (std::size_t i = 0; i < size(l.fine); ++i)
+            for (auto const& name : field_names)
+            {
+                auto& f          = field(l.fine.data[i], name);
+                auto const& cell = l.fine.patches[i].box;
+                core::for_each_point(ghost_box(f, cell), [&](auto const& p) {
+                    value(f, cell, p) = -f_on(l.h, 1, p) - 1000. * l.fine.patches[i].id;
+                });
+            }
+        auto const pairs = same_level_names(field_names);
+        core::Executor ex{{{.threads = 4}}};
+        if (threaded)
+            core::fan_out_to() = {.executor = &ex, .group = 0, .tasks = 64};
+        do_coarsen(InjectCoarse{}, l.map, pairs, l.fine, l.coarse);
+        core::fan_out_to() = {};
+
+        auto const& plan
+            = level_plan_for(LevelRegion::Coarsened, 0, l.map, pairs, l.coarse, l.fine);
+        std::size_t grouped = 0, joined = 0;
+        for (std::size_t a = 0; a < plan.by_coarse.size(); ++a)
+        {
+            grouped += plan.by_coarse[a].size();
+            joined += plan.by_coarse[a].size() > 1;
+            EXPECT_TRUE(std::ranges::is_sorted(plan.by_coarse[a])) << a; // plan order
+            for (std::size_t b = a + 1; b < plan.by_coarse.size(); ++b)
+                for (auto const i : plan.by_coarse[a])
+                    for (auto const j : plan.by_coarse[b])
+                    {
+                        auto const &x = plan.pieces[i], &y = plan.pieces[j];
+                        if (x.coarse.local != y.coarse.local
+                            or plan.targets[x.target].pair != plan.targets[y.target].pair)
+                            continue;
+                        EXPECT_FALSE(core::shift(x.box, x.coarse.shift * -1)
+                                     * core::shift(y.box, y.coarse.shift * -1))
+                            << i << " " << j;
+                    }
+        }
+        std::size_t local = 0;
+        for (auto const& piece : plan.pieces)
+            local += piece.coarse.local != not_local
+                     and plan.targets[piece.target].fine_local != not_local;
+        EXPECT_EQ(grouped, local);
+        if (test_ranks() == 1)
+        {
+            EXPECT_GT(joined, 0u); // the shared edge's primal pieces
+        }
+        return std::move(l.coarse);
+    };
+    auto serial = coarsened(false);
+    for (int run = 0; run < 20; ++run)
+    {
+        auto threaded = coarsened(true);
+        expect_same_fields(serial, threaded);
+    }
+}
 
 TEST(Refine, accessorsGiveWhatNamesGive)
 {
@@ -474,7 +536,6 @@ TEST(Coarsen, accessorsGiveWhatNamesGive)
         expect_same_fields(a.coarse, b.coarse);
     }
 }
-
 } // namespace damn::amr
 
 

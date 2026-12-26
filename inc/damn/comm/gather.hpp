@@ -35,24 +35,27 @@ MKN_KUL_FN_SIG_RET auto all_gather_spans(std::span<T const> values, Comm const& 
 template<typename T>
 MKN_KUL_FN_SIG_RET std::vector<T> gather_flat_to(int root, std::span<T const> values,
                                                  Comm const& comm = world());
+} // namespace damn::comm
 
-namespace detail
+
+namespace damn::comm::detail
 {
-    template<typename T>
-    concept Sequence
-        = std::is_same_v<T, std::string> or std::is_same_v<T, std::vector<typename T::value_type>>;
+template<typename T>
+concept Sequence
+    = std::is_same_v<T, std::string> or std::is_same_v<T, std::vector<typename T::value_type>>;
 
-    // each rank's count, and where it starts
-    struct Layout
-    {
-        std::vector<int> counts, displs;
-        std::size_t total = 0;
-    };
-    MKN_KUL_FN_SIG_RET Layout layout(std::vector<int> counts);
-} // namespace detail
+// each rank's count, and where it starts
+struct Layout
+{
+    std::vector<int> counts, displs;
+    std::size_t total = 0;
+};
+MKN_KUL_FN_SIG_RET Layout layout(std::vector<int> counts);
+} // namespace damn::comm::detail
 
 
-
+namespace damn::comm
+{
 template<typename T>
 std::vector<T> all_gather(T const& value, Comm const& comm)
 {
@@ -116,7 +119,6 @@ inline detail::Layout detail::layout(std::vector<int> counts)
     l.total = static_cast<std::size_t>(std::accumulate(l.counts.begin(), l.counts.end(), 0));
     return l;
 }
-
 } // namespace damn::comm
 
 #endif // DAMN_COMM_GATHER_HPP

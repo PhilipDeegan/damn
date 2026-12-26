@@ -18,7 +18,6 @@
 
 namespace damn
 {
-
 // the run's memory: the containers' finer choices are their AllocationSpecs
 enum class AllocatorMode : std::uint16_t {
     CPU = 0,
@@ -79,38 +78,41 @@ constexpr std::size_t default_align(AllocationSpec const spec)
 {
     return spec.type == Allocators::aligned ? aligned_bytes : 1;
 }
+} // namespace damn
 
 
-namespace detail
+namespace damn::detail
 {
-    // the memory of each allocation type: declared only, a type without one fails to compile.
-    //  The only place naming other libraries' allocators
-    template<typename T, Allocators type>
-    struct AllocatorBase;
+// the memory of each allocation type: declared only, a type without one fails to compile.
+//  The only place naming other libraries' allocators
+template<typename T, Allocators type>
+struct AllocatorBase;
 
-    template<typename T>
-    struct AllocatorBase<T, Allocators::cpu>
-    {
-        using type = std::allocator<T>;
-    };
+template<typename T>
+struct AllocatorBase<T, Allocators::cpu>
+{
+    using type = std::allocator<T>;
+};
 
-    template<typename T>
-    struct AllocatorBase<T, Allocators::aligned>
-    {
-        using type = mkn::kul::AlignedAllocator<T, aligned_bytes>;
-    };
+template<typename T>
+struct AllocatorBase<T, Allocators::aligned>
+{
+    using type = mkn::kul::AlignedAllocator<T, aligned_bytes>;
+};
 
 #if DAMN_HAVE_MKN_GPU
-    template<typename T>
-    struct AllocatorBase<T, Allocators::device>
-    {
-        using type = mkn::gpu::MknGPUAllocator<T, 32>; // managed memory (host memory on mkn.gpu's
-                                                       // CPU backend)
-    };
+template<typename T>
+struct AllocatorBase<T, Allocators::device>
+{
+    using type = mkn::gpu::MknGPUAllocator<T, 32>; // managed memory (host memory on mkn.gpu's
+                                                   // CPU backend)
+};
 #endif
-} // namespace detail
+} // namespace damn::detail
 
 
+namespace damn
+{
 // the bytes Allocator holds of an allocation type (core::LiveBytes): what the data structures
 //  hold, the rest scratch, in memory reports. The default spec's std::allocator is not counted
 template<Allocators type>
@@ -158,25 +160,24 @@ public:
 
     bool operator==(Allocator const&) const { return true; } // stateless
 };
-
-
-namespace detail
-{
-    // the default spec keeps std::allocator: its vectors are plain std::vector<T> (hooks and
-    //  interfaces typed so)
-    template<typename T, AllocationSpec spec>
-    struct VectorAllocator
-    {
-        using type = Allocator<T, spec>;
-    };
-
-    template<typename T>
-    struct VectorAllocator<T, AllocationSpec{}>
-    {
-        using type = std::allocator<T>;
-    };
-} // namespace detail
-
 } // namespace damn
+
+
+namespace damn::detail
+{
+// the default spec keeps std::allocator: its vectors are plain std::vector<T> (hooks and
+//  interfaces typed so)
+template<typename T, AllocationSpec spec>
+struct VectorAllocator
+{
+    using type = Allocator<T, spec>;
+};
+
+template<typename T>
+struct VectorAllocator<T, AllocationSpec{}>
+{
+    using type = std::allocator<T>;
+};
+} // namespace damn::detail
 
 #endif /* DAMN_CORE_MEMORY_ALLOCATORS_HPP */

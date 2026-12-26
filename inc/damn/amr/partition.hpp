@@ -107,58 +107,61 @@ MKN_KUL_FN_SIG_RET inline std::vector<double> equal_capacity(int const n_ranks)
         throw std::runtime_error("damn::amr::equal_capacity: n_ranks < 1");
     return std::vector<double>(static_cast<std::size_t>(n_ranks), 1.);
 }
+} // namespace damn::amr
 
 
-namespace detail
+namespace damn::amr::detail
 {
-    // where each rank's run of the curve ends, for a total weight: rank r's at
-    //  total * (capacity[0] + .. + capacity[r]) / sum(capacity)
-    struct Shares
+// where each rank's run of the curve ends, for a total weight: rank r's at
+//  total * (capacity[0] + .. + capacity[r]) / sum(capacity)
+struct Shares
+{
+    std::vector<double> ends;
+    double smallest = 0; // the smallest non zero share
+
+    MKN_KUL_FN_SIG_RET int size() const { return static_cast<int>(ends.size()); }
+
+    // the rank whose run holds x along the curve (a rank of capacity 0 holds nothing)
+    MKN_KUL_FN_SIG_RET int rank_of(double const x) const
     {
-        std::vector<double> ends;
-        double smallest = 0; // the smallest non zero share
-
-        MKN_KUL_FN_SIG_RET int size() const { return static_cast<int>(ends.size()); }
-
-        // the rank whose run holds x along the curve (a rank of capacity 0 holds nothing)
-        MKN_KUL_FN_SIG_RET int rank_of(double const x) const
-        {
-            auto const it = std::upper_bound(ends.begin(), ends.end(), x);
-            return mkn::kul::min_of(size() - 1, static_cast<int>(it - ends.begin()));
-        }
-    };
-
-    MKN_KUL_FN_SIG_RET inline Shares shares(double const total, std::vector<double> const& capacity,
-                                            char const* const who)
-    {
-        if (capacity.empty())
-            throw std::runtime_error(std::string{who} + ": no ranks");
-        double sum = 0;
-        for (auto const c : capacity)
-        {
-            if (!(c >= 0))
-                throw std::runtime_error(std::string{who} + ": capacities must be >= 0");
-            sum += c;
-        }
-        if (!(sum > 0))
-            throw std::runtime_error(std::string{who} + ": every capacity is 0");
-
-        Shares s;
-        s.smallest    = total;
-        double so_far = 0;
-        for (auto const c : capacity)
-        {
-            so_far += c;
-            s.ends.push_back(total * so_far / sum);
-            if (c > 0)
-                s.smallest = mkn::kul::min_of(s.smallest, total * c / sum);
-        }
-        s.ends.back() = total; // no round off past the last
-        return s;
+        auto const it = std::upper_bound(ends.begin(), ends.end(), x);
+        return mkn::kul::min_of(size() - 1, static_cast<int>(it - ends.begin()));
     }
-} // namespace detail
+};
+
+MKN_KUL_FN_SIG_RET inline Shares shares(double const total, std::vector<double> const& capacity,
+                                        char const* const who)
+{
+    if (capacity.empty())
+        throw std::runtime_error(std::string{who} + ": no ranks");
+    double sum = 0;
+    for (auto const c : capacity)
+    {
+        if (!(c >= 0))
+            throw std::runtime_error(std::string{who} + ": capacities must be >= 0");
+        sum += c;
+    }
+    if (!(sum > 0))
+        throw std::runtime_error(std::string{who} + ": every capacity is 0");
+
+    Shares s;
+    s.smallest    = total;
+    double so_far = 0;
+    for (auto const c : capacity)
+    {
+        so_far += c;
+        s.ends.push_back(total * so_far / sum);
+        if (c > 0)
+            s.smallest = mkn::kul::min_of(s.smallest, total * c / sum);
+    }
+    s.ends.back() = total; // no round off past the last
+    return s;
+}
+} // namespace damn::amr::detail
 
 
+namespace damn::amr
+{
 template<std::size_t dim>
 std::uint64_t hilbert_index(std::array<std::uint32_t, dim> x, unsigned const bits)
 {
@@ -460,7 +463,6 @@ Partition<dim> cut_partition(CutPartition<dim> const& in)
     }
     return out;
 }
-
 } // namespace damn::amr
 
 #endif // DAMN_AMR_PARTITION_HPP

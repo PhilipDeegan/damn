@@ -4,6 +4,7 @@
 // built threaded and synchronous (DAMN_THREAD_POOL_SYNC): the same results either way
 
 #include "damn/core/exec/cpus.hpp"
+#include "damn/core/exec/fan_out.hpp"
 #include "damn/core/exec/reset.hpp"
 #include "damn/core/exec/thread_pool.hpp"
 #include "damn/core/reset_ids.hpp"
@@ -16,6 +17,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <latch>
 #include <mutex>
 #include <span>
 #include <stdexcept>
@@ -409,6 +411,161 @@ TEST(ThreadPool, patchExecHookThrowDropsTheTasks)
         std::logic_error);
     EXPECT_NO_THROW(ThreadPool::INSTANCE().patch_exec(n, make, [](View const&) {}));
     EXPECT_TRUE(ThreadPool::INSTANCE().all_finished());
+}
+
+// fan_out through the pools (FanOutTo::run): every k once, a task's own fan_out in order on its
+//  thread (patch_exec does not nest), a task's exception rethrown
+TEST(ThreadPool, fanOutRunsOnThePools)
+{
+    Pools pools{2, 2};
+    fan_out_to() = {.run = &ThreadPool::fan_out_run, .tasks = 8};
+    std::vector<std::atomic<int>> hits(1000), nested(1000 * 3);
+    fan_out(hits.size(), [&](std::size_t const k) {
+        hits[k].fetch_add(1);
+        fan_out(3, [&](std::size_t const j) { nested[k * 3 + j].fetch_add(1); });
+    });
+    for (auto const& h : hits)
+        EXPECT_EQ(h.load(), 1);
+    for (auto const& h : nested)
+        EXPECT_EQ(h.load(), 1);
+    EXPECT_FALSE(ThreadPool::in_task());
+    EXPECT_THROW(fan_out(8,
+                         [](std::size_t const k) {
+                             if (k == 5)
+                                 throw std::runtime_error("k 5");
+                         }),
+                 std::runtime_error);
+    fan_out_to() = {};
+}
+
+// fan_out between an async() and its sync(): it waits for its own tasks, not for the async one
+//  (which waits for the caller here: waiting for the pools would never return), and leaves an
+//  async task's exception to sync(). Synchronous pools run an async() task on the caller, before
+//  it goes on: none can wait for it
+TEST(ThreadPool, fanOutWaitsForItsOwnWorkOnly)
+{
+    Pools pools{2, 2};
+    fan_out_to() = {.run = &ThreadPool::fan_out_run, .tasks = 8};
+    auto& tp     = ThreadPool::INSTANCE();
+    if (!ThreadPool::synchronous)
+    {
+        auto const lock = tp.dispatching();
+        std::atomic<bool> released{false}, timed_out{false};
+        tp.async([&] {
+            auto const until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (!released.load() and std::chrono::steady_clock::now() < until)
+                std::this_thread::yield();
+            timed_out = !released.load();
+        });
+        std::vector<std::atomic<int>> hits(64);
+        fan_out(hits.size(), [&](std::size_t const k) { hits[k].fetch_add(1); });
+        released = true; // after the fan-out returned: the async task waited for this
+        tp.sync();
+        EXPECT_FALSE(timed_out.load());
+        for (auto const& h : hits)
+            EXPECT_EQ(h.load(), 1);
+    }
+    {
+        auto const lock = tp.dispatching();
+        std::atomic<bool> thrown{false};
+        tp.async([&] {
+            thrown = true;
+            throw std::runtime_error("async");
+        });
+        while (!thrown.load())
+            std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5)); // its guard keeps it
+        EXPECT_NO_THROW(fan_out(8, [](std::size_t) {}));
+        EXPECT_THROW(
+            {
+                try
+                {
+                    tp.sync();
+                }
+                catch (std::runtime_error const& e)
+                {
+                    EXPECT_STREQ(e.what(), "async");
+                    throw;
+                }
+            },
+            std::runtime_error);
+    }
+    fan_out_to() = {};
+}
+
+// fan_out within a patch_exec on its own thread (make_view) and from a task submitted to a pool
+//  directly: in order on that thread, every k once, the outer views intact (a nested patch_exec
+//  would take their slots; a direct task waiting on the pools would wait on itself)
+TEST(ThreadPool, fanOutInlineWithinADispatch)
+{
+    Pools pools{2, 2};
+    fan_out_to()            = {.run = &ThreadPool::fan_out_run, .tasks = 8};
+    std::size_t constexpr n = 16;
+    std::vector<std::atomic<int>> hits(n), nested(n * 3);
+    std::vector<std::atomic<bool>> off_thread(n);
+    auto const caller = std::this_thread::get_id();
+    ThreadPool::INSTANCE().patch_exec(
+        n,
+        [&](std::size_t const i) {
+            fan_out(3, [&](std::size_t const j) {
+                off_thread[i] = off_thread[i] or std::this_thread::get_id() != caller;
+                nested[i * 3 + j].fetch_add(1);
+            });
+            return std::vector<std::size_t>(64, i); // the view: intact until its task reads it
+        },
+        [&](auto const& view) {
+            for (auto const v : view)
+                if (v != view[0])
+                    return;
+            hits[view[0]].fetch_add(1);
+        });
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        EXPECT_EQ(hits[i].load(), 1) << i;
+        EXPECT_FALSE(off_thread[i].load()) << i; // make_view's fan_out on the caller
+    }
+    for (auto const& h : nested)
+        EXPECT_EQ(h.load(), 1);
+
+    std::atomic<int> direct{0};
+    std::atomic<bool> direct_on_its_thread{true};
+    std::latch ran{1};
+    ThreadPool::pool(0).detach_task([&] {
+        auto const self = std::this_thread::get_id();
+        fan_out(8, [&](std::size_t) {
+            direct.fetch_add(1);
+            if (std::this_thread::get_id() != self)
+                direct_on_its_thread = false;
+        });
+        ran.count_down();
+    });
+    ran.wait();
+    EXPECT_EQ(direct.load(), 8);
+    EXPECT_TRUE(direct_on_its_thread.load());
+    fan_out_to() = {};
+}
+
+// tile_exec's make_view throwing after a patch's tiles went out: they have all run when the
+//  exception leaves (they hold fn and their views)
+TEST(ThreadPool, tileExecJoinsBeforeAViewsExceptionLeaves)
+{
+    Pools pools{2, 2};
+    std::size_t static constexpr tiles = 8;
+    std::atomic<std::size_t> ran{0};
+    EXPECT_THROW(ThreadPool::INSTANCE().tile_exec(
+                     2,
+                     [](std::size_t const i) {
+                         if (i == 1)
+                             throw std::runtime_error("patch 1");
+                         return i;
+                     },
+                     [](auto const&) { return tiles; },
+                     [&](auto const&, std::size_t) {
+                         std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                         ran.fetch_add(1);
+                     }),
+                 std::runtime_error);
+    EXPECT_EQ(ran.load(), tiles); // patch 0's, joined before the throw left
 }
 
 } // namespace damn::core

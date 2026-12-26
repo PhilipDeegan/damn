@@ -48,33 +48,37 @@ struct LevelMetrics
                / (total / static_cast<double>(weight.size()));
     }
 };
+} // namespace damn::amr
 
-namespace detail
+
+namespace damn::amr::detail
 {
-    // the cells of the boxes' images (shifts, the unshifted one included) inside `around`, by
-    // the distance from `rank` to each box's owner (Self: the patch `self` itself)
-    template<std::size_t dim>
-    void add_overlaps(std::array<std::size_t, n_distances>& out, Patch<dim> const& from,
-                      core::Box<int, dim> const& around, std::vector<Patch<dim>> const& patches,
-                      std::vector<core::Point<int, dim>> const& shifts, Topology const& t,
-                      bool const same_level)
-    {
-        for (auto const& p : patches)
-            for (auto const& s : shifts)
+// the cells of the boxes' images (shifts, the unshifted one included) inside `around`, by
+// the distance from `rank` to each box's owner (Self: the patch `self` itself)
+template<std::size_t dim>
+void add_overlaps(std::array<std::size_t, n_distances>& out, Patch<dim> const& from,
+                  core::Box<int, dim> const& around, std::vector<Patch<dim>> const& patches,
+                  std::vector<core::Point<int, dim>> const& shifts, Topology const& t,
+                  bool const same_level)
+{
+    for (auto const& p : patches)
+        for (auto const& s : shifts)
+        {
+            bool const self = same_level and p.id == from.id;
+            if (self and s == core::Point<int, dim>{})
+                continue; // its own cells
+            if (auto const o = around * core::shift(p.box, s))
             {
-                bool const self = same_level and p.id == from.id;
-                if (self and s == core::Point<int, dim>{})
-                    continue; // its own cells
-                if (auto const o = around * core::shift(p.box, s))
-                {
-                    auto const d = self ? Distance::Self : distance(t, from.rank, p.rank);
-                    out[static_cast<std::size_t>(d)] += o->size();
-                }
+                auto const d = self ? Distance::Self : distance(t, from.rank, p.rank);
+                out[static_cast<std::size_t>(d)] += o->size();
             }
-    }
-} // namespace detail
+        }
+}
+} // namespace damn::amr::detail
 
 
+namespace damn::amr
+{
 // per level of h: weight per rank, ghost and coarse cells exchanged by distance; weights[ln]: one
 // per patch of level ln (empty or missing: the patch's cells); reach in each level's cells
 template<std::size_t dim, typename Lattice>
@@ -195,7 +199,6 @@ migration(Hierarchy<dim, Lattice> const& from, Hierarchy<dim, Lattice> const& to
     }
     return out;
 }
-
 } // namespace damn::amr
 
 #endif // DAMN_AMR_METRICS_HPP

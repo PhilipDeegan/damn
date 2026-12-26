@@ -29,11 +29,6 @@ private:
     std::unique_ptr<::BS::thread_pool<::BS::tp::none>> pool_{};
 };
 
-} // namespace damn::core
-
-
-namespace damn::core
-{
 inline LeasedPool::LeasedPool(ExecutionModel& model)
     : model_{&model}
 {
@@ -65,7 +60,6 @@ void LeasedPool::run(std::size_t const n, auto&& fn)
             lease.size())
         .get();
 }
-
 } // namespace damn::core
 
 #endif // DAMN_CORE_EXEC_LEASED_POOL_HPP

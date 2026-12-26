@@ -13,10 +13,6 @@ namespace damn::core
 {
 template<typename Type, std::size_t dim>
 struct Box;
-} // namespace damn::core
-
-namespace damn::core
-{
 
 /*  A span is the run of cells along the last (fastest varying) direction, the other indices
     fixed, given as (start point, size): an index range, no memory. In a C ordered array the
@@ -197,8 +193,6 @@ void for_each_point_zip(Box<T, dim> const& a, Box<U, dim> const& b, auto&& fn) D
                       }
                   });
 }
-
-
 } // namespace damn::core
 
 #endif // DAMN_CORE_GEOMETRY_BOX_SPANS_HPP

@@ -13,10 +13,12 @@
 
 #include "BS_thread_pool.hpp"
 #include "damn/core/exec/cpus.hpp"
+#include "damn/core/exec/fan_out.hpp"
 #include "damn/core/memory/scratch.hpp"
 
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -132,6 +134,30 @@ struct ThreadPool
 
     MKN_KUL_FN_SIG_RET bool running() const { return !thread_pools.empty(); }
 
+    // whether this thread is running one of the pools' tasks (a synchronous pool's too)
+    MKN_KUL_FN_SIG_RET static bool in_task() { return in_task_(); }
+
+    // FanOutTo::run on the pools: task(t) for every t < n; every one runs, the first exception
+    //  rethrown after. Its own work only: helper tasks on the pools and this thread claim the
+    //  indices in turn, and this thread waits for the claimed ones alone, not for the pools (an
+    //  async() task outstanding, which may wait on this thread, is not waited for), its errors
+    //  its own (an async() task's stay for sync()). A helper that starts once every index is
+    //  claimed does nothing. In order on this thread when the pools cannot take them, stopping
+    //  at a task's exception: in one of their tasks or on any pool's thread (a task submitted to
+    //  a pool directly), within a patch_exec or tile_exec on this thread (make_view, a hook), or
+    //  with one thread in all
+    static void fan_out_run(std::size_t const n, FanOutTask const task)
+    {
+        if (in_task() or dispatch_depth_() > 0 or ::BS::this_thread::get_pool().has_value()
+            or n_pools * threads_per_pool < 2 or n < 2)
+        {
+            for (std::size_t t = 0; t < n; ++t)
+                task(t);
+            return;
+        }
+        INSTANCE().fan_out_(n, task);
+    }
+
     // the sibling pool's threads, 0: none
     MKN_KUL_FN_SIG_RET std::size_t siblings() const { return sibling_threads_; }
 
@@ -187,6 +213,7 @@ struct ThreadPool
     auto guard(auto&& fn)
     {
         return [this, fn = std::forward<decltype(fn)>(fn)]() mutable {
+            InTask const in{};
             try
             {
                 fn();
@@ -259,6 +286,7 @@ struct ThreadPool
         constexpr bool tracks_done = !std::is_same_v<OnDone, NoDone>;
         constexpr bool hooked      = tracks_done or !std::is_same_v<Idle, Yield>;
         auto const lock            = dispatching();
+        InDispatch const in_dispatch{};
         if (!hooks.order.empty())
             check_order_(hooks.order, n_patches);
         auto& slots = view_slots_<View>(n_pools * threads_per_pool);
@@ -356,19 +384,34 @@ struct ThreadPool
     {
         using View      = std::remove_cvref_t<decltype(make_view(std::size_t{0}))>;
         auto const lock = dispatching();
-        auto& slots     = view_slots_<View>(n_pools);
+        InDispatch const in_dispatch{};
+        auto& slots = view_slots_<View>(n_pools);
 
-        for (std::size_t i = 0; i < n_patches; ++i)
+        // the tasks joined (they hold fn and their views), then the views destroyed here: on
+        //  return, and before a make_view, n_tiles or submission exception leaves
+        auto const finish = [&]() {
+            join_();
+            for (auto& slot : slots) // don't keep views of patch data past this call
+                slot.reset();
+        };
+        try
         {
-            auto const pool_idx = first_ready_idx();
-            auto& view          = slots[pool_idx].emplace(make_view(i));
-            auto const tile_cnt = n_tiles(view);
-            for (std::size_t t = 0; t < tile_cnt; ++t)
-                get_pool(pool_idx).detach_task(guard([&fn, &view, t] { fn(view, t); }));
+            for (std::size_t i = 0; i < n_patches; ++i)
+            {
+                auto const pool_idx = first_ready_idx();
+                auto& view          = slots[pool_idx].emplace(make_view(i));
+                auto const tile_cnt = n_tiles(view);
+                for (std::size_t t = 0; t < tile_cnt; ++t)
+                    get_pool(pool_idx).detach_task(guard([&fn, &view, t] { fn(view, t); }));
+            }
         }
-        join_();
-        for (auto& slot : slots) // don't keep views of patch data past this call
-            slot.reset();
+        catch (...)
+        { // make_view's, n_tiles' or a submission's: it leaves, a task's exception is dropped
+            finish();
+            drop_error_();
+            throw;
+        }
+        finish();
         rethrow_();
     }
 
@@ -427,6 +470,36 @@ struct ThreadPool
     std::size_t sibling_threads_ = 0;
 
 private:
+    MKN_KUL_FN_SIG_RET static bool& in_task_()
+    {
+        thread_local bool in = false;
+        return in;
+    }
+
+    // this thread's patch_exec / tile_exec calls under way: InDispatch while one runs
+    MKN_KUL_FN_SIG_RET static std::size_t& dispatch_depth_()
+    {
+        thread_local std::size_t depth = 0;
+        return depth;
+    }
+    struct InDispatch
+    {
+        InDispatch() { ++dispatch_depth_(); }
+        ~InDispatch() { --dispatch_depth_(); }
+        InDispatch(InDispatch const&)            = delete;
+        InDispatch& operator=(InDispatch const&) = delete;
+    };
+
+    // in_task() while it lives: set around each task, nested ones keep the outer's
+    struct InTask
+    {
+        bool const was = in_task_();
+        InTask() { in_task_() = true; }
+        ~InTask() { in_task_() = was; }
+        InTask(InTask const&)            = delete;
+        InTask& operator=(InTask const&) = delete;
+    };
+
     // a dispatch order is each of the n patches once
     static void check_order_(std::span<std::size_t const> const order, std::size_t const n)
     {
@@ -514,6 +587,57 @@ private:
         ~SlotRelease() { flag->store(false, std::memory_order_release); }
     };
     std::vector<std::atomic<bool>> slots_used;
+
+    // fan_out_run's on the pools: the state its helpers share (they may start after it returns)
+    struct FanOut
+    {
+        FanOutTask task;
+        std::size_t n;
+        std::atomic<std::size_t> next{0}, done{0};
+        std::mutex error_mutex{};
+        std::exception_ptr error = nullptr;
+
+        // claims and runs indices until none is left
+        void work()
+        {
+            for (std::size_t t; (t = next.fetch_add(1, std::memory_order_relaxed)) < n;)
+            {
+                try
+                {
+                    task(t);
+                }
+                catch (...)
+                {
+                    std::scoped_lock lock{error_mutex};
+                    if (!error)
+                        error = std::current_exception();
+                }
+                if (done.fetch_add(1, std::memory_order_acq_rel) + 1 == n)
+                    done.notify_all();
+            }
+        }
+    };
+
+    void fan_out_(std::size_t const n, FanOutTask const task)
+    {
+        auto const state = std::make_shared<FanOut>(task, n);
+        // a helper per thread but this one's share, none past n - 1
+        auto const helpers = std::min(n - 1, n_pools * threads_per_pool);
+        for (std::size_t h = 0; h < helpers; ++h)
+            get_pool(h % thread_pools.size()).detach_task([state] {
+                InTask const in{};
+                state->work();
+            });
+        {
+            InTask const in{}; // a nested fan_out in task: in order here, as on a helper
+            state->work();
+        }
+        for (auto d = state->done.load(std::memory_order_acquire); d < n;
+             d      = state->done.load(std::memory_order_acquire))
+            state->done.wait(d, std::memory_order_acquire);
+        if (state->error)
+            std::rethrow_exception(state->error);
+    }
 
     void join_()
     {

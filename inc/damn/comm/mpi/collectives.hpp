@@ -43,16 +43,19 @@ void gatherv_to(int root, T const* values, std::size_t n, T* out, std::vector<in
 // n Ts from root into values on every rank
 template<typename T>
 void broadcast(T* values, std::size_t n, int root, Handle comm);
+} // namespace damn::comm::mpi
 
-namespace detail
+
+namespace damn::comm::mpi::detail
 {
-    MKN_KUL_FN_SIG_RET MPI_Op op(Op op);
-    MKN_KUL_FN_SIG_RET int count(std::size_t n, int per);
-    MKN_KUL_FN_SIG_RET std::vector<int> scaled(std::vector<int> const& v, int per);
-} // namespace detail
+MKN_KUL_FN_SIG_RET MPI_Op op(Op op);
+MKN_KUL_FN_SIG_RET int count(std::size_t n, int per);
+MKN_KUL_FN_SIG_RET std::vector<int> scaled(std::vector<int> const& v, int per);
+} // namespace damn::comm::mpi::detail
 
 
-
+namespace damn::comm::mpi
+{
 template<Native T>
 void all_reduce(T* const values, std::size_t const n, Op const op, Handle const comm)
 {
@@ -136,7 +139,6 @@ inline std::vector<int> detail::scaled(std::vector<int> const& v, int const per)
         out[i] = count(static_cast<std::size_t>(v[i]), per);
     return out;
 }
-
 } // namespace damn::comm::mpi
 
 #endif // DAMN_COMM_MPI_COLLECTIVES_HPP

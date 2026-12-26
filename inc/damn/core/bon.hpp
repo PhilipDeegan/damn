@@ -17,58 +17,63 @@
 namespace damn::bon
 {
 using Node = mkn::kul::bon::Node;
+} // namespace damn::bon
 
-namespace detail
+
+namespace damn::bon::detail
 {
-    // the child of a map node keyed key, made (an empty map) if not there
-    inline Node& child(Node& node, std::string_view const key)
-    {
-        if (!node.is_map())
-            node.value = Node::Map{};
-        auto& map = std::get<Node::Map>(node.value);
-        for (auto& [k, n] : map)
-            if (k == key)
-                return n;
-        map.push_back({std::string{key}, Node{Node::Map{}}});
-        return map.back().node;
-    }
+// the child of a map node keyed key, made (an empty map) if not there
+inline Node& child(Node& node, std::string_view const key)
+{
+    if (!node.is_map())
+        node.value = Node::Map{};
+    auto& map = std::get<Node::Map>(node.value);
+    for (auto& [k, n] : map)
+        if (k == key)
+            return n;
+    map.push_back({std::string{key}, Node{Node::Map{}}});
+    return map.back().node;
+}
 
-    // path's parts, each up to the next sep (no empty parts: "a//b" is a/b)
-    template<typename Fn>
-    void each_part(std::string_view path, char const sep, Fn&& fn)
+// path's parts, each up to the next sep (no empty parts: "a//b" is a/b)
+template<typename Fn>
+void each_part(std::string_view path, char const sep, Fn&& fn)
+{
+    while (!path.empty())
     {
-        while (!path.empty())
-        {
-            auto const end  = path.find(sep);
-            auto const part = path.substr(0, end);
-            if (!part.empty())
-                fn(part);
-            if (end == std::string_view::npos)
-                break;
-            path.remove_prefix(end + 1);
-        }
+        auto const end  = path.find(sep);
+        auto const part = path.substr(0, end);
+        if (!part.empty())
+            fn(part);
+        if (end == std::string_view::npos)
+            break;
+        path.remove_prefix(end + 1);
     }
+}
 
-    // a leaf as T (operator>>), fallback if it is not one; a string as it is (all of it)
-    template<typename T>
-    T parse(std::string const& value, T const& fallback)
+// a leaf as T (operator>>), fallback if it is not one; a string as it is (all of it)
+template<typename T>
+T parse(std::string const& value, T const& fallback)
+{
+    try
     {
-        try
-        {
-            return mkn::kul::from_string<T>(value);
-        }
-        catch (std::exception const&)
-        {
-            return fallback;
-        }
+        return mkn::kul::from_string<T>(value);
     }
-
-    inline std::string parse(std::string const& value, std::string const& /*fallback*/)
+    catch (std::exception const&)
     {
-        return value;
+        return fallback;
     }
-} // namespace detail
+}
 
+inline std::string parse(std::string const& value, std::string const& /*fallback*/)
+{
+    return value;
+}
+} // namespace damn::bon::detail
+
+
+namespace damn::bon
+{
 // pairs of (path, value), paths sep separated, as one tree of maps with string leaves: a path
 // that is also another's prefix keeps the longer one's map (a leaf and children can't share a
 // node: tables keep leaves at the ends, "a/b/ok" beside "a/b/x")
@@ -118,7 +123,6 @@ MKN_KUL_FN_SIG_RET T get(Pairs const& pairs, std::string_view const path, T cons
             return detail::parse(std::string{v}, fallback);
     return fallback;
 }
-
 } // namespace damn::bon
 
 #endif // DAMN_CORE_BON_HPP
