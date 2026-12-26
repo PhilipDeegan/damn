@@ -94,6 +94,9 @@ MKN_KUL_FN_SIG_RET auto allocate_concurrently(Level<dim> const& level, int const
 {
     auto constexpr npos = static_cast<std::size_t>(-1);
     using PatchData     = std::decay_t<decltype(make(npos, level.patches[0]))>;
+    // std::vector<bool> packs its elements in shared words: concurrent writes to neighbours race
+    static_assert(!std::is_same_v<PatchData, bool>,
+                  "damn::amr::allocate_concurrently: bool patch data (vector<bool> packs it)");
 
     LevelData<dim, PatchData> ld{level.number, local_patches(level, rank), {}};
     set_prototype(ld, [&](Patch<dim> const& p) { return make(npos, p); });

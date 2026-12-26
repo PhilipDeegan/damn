@@ -137,11 +137,15 @@ struct ThreadPool
     MKN_KUL_FN_SIG_RET static bool in_task() { return in_task_(); }
 
     // FanOutTo::run on the pools: task(t) for every t < n, a task each on the first free thread
-    //  of any pool (patch_exec). In order on this thread when the pools cannot take them: in one
-    //  of their tasks (patch_exec does not nest), or with one thread in all
+    //  of any pool (patch_exec); every one runs, the first exception rethrown after. In order on
+    //  this thread when the pools cannot take them, stopping at a task's exception: in one of
+    //  their tasks or on any pool's thread (a task submitted to a pool directly: waiting on the
+    //  pools would wait on itself), within a patch_exec or tile_exec on this thread (make_view, a
+    //  hook: patch_exec does not nest, its slots are in use), or with one thread in all
     static void fan_out_run(std::size_t const n, FanOutTask const task)
     {
-        if (in_task() or n_pools * threads_per_pool < 2 or n < 2)
+        if (in_task() or dispatch_depth_() > 0 or ::BS::this_thread::get_pool().has_value()
+            or n_pools * threads_per_pool < 2 or n < 2)
         {
             for (std::size_t t = 0; t < n; ++t)
                 task(t);
@@ -278,6 +282,7 @@ struct ThreadPool
         constexpr bool tracks_done = !std::is_same_v<OnDone, NoDone>;
         constexpr bool hooked      = tracks_done or !std::is_same_v<Idle, Yield>;
         auto const lock            = dispatching();
+        InDispatch const in_dispatch{};
         if (!hooks.order.empty())
             check_order_(hooks.order, n_patches);
         auto& slots = view_slots_<View>(n_pools * threads_per_pool);
@@ -375,7 +380,8 @@ struct ThreadPool
     {
         using View      = std::remove_cvref_t<decltype(make_view(std::size_t{0}))>;
         auto const lock = dispatching();
-        auto& slots     = view_slots_<View>(n_pools);
+        InDispatch const in_dispatch{};
+        auto& slots = view_slots_<View>(n_pools);
 
         for (std::size_t i = 0; i < n_patches; ++i)
         {
@@ -451,6 +457,20 @@ private:
         thread_local bool in = false;
         return in;
     }
+
+    // this thread's patch_exec / tile_exec calls under way: InDispatch while one runs
+    MKN_KUL_FN_SIG_RET static std::size_t& dispatch_depth_()
+    {
+        thread_local std::size_t depth = 0;
+        return depth;
+    }
+    struct InDispatch
+    {
+        InDispatch() { ++dispatch_depth_(); }
+        ~InDispatch() { --dispatch_depth_(); }
+        InDispatch(InDispatch const&)            = delete;
+        InDispatch& operator=(InDispatch const&) = delete;
+    };
 
     // in_task() while it lives: set around each task, nested ones keep the outer's
     struct InTask
