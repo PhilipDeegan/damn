@@ -46,14 +46,19 @@ MKN_KUL_FN_SIG_RET constexpr std::array<int, 2> lane_tags(Lane const lane)
         return {copy_tag, copy_counts_tag};
     return {0x1000 + 2 * l, 0x1001 + 2 * l};
 }
+} // namespace damn::mpi
 
-namespace detail
+
+namespace damn::mpi::detail
 {
-    // comm's channels forgotten in every lane when it is freed (an attribute deleted with it):
-    //  MPI may give a freed communicator's handle to the next one
-    void watch(comm::mpi::Handle comm);
-} // namespace detail
+// comm's channels forgotten in every lane when it is freed (an attribute deleted with it):
+//  MPI may give a freed communicator's handle to the next one
+void watch(comm::mpi::Handle comm);
+} // namespace damn::mpi::detail
 
+
+namespace damn::mpi
+{
 class Outbox
 {
 public:
@@ -198,37 +203,41 @@ inline Outbox& outbox(Lane const lane = Lane::level)
     }();
     return lanes.at(static_cast<std::size_t>(lane));
 }
+} // namespace damn::mpi
 
-namespace detail
+
+namespace damn::mpi::detail
 {
-    inline int on_free(MPI_Comm const comm, int, void*, void*)
-    {
-        for (std::size_t l = 0; l < static_cast<std::size_t>(Lane::count); ++l)
-            outbox(static_cast<Lane>(l)).forget(comm);
-        return MPI_SUCCESS;
-    }
+inline int on_free(MPI_Comm const comm, int, void*, void*)
+{
+    for (std::size_t l = 0; l < static_cast<std::size_t>(Lane::count); ++l)
+        outbox(static_cast<Lane>(l)).forget(comm);
+    return MPI_SUCCESS;
+}
 
-    inline void watch(comm::mpi::Handle const comm)
-    {
-        static int const key = [] {
-            int k = MPI_KEYVAL_INVALID;
-            MPI_Comm_create_keyval(MPI_COMM_NULL_COPY_FN, on_free, &k, nullptr);
-            return k;
-        }();
-        void* value = nullptr;
-        int found   = 0;
-        MPI_Comm_get_attr(comm, key, &value, &found);
-        if (!found) // set once: setting it again would delete the first, forgetting comm
-            MPI_Comm_set_attr(comm, key, nullptr);
-    }
-} // namespace detail
+inline void watch(comm::mpi::Handle const comm)
+{
+    static int const key = [] {
+        int k = MPI_KEYVAL_INVALID;
+        MPI_Comm_create_keyval(MPI_COMM_NULL_COPY_FN, on_free, &k, nullptr);
+        return k;
+    }();
+    void* value = nullptr;
+    int found   = 0;
+    MPI_Comm_get_attr(comm, key, &value, &found);
+    if (!found) // set once: setting it again would delete the first, forgetting comm
+        MPI_Comm_set_attr(comm, key, nullptr);
+}
+} // namespace damn::mpi::detail
 
+
+namespace damn::mpi
+{
 // collective over comm: after any rank abandoned a copy on it (doc/mpi/copy.md#outbox)
 inline void reset(comm::Comm const& comm = comm::world(), Lane const lane = Lane::level)
 {
     outbox(lane).reset(comm);
 }
-
 } // namespace damn::mpi
 
 #endif // DAMN_MPI_OUTBOX_HPP

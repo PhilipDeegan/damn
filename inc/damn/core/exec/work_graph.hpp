@@ -293,11 +293,6 @@ inline bool cut_axis(std::span<double const> const marginal, std::size_t const i
     return true;
 }
 
-} // namespace damn::core
-
-
-namespace damn::core
-{
 inline void GraphWorkers::start(std::size_t const threads)
 {
     {
@@ -693,7 +688,6 @@ void WorkGraph<dim, Allocator_t>::run(auto&& fn)
     if (state.error)
         std::rethrow_exception(state.error);
 }
-
 } // namespace damn::core
 
 #endif /* DAMN_CORE_EXEC_WORK_GRAPH_HPP */

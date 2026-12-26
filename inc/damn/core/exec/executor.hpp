@@ -224,13 +224,6 @@ struct Executor::RunState
     std::exception_ptr error{};
 };
 
-} // namespace damn::core
-
-namespace damn::core
-{
-
-
-
 inline TaskGraph::Id TaskGraph::add(std::function<void()> fn, TaskSpec const spec)
 {
     if (spec.runs == Runs::poll)
@@ -627,7 +620,6 @@ inline void Executor::work_(std::size_t const g)
         lock.lock();
     }
 }
-
 } // namespace damn::core
 
 #endif // DAMN_CORE_EXEC_EXECUTOR_HPP

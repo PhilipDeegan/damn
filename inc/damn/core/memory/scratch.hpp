@@ -18,33 +18,34 @@
 #include <span>
 #include <utility>
 
+namespace damn::core::detail
+{
+// a thread's buffers of one type, a stack: a holder takes the next, gives it back on scope
+//  exit (a deque: a slot stays put as nested ones are added)
+template<typename Kept>
+struct ScratchSlots
+{
+    std::deque<Kept> slots;
+    std::size_t depth = 0;
+
+    static ScratchSlots& mine()
+    {
+        thread_local ScratchSlots s;
+        return s;
+    }
+    Kept& take()
+    {
+        if (slots.size() <= depth)
+            slots.emplace_back();
+        return slots[depth++];
+    }
+    void give() { --depth; }
+};
+} // namespace damn::core::detail
+
+
 namespace damn::core
 {
-namespace detail
-{
-    // a thread's buffers of one type, a stack: a holder takes the next, gives it back on scope
-    //  exit (a deque: a slot stays put as nested ones are added)
-    template<typename Kept>
-    struct ScratchSlots
-    {
-        std::deque<Kept> slots;
-        std::size_t depth = 0;
-
-        static ScratchSlots& mine()
-        {
-            thread_local ScratchSlots s;
-            return s;
-        }
-        Kept& take()
-        {
-            if (slots.size() <= depth)
-                slots.emplace_back();
-            return slots[depth++];
-        }
-        void give() { --depth; }
-    };
-} // namespace detail
-
 template<typename T, auto alloc_mode = AllocatorMode::CPU>
 class Scratch
 {
@@ -120,7 +121,6 @@ public:
 private:
     Kept& kept;
 };
-
 } // namespace damn::core
 
 #endif // DAMN_CORE_MEMORY_SCRATCH_HPP

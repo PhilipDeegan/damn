@@ -8,6 +8,7 @@
 #include <array>
 #include <cstddef>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -212,6 +213,29 @@ TEST(TimeRefinementSubsteps, theTimeRatioWithoutNextDt)
         EXPECT_EQ(step.last, k == 3);
     }
     EXPECT_TRUE(s.steps[0][0].first and s.steps[0][0].last);
+}
+
+// a level's own time ratio (time_ratios[ln]), the others time_ratio's: level 1 in 2 per level 0
+//  step (e.g. ideal MHD levels: r), level 2 in 4 per level 1 step (whistlers: r^2)
+TEST(TimeRefinementSubsteps, aTimeRatioPerLevel)
+{
+    Steps s;
+    TimeRefinement<1> stepping{{.time_ratio = 4, .time_ratios = {0, 2}}};
+    stepping.advance(levels(3), s, 0., 1.);
+    ASSERT_EQ(s.steps[1].size(), 2u);
+    EXPECT_EQ(times(s.steps[1]), (std::vector{0., .5, 1.}));
+    ASSERT_EQ(s.steps[2].size(), 2u * 4);
+    EXPECT_EQ(s.steps[2][0].dt, .125);
+
+    Steps both;
+    TimeRefinement<1> each{{.time_ratios = {0, 2, 3}}}; // the refinement ratio left unused
+    each.advance(levels(3), both, 0., 1.);
+    EXPECT_EQ(both.steps[1].size(), 2u);
+    EXPECT_EQ(both.steps[2].size(), 2u * 3);
+
+    Steps bad;
+    TimeRefinement<1> below{{.time_ratios = {0, -1}}};
+    EXPECT_THROW(below.advance(levels(2), bad, 0., 1.), std::runtime_error);
 }
 
 TEST(TimeRefinementSubsteps, aBoundSetsTheCount)

@@ -21,16 +21,17 @@
 #include <cstddef>
 #include <utility>
 
+namespace damn::amr::detail
+{
+struct AnyItem
+{
+    void operator()(auto const&) const {}
+};
+} // namespace damn::amr::detail
+
+
 namespace damn::amr
 {
-namespace detail
-{
-    struct AnyItem
-    {
-        void operator()(auto const&) const {}
-    };
-} // namespace detail
-
 template<typename R, std::size_t dim>
 concept CellItemData = requires(R& r, R const& cr, core::Box<int, dim> const& box,
                                 core::Point<int, dim> const& shift) {
@@ -41,7 +42,6 @@ concept CellItemData = requires(R& r, R const& cr, core::Box<int, dim> const& bo
     { cell(std::declval<typename R::value_type const&>()) } -> std::same_as<core::Point<int, dim>>;
     append(r, std::declval<typename R::value_type const&>(), shift);
 };
-
 } // namespace damn::amr
 
 #endif // DAMN_AMR_CELL_ITEM_DATA_HPP

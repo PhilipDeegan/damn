@@ -62,8 +62,25 @@ without scanning them; a nested `wait` takes over any it shares with an outer on
 executor goes), at most `tasks` of them (runs of consecutive `k`), the driving thread running
 `meanwhile()` (receiving messages) and then waiting. With none installed, inside a task (not the
 driving thread) or `n < 2`: `meanwhile()` then `fn(k)` in order. Loops over patches or pieces call
-it once, whoever runs them: damn's refine (a fine patch a `k`), coarsen and local copies (a
-destination a `k`, its pieces in plan order: corners overlap) (`fanOutRunsEachOnce`).
+it once, whoever runs them: damn's refine (a fine patch a `k`), coarsen (a group of pieces a `k`:
+those writing a coarse point in common, such as a primal value on two fine patches' shared edge,
+in plan order) and local copies (a destination a `k`, its pieces in plan order: corners overlap)
+(`fanOutRunsEachOnce`).
+
+Without an executor, `fan_out_to()`'s `run` can take the same runs instead (after `meanwhile()`):
+`run(n, task)` runs `task(t)` for every `t < n` and returns once they have, rethrowing a task's
+exception. `ThreadPool::fan_out_run` is one, on the thread pools (`patch_exec`: a run a task on the
+first free thread; every one runs, the first exception rethrown after). Where the pools cannot take
+them it runs them in order on the calling thread, and stops at the first exception: in one of the
+pools' own tasks (`ThreadPool::in_task()`) or on any pool's thread (a task submitted to a pool
+directly: waiting on the pools would wait on itself), within a `patch_exec` or `tile_exec` on this
+thread (its `make_view` or hooks: `patch_exec` does not nest), or with one thread in all
+(`fanOutRunsOnThePools`, `fanOutInlineWithinADispatch`).
+
+`amr::allocate_concurrently(level, rank, make)` (`amr/level_data.hpp`) makes a level's patch data
+this way: `data[i] = make(i, patches[i])` as `fan_out`'s tasks, the prototype
+`make(npos, Patch{})`; `make` may share only what it reads (`allocatesConcurrentlyTheSameData`).
+`MemoryMonitoring`'s counts, which particle arrays update as they are made, take a lock.
 
 ## Granularity
 

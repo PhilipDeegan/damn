@@ -20,7 +20,6 @@
 
 namespace damn::amr
 {
-
 // one step of a level, for hooks.advance / hooks.next_dt
 struct Step
 {
@@ -42,39 +41,47 @@ struct TimeRefinementState
 
 struct TimeRefinementOptions
 {
-    int time_ratio = 0;        // a finer level's default dt: the coarser one's over this (0:
-                               //  the refinement ratio; ratio^2 for dt ~ dx^2)
+    int time_ratio = 0; // a finer level's default dt: the coarser one's over this (0:
+                        //  the refinement ratio; ratio^2 for dt ~ dx^2)
+    // per level ln (from 1; level 0's unread): its own, in place of time_ratio (0, or past the
+    //  end: time_ratio's), e.g. r between ideal MHD levels, r^2 where whistlers are
+    std::vector<int> time_ratios{};
     int regrid_interval = 1;   // a refinable level's substeps: a multiple of this
     double grow_dt      = 1e3; // dt_max grows by at most this factor per step (SAMRAI's 1)
 };
+} // namespace damn::amr
 
-namespace detail
+
+namespace damn::amr::detail
 {
-    void advance_hook(auto& hooks, int const ln, Step const& step)
-        requires requires { hooks.advance(ln, step); }
-    {
-        hooks.advance(ln, step);
-    }
-    void advance_hook(auto& hooks, int const ln, Step const& step)
-        requires(!requires { hooks.advance(ln, step); })
-    {
-        hooks.advance(ln, step.t, step.dt);
-    }
+void advance_hook(auto& hooks, int const ln, Step const& step)
+    requires requires { hooks.advance(ln, step); }
+{
+    hooks.advance(ln, step);
+}
+void advance_hook(auto& hooks, int const ln, Step const& step)
+    requires(!requires { hooks.advance(ln, step); })
+{
+    hooks.advance(ln, step.t, step.dt);
+}
 
-    double next_dt_hook(auto& hooks, int const ln, Step const& step,
-                        [[maybe_unused]] int const time_ratio)
-        requires requires {
-            { hooks.next_dt(ln, step) } -> std::convertible_to<double>;
-        }
-    {
-        return hooks.next_dt(ln, step);
+double next_dt_hook(auto& hooks, int const ln, Step const& step,
+                    [[maybe_unused]] int const time_ratio)
+    requires requires {
+        { hooks.next_dt(ln, step) } -> std::convertible_to<double>;
     }
-    double next_dt_hook(auto&, int const ln, Step const& step, int const time_ratio)
-    {
-        return ln == 0 ? step.dt : step.coarse_dt / time_ratio;
-    }
-} // namespace detail
+{
+    return hooks.next_dt(ln, step);
+}
+double next_dt_hook(auto&, int const ln, Step const& step, int const time_ratio)
+{
+    return ln == 0 ? step.dt : step.coarse_dt / time_ratio;
+}
+} // namespace damn::amr::detail
 
+
+namespace damn::amr
+{
 template<std::size_t dim>
 class TimeRefinement
 {
@@ -104,6 +111,9 @@ public:
     void advance(Hierarchy<dim, Lattice> const& h, auto& hooks, double const t, double const dt)
     {
         ratio_ = options_.time_ratio > 0 ? options_.time_ratio : h.ratio;
+        for (auto const r : options_.time_ratios)
+            if (r < 0)
+                throw std::runtime_error("damn::amr::TimeRefinement: a time ratio below 0");
         if (levels_.size() < static_cast<std::size_t>(mkn::kul::max_of(h.max_levels, 1)))
             levels_.resize(static_cast<std::size_t>(mkn::kul::max_of(h.max_levels, 1)));
         auto& l0         = levels_[0];
@@ -126,9 +136,18 @@ private:
 
     TimeRefinementOptions options_;
     std::vector<LevelState> levels_;
-    int ratio_            = 2;
+    int ratio_            = 2; // time_ratio's, or the refinement ratio
     int last_finest_      = 0; // the finest level before the last regrid (SAMRAI's)
     bool level0_advanced_ = false;
+
+    // level ln's dt ratio to its coarser level's: its time_ratios entry, else ratio_
+    int ratio_of_(int const ln) const
+    {
+        auto const l = static_cast<std::size_t>(ln);
+        return l < options_.time_ratios.size() and options_.time_ratios[l] > 0
+                   ? options_.time_ratios[l]
+                   : ratio_;
+    }
 
     template<typename Lattice>
     static bool can_be_refined_(Hierarchy<dim, Lattice> const& h, int const ln)
@@ -198,7 +217,7 @@ private:
             time_remaining     = end_time - l.sim_time;
             if (last_finest_ < ln) // new since the last regrid: bounded by the coarser level
             {
-                l.dt_max = mkn::kul::min_of(coarse.dt_actual, coarse.dt_actual / ratio_);
+                l.dt_max = mkn::kul::min_of(coarse.dt_actual, coarse.dt_actual / ratio_of_(ln));
                 if (can_be_refined_(h, ln))
                     l.dt_max = mkn::kul::min_of(
                         l.dt_max,
@@ -230,7 +249,7 @@ private:
                 hooks.prepare_step(ln, step.t);
 
             detail::advance_hook(hooks, ln, step);
-            double const dt_new = detail::next_dt_hook(hooks, ln, step, ratio_);
+            double const dt_new = detail::next_dt_hook(hooks, ln, step, ratio_of_(ln));
 
             if constexpr (requires { hooks.last_step(ln); })
                 if (ln > 0 and last)
@@ -270,7 +289,6 @@ void advance(Hierarchy<dim, Lattice> const& h, auto& hooks, double const t, doub
     TimeRefinement<dim> stepping{{.time_ratio = time_ratio}};
     stepping.advance(h, hooks, t, dt);
 }
-
 } // namespace damn::amr
 
 #endif // DAMN_AMR_TIME_REFINEMENT_HPP

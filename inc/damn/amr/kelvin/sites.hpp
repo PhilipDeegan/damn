@@ -68,11 +68,6 @@ struct KeyBox
     void check() const; // throws if a periodic direction cuts a cell
 };
 
-} // namespace damn::amr::kelvin
-
-
-namespace damn::amr::kelvin
-{
 constexpr int body_offset(Site const site)
 {
     return site == Site::body ? 1 : 0;
@@ -185,7 +180,6 @@ void KeyBox<dim>::check() const
                                      "whole cells (lower even, upper odd)");
     }
 }
-
 } // namespace damn::amr::kelvin
 
 #endif // DAMN_AMR_KELVIN_SITES_HPP

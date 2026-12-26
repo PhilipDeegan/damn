@@ -110,13 +110,14 @@ struct LevelPlan
     std::shared_ptr<void> device_fields{}; // device_field_refine.hpp's table (GPU builds), kept
     // the work fanned out (core::fan_out), on first use: refine, per local fine patch with
     //  targets its targets and local pieces (plan order: a patch's resources written by its task
-    //  only); coarsen, the local pieces
+    //  only); coarsen, the local pieces in groups, those writing a coarse point in common in one
+    //  (plan order: the same values as one thread's)
     struct FineWork
     {
         std::vector<std::size_t> targets{}, pieces{};
     };
     std::vector<FineWork> by_fine{};
-    std::vector<std::size_t> local_pieces{};
+    std::vector<std::vector<std::size_t>> by_coarse{};
     bool work_built = false;
 };
 
@@ -141,21 +142,25 @@ struct LevelMap
     std::vector<core::Point<int, dim>> coarse_shifts{}; // the coarse level's, likewise
     std::map<PlanKey, std::unique_ptr<LevelPlan<dim>>, std::less<>> plans{};
 };
+} // namespace damn::amr
 
 
-namespace detail
+namespace damn::amr::detail
 {
-    // local patch id -> its LevelData index
-    template<std::size_t dim>
-    MKN_KUL_FN_SIG_RET std::map<std::uint32_t, std::size_t>
-    local_indices(std::vector<Patch<dim>> const& local);
+// local patch id -> its LevelData index
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET std::map<std::uint32_t, std::size_t>
+local_indices(std::vector<Patch<dim>> const& local);
 
-    // the shifts with the unshifted image first
-    template<std::size_t dim>
-    MKN_KUL_FN_SIG_RET std::vector<core::Point<int, dim>>
-    with_no_shift(std::vector<core::Point<int, dim>> s);
-} // namespace detail
+// the shifts with the unshifted image first
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET std::vector<core::Point<int, dim>>
+with_no_shift(std::vector<core::Point<int, dim>> s);
+} // namespace damn::amr::detail
 
+
+namespace damn::amr
+{
 template<std::size_t dim>
 std::map<std::uint32_t, std::size_t> detail::local_indices(std::vector<Patch<dim>> const& local)
 {
@@ -261,7 +266,6 @@ MKN_KUL_FN_SIG_RET bool is_current(LevelMap<dim> const& map, Hierarchy<dim, Latt
     return level_exists(h, map.fine) and h.levels[map.coarse].patches == map.coarse_built_on
            and h.levels[map.fine].patches == map.fine_built_on;
 }
-
 } // namespace damn::amr
 
 #endif // DAMN_AMR_LEVEL_MAP_HPP

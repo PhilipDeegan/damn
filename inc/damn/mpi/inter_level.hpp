@@ -29,61 +29,65 @@
 namespace damn::mpi
 {
 inline constexpr int inter_level_tag = 0xdc; // copy_tag, regrid_tag: each transfer its own
+} // namespace damn::mpi
 
-namespace detail
+
+namespace damn::mpi::detail
 {
-    // the plan's per peer buffers sent, into sends (one request per peer)
-    inline void send_all(std::map<int, std::vector<std::byte>>& sent, comm::Comm const& comm,
-                         core::Scratch<comm::Request>& sends)
-    {
-        std::size_t at = 0;
-        for (auto& [peer, buffer] : sent)
-            sends[at++] = comm::send(buffer, peer, inter_level_tag, comm);
-    }
+// the plan's per peer buffers sent, into sends (one request per peer)
+inline void send_all(std::map<int, std::vector<std::byte>>& sent, comm::Comm const& comm,
+                     core::Scratch<comm::Request>& sends)
+{
+    std::size_t at = 0;
+    for (auto& [peer, buffer] : sent)
+        sends[at++] = comm::send(buffer, peer, inter_level_tag, comm);
+}
 
-    // fn() with sends posted: they are done before it returns or throws (their buffers are the
-    //  plan's, reused)
-    inline void while_sending(core::Scratch<comm::Request>& sends, auto&& fn)
+// fn() with sends posted: they are done before it returns or throws (their buffers are the
+//  plan's, reused)
+inline void while_sending(core::Scratch<comm::Request>& sends, auto&& fn)
+{
+    try
     {
-        try
-        {
-            fn();
-        }
-        catch (...)
-        {
-            comm::wait_all(sends);
-            throw;
-        }
+        fn();
+    }
+    catch (...)
+    {
         comm::wait_all(sends);
+        throw;
     }
+    comm::wait_all(sends);
+}
 
-    // per peer (the plan's from): its message received
-    template<std::size_t dim>
-    void receive_messages(amr::LevelPlan<dim>& plan, comm::Comm const& comm)
+// per peer (the plan's from): its message received
+template<std::size_t dim>
+void receive_messages(amr::LevelPlan<dim>& plan, comm::Comm const& comm)
+{
+    DAMN_LOG_SCOPE(2, "damn::mpi::inter_level::wait"); // for the peers' messages
+    for (auto const& [peer, _] : plan.from)
+        comm::receive_message(peer, inter_level_tag, plan.received[peer], comm);
+}
+
+// per peer (the plan's from, received): unpack(piece, at) for its pieces in plan order
+template<std::size_t dim>
+void unpack_received(amr::LevelPlan<dim>& plan, auto&& unpack)
+{
+    for (auto const& [peer, indices] : plan.from)
     {
-        DAMN_LOG_SCOPE(2, "damn::mpi::inter_level::wait"); // for the peers' messages
-        for (auto const& [peer, _] : plan.from)
-            comm::receive_message(peer, inter_level_tag, plan.received[peer], comm);
+        auto& buffer        = plan.received[peer];
+        std::byte const* at = buffer.data();
+        for (auto const i : indices)
+            unpack(plan.pieces[i], at);
+        if (at != buffer.data() + buffer.size())
+            throw std::runtime_error("damn::mpi::inter_level: rank " + std::to_string(peer)
+                                     + "'s message does not match this rank's plan");
     }
-
-    // per peer (the plan's from, received): unpack(piece, at) for its pieces in plan order
-    template<std::size_t dim>
-    void unpack_received(amr::LevelPlan<dim>& plan, auto&& unpack)
-    {
-        for (auto const& [peer, indices] : plan.from)
-        {
-            auto& buffer        = plan.received[peer];
-            std::byte const* at = buffer.data();
-            for (auto const i : indices)
-                unpack(plan.pieces[i], at);
-            if (at != buffer.data() + buffer.size())
-                throw std::runtime_error("damn::mpi::inter_level: rank " + std::to_string(peer)
-                                         + "'s message does not match this rank's plan");
-        }
-    }
-} // namespace detail
+}
+} // namespace damn::mpi::detail
 
 
+namespace damn::mpi
+{
 // access: amr::by_name, or accessors one per pair
 template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD>
     requires amr::LevelDataLike<FineLD>
@@ -170,12 +174,13 @@ void coarsen(auto op, amr::LevelMap<dim>& map, std::vector<amr::LevelPair> const
     //  after (into the same coarse patches)
     detail::while_sending(sends, [&] {
         std::ignore        = amr::detail::fan_out_work(plan);
-        auto const& pieces = plan.local_pieces;
+        auto const& groups = plan.by_coarse;
         core::fan_out(
-            pieces.size(),
+            groups.size(),
             [&](std::size_t const k) {
-                amr::detail::coarsen_local(plan, plan.pieces[pieces[k]], access, fine_ld, coarse_ld,
-                                           op);
+                for (auto const i : groups[k])
+                    amr::detail::coarsen_local(plan, plan.pieces[i], access, fine_ld, coarse_ld,
+                                               op);
             },
             [&] { detail::receive_messages(plan, comm); });
         detail::unpack_received(plan, [&](auto const& piece, auto& at) {
@@ -191,7 +196,6 @@ void coarsen(auto op, amr::LevelMap<dim>& map, std::vector<amr::LevelPair> const
 {
     coarsen(op, map, pairs, amr::by_name, fine_ld, coarse_ld, comm);
 }
-
 } // namespace damn::mpi
 
 #endif // DAMN_MPI_INTER_LEVEL_HPP

@@ -37,6 +37,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
@@ -71,111 +72,120 @@ struct BoxValues
         return data[index(p)];
     }
 };
+} // namespace damn::amr
 
 
-namespace detail
+namespace damn::amr::detail
 {
-    // (1 - alpha) a + alpha b: arithmetic values, or arrays of them element by element
-    template<typename T>
-    MKN_KUL_FN_SIG_RET T interpolate(T const& a, T const& b, double alpha);
-    // doubles: the host's and the device's (device_field_refine.hpp), rounded alike
-    MKN_KUL_FN_SIG_RET double interpolate(double a, double b, double alpha) DAMN_ALL;
-    template<typename T, std::size_t N>
-    MKN_KUL_FN_SIG_RET std::array<T, N> interpolate(std::array<T, N> const& a,
-                                                    std::array<T, N> const& b, double alpha);
+// (1 - alpha) a + alpha b: arithmetic values, or arrays of them element by element
+template<typename T>
+MKN_KUL_FN_SIG_RET T interpolate(T const& a, T const& b, double alpha);
+// doubles: the host's and the device's (device_field_refine.hpp), rounded alike
+MKN_KUL_FN_SIG_RET double interpolate(double a, double b, double alpha) DAMN_ALL;
+template<typename T, std::size_t N>
+MKN_KUL_FN_SIG_RET std::array<T, N> interpolate(std::array<T, N> const& a,
+                                                std::array<T, N> const& b, double alpha);
 
-    // a pair's side: the coarse resource, the coarse one at the step's end, the fine one
-    enum class Side : std::uint8_t { coarse, coarse_new, fine };
+// a pair's side: the coarse resource, the coarse one at the step's end, the fine one
+enum class Side : std::uint8_t { coarse, coarse_new, fine };
 
-    // fn(pair i's resource of side on data), as access reaches it: false if none (by name)
-    template<Side side, typename Data, typename Fn>
-    bool with_side(ByName, Data& data, LevelPair const& pair, std::size_t i, Fn&& fn);
-    template<Side side, typename Access, typename Data, typename Fn>
-        requires(!std::is_same_v<Access, ByName>)
-    bool with_side(Access const& access, Data& data, LevelPair const& pair, std::size_t i, Fn&& fn);
+// fn(pair i's resource of side on data), as access reaches it: false if none (by name)
+template<Side side, typename Data, typename Fn>
+bool with_side(ByName, Data& data, LevelPair const& pair, std::size_t i, Fn&& fn);
+template<Side side, typename Access, typename Data, typename Fn>
+    requires(!std::is_same_v<Access, ByName>)
+bool with_side(Access const& access, Data& data, LevelPair const& pair, std::size_t i, Fn&& fn);
 
-    // items: CellItemData, else BoxData
-    template<std::size_t dim, bool items, typename CoarseLD, typename FineLD, typename Fn>
-    void with_any_resource(CoarseLD& coarse_ld, FineLD& fine_ld, std::string const& name, Fn&& fn);
+// items: CellItemData, else BoxData
+template<std::size_t dim, bool items, typename CoarseLD, typename FineLD, typename Fn>
+void with_any_resource(CoarseLD& coarse_ld, FineLD& fine_ld, std::string const& name, Fn&& fn);
 
-    // a level's patch images' boxes for a resource (domain_box, ghost_box), in level order then
-    //  shift order: computed once a plan pair, not per patch pair
-    template<std::size_t dim>
-    struct ImageBoxes
-    {
-        std::vector<core::Box<int, dim>> domain{}, ghost{};
-    };
-    template<std::size_t dim>
-    MKN_KUL_FN_SIG_RET ImageBoxes<dim> image_boxes(std::vector<Patch<dim>> const& patches,
-                                                   std::vector<core::Point<int, dim>> const& shifts,
-                                                   auto const& res);
-    template<std::size_t dim>
-    MKN_KUL_FN_SIG_RET std::vector<core::Box<int, dim>>
-    fine_boxes(LevelRegion region, Patch<dim> const& f, auto const& res,
-               ImageBoxes<dim> const& fines);
+// a level's patch images' boxes for a resource (domain_box, ghost_box), in level order then
+//  shift order: computed once a plan pair, not per patch pair
+template<std::size_t dim>
+struct ImageBoxes
+{
+    std::vector<core::Box<int, dim>> domain{}, ghost{};
+};
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET ImageBoxes<dim> image_boxes(std::vector<Patch<dim>> const& patches,
+                                               std::vector<core::Point<int, dim>> const& shifts,
+                                               auto const& res);
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET std::vector<core::Box<int, dim>>
+fine_boxes(LevelRegion region, Patch<dim> const& f, auto const& res, ImageBoxes<dim> const& fines);
 
-    // refine: coarse points past the coarse level's domains, from coarse patches' ghosts
-    template<std::size_t dim>
-    MKN_KUL_FN_SIG_RET std::vector<std::pair<Link<dim>, core::Box<int, dim>>>
-    coarse_ghost_sources(LevelMap<dim> const& map, Patch<dim> const& f,
-                         core::Box<int, dim> const& coarse_box, std::vector<Link<dim>> const& links,
-                         ImageBoxes<dim> const& coarses);
+// refine: coarse points past the coarse level's domains, from coarse patches' ghosts
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET std::vector<std::pair<Link<dim>, core::Box<int, dim>>>
+coarse_ghost_sources(LevelMap<dim> const& map, Patch<dim> const& f,
+                     core::Box<int, dim> const& coarse_box, std::vector<Link<dim>> const& links,
+                     ImageBoxes<dim> const& coarses);
 
-    template<std::size_t dim>
-    MKN_KUL_FN_SIG_RET std::size_t aligned(std::size_t bytes);
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET std::size_t aligned(std::size_t bytes);
 
-    template<std::size_t dim, typename CoarseLD, typename FineLD>
-    MKN_KUL_FN_SIG_RET std::unique_ptr<LevelPlan<dim>>
-    level_plan(LevelRegion region, int stencil, LevelMap<dim> const& map, CoarseLD& coarse_ld,
-               FineLD& fine_ld, std::vector<LevelPair> const& pairs);
+template<std::size_t dim, typename CoarseLD, typename FineLD>
+MKN_KUL_FN_SIG_RET std::unique_ptr<LevelPlan<dim>>
+level_plan(LevelRegion region, int stencil, LevelMap<dim> const& map, CoarseLD& coarse_ld,
+           FineLD& fine_ld, std::vector<LevelPair> const& pairs);
 
-    template<std::size_t dim>
-    MKN_KUL_FN_SIG_RET bool coarse_is_local(LevelPiece<dim> const& piece);
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET bool coarse_is_local(LevelPiece<dim> const& piece);
 
-    template<std::size_t dim>
-    MKN_KUL_FN_SIG_RET bool fine_is_local(LevelPlan<dim> const& plan, LevelPiece<dim> const& piece);
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET bool fine_is_local(LevelPlan<dim> const& plan, LevelPiece<dim> const& piece);
 
-    template<std::size_t dim>
-    void check_local(LevelPlan<dim> const& plan);
+template<std::size_t dim>
+void check_local(LevelPlan<dim> const& plan);
 
-    // plan.from: refine, my fine targets' pieces of other ranks' coarse patches; coarsen, my
-    //  coarse patches' pieces of other ranks' fine patches
-    template<std::size_t dim>
-    void plan_from(LevelPlan<dim>& plan);
+// plan.from: refine, my fine targets' pieces of other ranks' coarse patches; coarsen, my
+//  coarse patches' pieces of other ranks' fine patches
+template<std::size_t dim>
+void plan_from(LevelPlan<dim>& plan);
 
-    // refine: the plan's item pieces done on the device (device_refine.hpp, GPU builds; none
-    //  otherwise), per plan piece whether it was
-    template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD, typename Op>
-    std::vector<bool> const& refine_items_on_device(LevelPlan<dim>& plan, Access const& access,
-                                                    CoarseLD& coarse_ld, FineLD& fine_ld, Op& op);
+// refine: the plan's item pieces done on the device (device_refine.hpp, GPU builds; none
+//  otherwise), per plan piece whether it was
+template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD, typename Op>
+std::vector<bool> const& refine_items_on_device(LevelPlan<dim>& plan, Access const& access,
+                                                CoarseLD& coarse_ld, FineLD& fine_ld, Op& op);
 
-    // refine: the whole plan's fields done on the device (device_field_refine.hpp, GPU builds),
-    //  false (nothing done) if it cannot take them all
-    template<std::size_t dim, typename Op, typename Access, typename CoarseLD, typename FineLD>
-    bool refine_fields_on_device(Op& op, LevelPlan<dim>& plan, Access const& access,
-                                 CoarseLD& coarse_ld, FineLD& fine_ld, double alpha);
-    // the plan's fanned out work (LevelPlan::by_fine, local_pieces), built on first use
-    template<std::size_t dim>
-    std::vector<typename LevelPlan<dim>::FineWork> const& fan_out_work(LevelPlan<dim>& plan);
-    // a calling thread's bytes of a local piece, kept
-    MKN_KUL_FN_SIG_RET std::vector<std::byte>& piece_bytes();
-    // refine, a fine patch's: its targets' scratch cleared, then its local pieces but those on
-    //  the device
-    template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD>
-    void refine_local(LevelPlan<dim>& plan, typename LevelPlan<dim>::FineWork const& work,
-                      std::vector<bool> const& on_device, Access const& access, CoarseLD& coarse_ld,
-                      FineLD& fine_ld, auto& op, double alpha);
-    // refine, a fine patch's after every piece: its item targets settled, its fields refined
-    template<std::size_t dim, typename Access, typename FineLD>
-    void refined(LevelPlan<dim>& plan, typename LevelPlan<dim>::FineWork const& work,
-                 Access const& access, FineLD& fine_ld, auto& op);
-    // coarsen: a piece with both sides here
-    template<std::size_t dim, typename Access, typename FineLD, typename CoarseLD>
-    void coarsen_local(LevelPlan<dim> const& plan, LevelPiece<dim> const& piece,
-                       Access const& access, FineLD& fine_ld, CoarseLD& coarse_ld, auto& op);
-} // namespace detail
+// refine: the whole plan's fields done on the device (device_field_refine.hpp, GPU builds),
+//  false (nothing done) if it cannot take them all
+template<std::size_t dim, typename Op, typename Access, typename CoarseLD, typename FineLD>
+bool refine_fields_on_device(Op& op, LevelPlan<dim>& plan, Access const& access,
+                             CoarseLD& coarse_ld, FineLD& fine_ld, double alpha);
+// the plan's fanned out work (LevelPlan::by_fine, by_coarse), built on first use
+template<std::size_t dim>
+std::vector<typename LevelPlan<dim>::FineWork> const& fan_out_work(LevelPlan<dim>& plan);
+// coarsen's local pieces (indices in plan.pieces, plan order) grouped: a coarse patch's
+//  resource's pieces whose points meet in one group (connected: a writes a point b writes, b one
+//  c writes), groups by their first piece. A resource is a pair's coarse name: accessors must
+//  not give two names the same storage (doc/amr/inter_level.md)
+template<std::size_t dim>
+std::vector<std::vector<std::size_t>> coarsened_groups(LevelPlan<dim> const& plan,
+                                                       std::vector<std::size_t> const& local);
+// a calling thread's bytes of a local piece, kept
+MKN_KUL_FN_SIG_RET std::vector<std::byte>& piece_bytes();
+// refine, a fine patch's: its targets' scratch cleared, then its local pieces but those on
+//  the device
+template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD>
+void refine_local(LevelPlan<dim>& plan, typename LevelPlan<dim>::FineWork const& work,
+                  std::vector<bool> const& on_device, Access const& access, CoarseLD& coarse_ld,
+                  FineLD& fine_ld, auto& op, double alpha);
+// refine, a fine patch's after every piece: its item targets settled, its fields refined
+template<std::size_t dim, typename Access, typename FineLD>
+void refined(LevelPlan<dim>& plan, typename LevelPlan<dim>::FineWork const& work,
+             Access const& access, FineLD& fine_ld, auto& op);
+// coarsen: a piece with both sides here
+template<std::size_t dim, typename Access, typename FineLD, typename CoarseLD>
+void coarsen_local(LevelPlan<dim> const& plan, LevelPiece<dim> const& piece, Access const& access,
+                   FineLD& fine_ld, CoarseLD& coarse_ld, auto& op);
+} // namespace damn::amr::detail
 
 
+namespace damn::amr
+{
 // made on first use, kept in the LevelMap
 template<std::size_t dim, typename CoarseLD, typename FineLD>
 LevelPlan<dim>& level_plan_for(LevelRegion const region, int const stencil, LevelMap<dim>& map,
@@ -563,10 +573,11 @@ void coarsen(auto op, LevelMap<dim>& map, std::vector<LevelPair> const& pairs, A
     auto& plan = level_plan_for(LevelRegion::Coarsened, 0, map, pairs, coarse_ld, fine_ld);
     detail::check_local(plan);
 
-    std::ignore        = detail::fan_out_work(plan); // the local pieces built
-    auto const& pieces = plan.local_pieces;
-    core::fan_out(pieces.size(), [&](std::size_t const k) {
-        detail::coarsen_local(plan, plan.pieces[pieces[k]], access, fine_ld, coarse_ld, op);
+    std::ignore        = detail::fan_out_work(plan); // the local pieces grouped
+    auto const& groups = plan.by_coarse;
+    core::fan_out(groups.size(), [&](std::size_t const k) {
+        for (auto const i : groups[k])
+            detail::coarsen_local(plan, plan.pieces[i], access, fine_ld, coarse_ld, op);
     });
 }
 
@@ -577,128 +588,186 @@ void coarsen(auto op, LevelMap<dim>& map, std::vector<LevelPair> const& pairs, F
 {
     coarsen(op, map, pairs, by_name, fine_ld, coarse_ld);
 }
+} // namespace damn::amr
 
 
 // ---------------------------------------------------------------- detail
-
-namespace detail
+namespace damn::amr::detail
 {
-    template<std::size_t dim>
-    std::vector<typename LevelPlan<dim>::FineWork> const& fan_out_work(LevelPlan<dim>& plan)
-    {
-        if (plan.work_built)
-            return plan.by_fine;
-        std::vector<std::size_t> at; // fine_local -> by_fine index + 1
-        for (std::size_t t = 0; t < plan.targets.size(); ++t)
-            if (auto const f = plan.targets[t].fine_local; f != not_local)
-            {
-                if (at.size() <= f)
-                    at.resize(f + 1, 0);
-                if (at[f] == 0)
-                {
-                    plan.by_fine.emplace_back();
-                    at[f] = plan.by_fine.size();
-                }
-                plan.by_fine[at[f] - 1].targets.push_back(t);
-            }
-        for (std::size_t i = 0; i < plan.pieces.size(); ++i)
-        {
-            auto const& piece = plan.pieces[i];
-            if (!coarse_is_local(piece) or !fine_is_local(plan, piece))
-                continue;
-            plan.local_pieces.push_back(i);
-            if (plan.region != LevelRegion::Coarsened)
-                plan.by_fine[at[plan.targets[piece.target].fine_local] - 1].pieces.push_back(i);
-        }
-        plan.work_built = true;
+template<std::size_t dim>
+std::vector<typename LevelPlan<dim>::FineWork> const& fan_out_work(LevelPlan<dim>& plan)
+{
+    if (plan.work_built)
         return plan.by_fine;
-    }
-
-    inline std::vector<std::byte>& piece_bytes()
-    {
-        static thread_local std::vector<std::byte> bytes;
-        return bytes;
-    }
-
-    template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD>
-    void refine_local(LevelPlan<dim>& plan, typename LevelPlan<dim>::FineWork const& work,
-                      std::vector<bool> const& on_device, Access const& access, CoarseLD& coarse_ld,
-                      FineLD& fine_ld, auto& op, double const alpha)
-    {
-        for (auto const t : work.targets)
-            clear_scratch(plan, plan.targets[t], access, fine_ld);
-        auto& bytes = piece_bytes();
-        for (auto const i : work.pieces)
+    std::vector<std::size_t> at; // fine_local -> by_fine index + 1
+    for (std::size_t t = 0; t < plan.targets.size(); ++t)
+        if (auto const f = plan.targets[t].fine_local; f != not_local)
         {
-            if (i < on_device.size() and on_device[i])
-                continue;
-            bytes.clear();
-            pack_coarse_piece(plan, plan.pieces[i], access, coarse_ld, alpha, bytes);
-            std::byte const* at = bytes.data();
-            unpack_coarse_piece(plan, plan.pieces[i], access, fine_ld, op, at);
+            if (at.size() <= f)
+                at.resize(f + 1, 0);
+            if (at[f] == 0)
+            {
+                plan.by_fine.emplace_back();
+                at[f] = plan.by_fine.size();
+            }
+            plan.by_fine[at[f] - 1].targets.push_back(t);
         }
-    }
-
-    template<std::size_t dim, typename Access, typename FineLD>
-    void refined(LevelPlan<dim>& plan, typename LevelPlan<dim>::FineWork const& work,
-                 Access const& access, FineLD& fine_ld, auto& op)
+    std::vector<std::size_t> local; // coarsen's
+    for (std::size_t i = 0; i < plan.pieces.size(); ++i)
     {
-        for (auto const t : work.targets)
-            refined_items(plan, plan.targets[t], access, fine_ld);
-        for (auto const t : work.targets)
-            refine_fields(plan, plan.targets[t], access, fine_ld, op);
+        auto const& piece = plan.pieces[i];
+        if (!coarse_is_local(piece) or !fine_is_local(plan, piece))
+            continue;
+        if (plan.region == LevelRegion::Coarsened)
+            local.push_back(i);
+        else
+            plan.by_fine[at[plan.targets[piece.target].fine_local] - 1].pieces.push_back(i);
     }
+    if (plan.region == LevelRegion::Coarsened)
+        plan.by_coarse = coarsened_groups(plan, local);
+    plan.work_built = true;
+    return plan.by_fine;
+}
 
-    template<std::size_t dim, typename Access, typename FineLD, typename CoarseLD>
-    void coarsen_local(LevelPlan<dim> const& plan, LevelPiece<dim> const& piece,
-                       Access const& access, FineLD& fine_ld, CoarseLD& coarse_ld, auto& op)
+template<std::size_t dim>
+std::vector<std::vector<std::size_t>> coarsened_groups(LevelPlan<dim> const& plan,
+                                                       std::vector<std::size_t> const& local)
+{
+    // the points a piece writes, in its coarse patch's frame
+    auto const written = [&](LevelPiece<dim> const& piece) {
+        auto box{piece.box};
+        box.lower -= piece.coarse.shift;
+        box.upper -= piece.coarse.shift;
+        return box;
+    };
+    // a coarse patch's resource: its pieces (positions in local)
+    std::map<std::pair<std::size_t, std::string_view>, std::vector<std::size_t>> by_dst;
+    for (std::size_t k = 0; k < local.size(); ++k)
     {
-        auto& bytes = piece_bytes();
+        auto const& piece = plan.pieces[local[k]];
+        auto const& name  = plan.pairs[plan.targets[piece.target].pair].coarse;
+        by_dst[{piece.coarse.local, name}].push_back(k);
+    }
+    // pieces meeting joined (union find over positions in local, a root its lowest)
+    std::vector<std::size_t> root(local.size());
+    for (std::size_t k = 0; k < root.size(); ++k)
+        root[k] = k;
+    auto const find = [&](std::size_t k) {
+        while (root[k] != k)
+            k = root[k] = root[root[k]];
+        return k;
+    };
+    for (auto const& [dst, ks] : by_dst)
+        for (std::size_t a = 0; a < ks.size(); ++a)
+            for (std::size_t b = a + 1; b < ks.size(); ++b)
+                if (written(plan.pieces[local[ks[a]]]) * written(plan.pieces[local[ks[b]]]))
+                {
+                    auto const ra = find(ks[a]), rb = find(ks[b]);
+                    root[std::max(ra, rb)] = std::min(ra, rb);
+                }
+    std::vector<std::vector<std::size_t>> groups;
+    std::vector<std::size_t> group_of(local.size()); // root -> groups index
+    for (std::size_t k = 0; k < local.size(); ++k)
+    {
+        auto const r = find(k);
+        if (r == k)
+        {
+            group_of[k] = groups.size();
+            groups.emplace_back();
+        }
+        groups[group_of[r]].push_back(local[k]);
+    }
+    return groups;
+}
+
+inline std::vector<std::byte>& piece_bytes()
+{
+    static thread_local std::vector<std::byte> bytes;
+    return bytes;
+}
+
+template<std::size_t dim, typename Access, typename CoarseLD, typename FineLD>
+void refine_local(LevelPlan<dim>& plan, typename LevelPlan<dim>::FineWork const& work,
+                  std::vector<bool> const& on_device, Access const& access, CoarseLD& coarse_ld,
+                  FineLD& fine_ld, auto& op, double const alpha)
+{
+    for (auto const t : work.targets)
+        clear_scratch(plan, plan.targets[t], access, fine_ld);
+    auto& bytes = piece_bytes();
+    for (auto const i : work.pieces)
+    {
+        if (i < on_device.size() and on_device[i])
+            continue;
         bytes.clear();
-        pack_coarsened(plan, plan.targets[piece.target], access, fine_ld, op, bytes);
+        pack_coarse_piece(plan, plan.pieces[i], access, coarse_ld, alpha, bytes);
         std::byte const* at = bytes.data();
-        unpack_coarsened(plan, piece, access, coarse_ld, at);
+        unpack_coarse_piece(plan, plan.pieces[i], access, fine_ld, op, at);
     }
+}
 
-    template<Side side>
-    MKN_KUL_FN_SIG_RET std::string const& side_name(LevelPair const& pair)
-        requires(side == Side::coarse)
-    {
-        return pair.coarse;
-    }
-    template<Side side>
-    MKN_KUL_FN_SIG_RET std::string const& side_name(LevelPair const& pair)
-        requires(side == Side::coarse_new)
-    {
-        return pair.coarse_new;
-    }
-    template<Side side>
-    MKN_KUL_FN_SIG_RET std::string const& side_name(LevelPair const& pair)
-        requires(side == Side::fine)
-    {
-        return pair.fine;
-    }
+template<std::size_t dim, typename Access, typename FineLD>
+void refined(LevelPlan<dim>& plan, typename LevelPlan<dim>::FineWork const& work,
+             Access const& access, FineLD& fine_ld, auto& op)
+{
+    for (auto const t : work.targets)
+        refined_items(plan, plan.targets[t], access, fine_ld);
+    for (auto const t : work.targets)
+        refine_fields(plan, plan.targets[t], access, fine_ld, op);
+}
 
-    template<Side side>
-    MKN_KUL_FN_SIG_RET decltype(auto) side_of(auto const& accessor, auto& data)
-        requires(side == Side::coarse)
-    {
-        return accessor.coarse(data);
-    }
-    template<Side side>
-    MKN_KUL_FN_SIG_RET decltype(auto) side_of(auto const& accessor, auto& data)
-        requires(side == Side::coarse_new)
-    {
-        return accessor.coarse_new(data);
-    }
-    template<Side side>
-    MKN_KUL_FN_SIG_RET decltype(auto) side_of(auto const& accessor, auto& data)
-        requires(side == Side::fine)
-    {
-        return accessor.fine(data);
-    }
-} // namespace detail
+template<std::size_t dim, typename Access, typename FineLD, typename CoarseLD>
+void coarsen_local(LevelPlan<dim> const& plan, LevelPiece<dim> const& piece, Access const& access,
+                   FineLD& fine_ld, CoarseLD& coarse_ld, auto& op)
+{
+    auto& bytes = piece_bytes();
+    bytes.clear();
+    pack_coarsened(plan, plan.targets[piece.target], access, fine_ld, op, bytes);
+    std::byte const* at = bytes.data();
+    unpack_coarsened(plan, piece, access, coarse_ld, at);
+}
 
+template<Side side>
+MKN_KUL_FN_SIG_RET std::string const& side_name(LevelPair const& pair)
+    requires(side == Side::coarse)
+{
+    return pair.coarse;
+}
+template<Side side>
+MKN_KUL_FN_SIG_RET std::string const& side_name(LevelPair const& pair)
+    requires(side == Side::coarse_new)
+{
+    return pair.coarse_new;
+}
+template<Side side>
+MKN_KUL_FN_SIG_RET std::string const& side_name(LevelPair const& pair)
+    requires(side == Side::fine)
+{
+    return pair.fine;
+}
+
+template<Side side>
+MKN_KUL_FN_SIG_RET decltype(auto) side_of(auto const& accessor, auto& data)
+    requires(side == Side::coarse)
+{
+    return accessor.coarse(data);
+}
+template<Side side>
+MKN_KUL_FN_SIG_RET decltype(auto) side_of(auto const& accessor, auto& data)
+    requires(side == Side::coarse_new)
+{
+    return accessor.coarse_new(data);
+}
+template<Side side>
+MKN_KUL_FN_SIG_RET decltype(auto) side_of(auto const& accessor, auto& data)
+    requires(side == Side::fine)
+{
+    return accessor.fine(data);
+}
+} // namespace damn::amr::detail
+
+
+namespace damn::amr
+{
 template<detail::Side side, typename Data, typename Fn>
 bool detail::with_side(ByName, Data& data, LevelPair const& pair, std::size_t, Fn&& fn)
 {
@@ -1051,7 +1120,6 @@ std::array<T, N> detail::interpolate(std::array<T, N> const& a, std::array<T, N>
         out[i] = interpolate(a[i], b[i], alpha);
     return out;
 }
-
 } // namespace damn::amr
 
 #include "damn/amr/device_field_refine.hpp" // IWYU pragma: export
