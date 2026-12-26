@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -236,6 +237,32 @@ TEST(TimeRefinementSubsteps, aTimeRatioPerLevel)
     Steps bad;
     TimeRefinement<1> below{{.time_ratios = {0, -1}}};
     EXPECT_THROW(below.advance(levels(2), bad, 0., 1.), std::runtime_error);
+}
+
+// a count an int cannot hold (a time ratio at the int limit, rounded up to the regrid interval;
+//  a bound of 0) refused, not wrapped
+TEST(TimeRefinementSubsteps, aCountPastAnIntIsRefused)
+{
+    Steps s;
+    TimeRefinement<1> huge{
+        {.time_ratios = {0, std::numeric_limits<int>::max()}, .regrid_interval = 2}};
+    auto const refused = [](auto&& advance) {
+        try
+        {
+            advance();
+        }
+        catch (std::runtime_error const& e)
+        {
+            return std::string{e.what()}.find("more substeps than an int holds")
+                   != std::string::npos;
+        }
+        return false;
+    };
+    EXPECT_TRUE(refused([&] { huge.advance(levels(3), s, 0., 1.); }));
+
+    Steps zero{[](int, Step const&) { return 0.; }};
+    TimeRefinement<1> stepping{{.time_ratio = 2}};
+    EXPECT_TRUE(refused([&] { stepping.advance(levels(2), zero, 0., 1.); }));
 }
 
 TEST(TimeRefinementSubsteps, aBoundSetsTheCount)

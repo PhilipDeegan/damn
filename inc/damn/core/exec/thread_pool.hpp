@@ -18,6 +18,7 @@
 
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -136,12 +137,15 @@ struct ThreadPool
     // whether this thread is running one of the pools' tasks (a synchronous pool's too)
     MKN_KUL_FN_SIG_RET static bool in_task() { return in_task_(); }
 
-    // FanOutTo::run on the pools: task(t) for every t < n, a task each on the first free thread
-    //  of any pool (patch_exec); every one runs, the first exception rethrown after. In order on
-    //  this thread when the pools cannot take them, stopping at a task's exception: in one of
-    //  their tasks or on any pool's thread (a task submitted to a pool directly: waiting on the
-    //  pools would wait on itself), within a patch_exec or tile_exec on this thread (make_view, a
-    //  hook: patch_exec does not nest, its slots are in use), or with one thread in all
+    // FanOutTo::run on the pools: task(t) for every t < n; every one runs, the first exception
+    //  rethrown after. Its own work only: helper tasks on the pools and this thread claim the
+    //  indices in turn, and this thread waits for the claimed ones alone, not for the pools (an
+    //  async() task outstanding, which may wait on this thread, is not waited for), its errors
+    //  its own (an async() task's stay for sync()). A helper that starts once every index is
+    //  claimed does nothing. In order on this thread when the pools cannot take them, stopping
+    //  at a task's exception: in one of their tasks or on any pool's thread (a task submitted to
+    //  a pool directly), within a patch_exec or tile_exec on this thread (make_view, a hook), or
+    //  with one thread in all
     static void fan_out_run(std::size_t const n, FanOutTask const task)
     {
         if (in_task() or dispatch_depth_() > 0 or ::BS::this_thread::get_pool().has_value()
@@ -151,7 +155,7 @@ struct ThreadPool
                 task(t);
             return;
         }
-        INSTANCE().patch_exec(n, [](std::size_t const t) { return t; }, task);
+        INSTANCE().fan_out_(n, task);
     }
 
     // the sibling pool's threads, 0: none
@@ -583,6 +587,57 @@ private:
         ~SlotRelease() { flag->store(false, std::memory_order_release); }
     };
     std::vector<std::atomic<bool>> slots_used;
+
+    // fan_out_run's on the pools: the state its helpers share (they may start after it returns)
+    struct FanOut
+    {
+        FanOutTask task;
+        std::size_t n;
+        std::atomic<std::size_t> next{0}, done{0};
+        std::mutex error_mutex{};
+        std::exception_ptr error = nullptr;
+
+        // claims and runs indices until none is left
+        void work()
+        {
+            for (std::size_t t; (t = next.fetch_add(1, std::memory_order_relaxed)) < n;)
+            {
+                try
+                {
+                    task(t);
+                }
+                catch (...)
+                {
+                    std::scoped_lock lock{error_mutex};
+                    if (!error)
+                        error = std::current_exception();
+                }
+                if (done.fetch_add(1, std::memory_order_acq_rel) + 1 == n)
+                    done.notify_all();
+            }
+        }
+    };
+
+    void fan_out_(std::size_t const n, FanOutTask const task)
+    {
+        auto const state = std::make_shared<FanOut>(task, n);
+        // a helper per thread but this one's share, none past n - 1
+        auto const helpers = std::min(n - 1, n_pools * threads_per_pool);
+        for (std::size_t h = 0; h < helpers; ++h)
+            get_pool(h % thread_pools.size()).detach_task([state] {
+                InTask const in{};
+                state->work();
+            });
+        {
+            InTask const in{}; // a nested fan_out in task: in order here, as on a helper
+            state->work();
+        }
+        for (auto d = state->done.load(std::memory_order_acquire); d < n;
+             d      = state->done.load(std::memory_order_acquire))
+            state->done.wait(d, std::memory_order_acquire);
+        if (state->error)
+            std::rethrow_exception(state->error);
+    }
 
     void join_()
     {
