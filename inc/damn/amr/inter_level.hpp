@@ -37,6 +37,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <type_traits>
 #include <unordered_map>
@@ -154,9 +155,15 @@ std::vector<bool> const& refine_items_on_device(LevelPlan<dim>& plan, Access con
 template<std::size_t dim, typename Op, typename Access, typename CoarseLD, typename FineLD>
 bool refine_fields_on_device(Op& op, LevelPlan<dim>& plan, Access const& access,
                              CoarseLD& coarse_ld, FineLD& fine_ld, double alpha);
-// the plan's fanned out work (LevelPlan::by_fine, local_pieces), built on first use
+// the plan's fanned out work (LevelPlan::by_fine, by_coarse), built on first use
 template<std::size_t dim>
 std::vector<typename LevelPlan<dim>::FineWork> const& fan_out_work(LevelPlan<dim>& plan);
+// coarsen's local pieces (indices in plan.pieces, plan order) grouped: a coarse patch's
+//  resource's pieces whose points meet in one group (connected: a writes a point b writes, b one
+//  c writes), groups by their first piece
+template<std::size_t dim>
+std::vector<std::vector<std::size_t>> coarsened_groups(LevelPlan<dim> const& plan,
+                                                       std::vector<std::size_t> const& local);
 // a calling thread's bytes of a local piece, kept
 MKN_KUL_FN_SIG_RET std::vector<std::byte>& piece_bytes();
 // refine, a fine patch's: its targets' scratch cleared, then its local pieces but those on
@@ -565,10 +572,11 @@ void coarsen(auto op, LevelMap<dim>& map, std::vector<LevelPair> const& pairs, A
     auto& plan = level_plan_for(LevelRegion::Coarsened, 0, map, pairs, coarse_ld, fine_ld);
     detail::check_local(plan);
 
-    std::ignore        = detail::fan_out_work(plan); // the local pieces built
-    auto const& pieces = plan.local_pieces;
-    core::fan_out(pieces.size(), [&](std::size_t const k) {
-        detail::coarsen_local(plan, plan.pieces[pieces[k]], access, fine_ld, coarse_ld, op);
+    std::ignore        = detail::fan_out_work(plan); // the local pieces grouped
+    auto const& groups = plan.by_coarse;
+    core::fan_out(groups.size(), [&](std::size_t const k) {
+        for (auto const i : groups[k])
+            detail::coarsen_local(plan, plan.pieces[i], access, fine_ld, coarse_ld, op);
     });
 }
 
@@ -603,17 +611,72 @@ std::vector<typename LevelPlan<dim>::FineWork> const& fan_out_work(LevelPlan<dim
             }
             plan.by_fine[at[f] - 1].targets.push_back(t);
         }
+    std::vector<std::size_t> local; // coarsen's
     for (std::size_t i = 0; i < plan.pieces.size(); ++i)
     {
         auto const& piece = plan.pieces[i];
         if (!coarse_is_local(piece) or !fine_is_local(plan, piece))
             continue;
-        plan.local_pieces.push_back(i);
-        if (plan.region != LevelRegion::Coarsened)
+        if (plan.region == LevelRegion::Coarsened)
+            local.push_back(i);
+        else
             plan.by_fine[at[plan.targets[piece.target].fine_local] - 1].pieces.push_back(i);
     }
+    if (plan.region == LevelRegion::Coarsened)
+        plan.by_coarse = coarsened_groups(plan, local);
     plan.work_built = true;
     return plan.by_fine;
+}
+
+template<std::size_t dim>
+std::vector<std::vector<std::size_t>> coarsened_groups(LevelPlan<dim> const& plan,
+                                                       std::vector<std::size_t> const& local)
+{
+    // the points a piece writes, in its coarse patch's frame
+    auto const written = [&](LevelPiece<dim> const& piece) {
+        auto box{piece.box};
+        box.lower -= piece.coarse.shift;
+        box.upper -= piece.coarse.shift;
+        return box;
+    };
+    // a coarse patch's resource: its pieces (positions in local)
+    std::map<std::pair<std::size_t, std::string_view>, std::vector<std::size_t>> by_dst;
+    for (std::size_t k = 0; k < local.size(); ++k)
+    {
+        auto const& piece = plan.pieces[local[k]];
+        auto const& name  = plan.pairs[plan.targets[piece.target].pair].coarse;
+        by_dst[{piece.coarse.local, name}].push_back(k);
+    }
+    // pieces meeting joined (union find over positions in local, a root its lowest)
+    std::vector<std::size_t> root(local.size());
+    for (std::size_t k = 0; k < root.size(); ++k)
+        root[k] = k;
+    auto const find = [&](std::size_t k) {
+        while (root[k] != k)
+            k = root[k] = root[root[k]];
+        return k;
+    };
+    for (auto const& [dst, ks] : by_dst)
+        for (std::size_t a = 0; a < ks.size(); ++a)
+            for (std::size_t b = a + 1; b < ks.size(); ++b)
+                if (written(plan.pieces[local[ks[a]]]) * written(plan.pieces[local[ks[b]]]))
+                {
+                    auto const ra = find(ks[a]), rb = find(ks[b]);
+                    root[std::max(ra, rb)] = std::min(ra, rb);
+                }
+    std::vector<std::vector<std::size_t>> groups;
+    std::vector<std::size_t> group_of(local.size()); // root -> groups index
+    for (std::size_t k = 0; k < local.size(); ++k)
+    {
+        auto const r = find(k);
+        if (r == k)
+        {
+            group_of[k] = groups.size();
+            groups.emplace_back();
+        }
+        groups[group_of[r]].push_back(local[k]);
+    }
+    return groups;
 }
 
 inline std::vector<std::byte>& piece_bytes()

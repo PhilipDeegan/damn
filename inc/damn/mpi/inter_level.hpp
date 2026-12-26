@@ -174,12 +174,13 @@ void coarsen(auto op, amr::LevelMap<dim>& map, std::vector<amr::LevelPair> const
     //  after (into the same coarse patches)
     detail::while_sending(sends, [&] {
         std::ignore        = amr::detail::fan_out_work(plan);
-        auto const& pieces = plan.local_pieces;
+        auto const& groups = plan.by_coarse;
         core::fan_out(
-            pieces.size(),
+            groups.size(),
             [&](std::size_t const k) {
-                amr::detail::coarsen_local(plan, plan.pieces[pieces[k]], access, fine_ld, coarse_ld,
-                                           op);
+                for (auto const i : groups[k])
+                    amr::detail::coarsen_local(plan, plan.pieces[i], access, fine_ld, coarse_ld,
+                                               op);
             },
             [&] { detail::receive_messages(plan, comm); });
         detail::unpack_received(plan, [&](auto const& piece, auto& at) {
