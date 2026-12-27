@@ -36,7 +36,7 @@ namespace
             if (lower[i] > upper[i])
             {
                 DAMN_LOG_LINE_STR("Invalid box " + std::to_string(lower) + "-"
-                                   + std::to_string(upper));
+                                  + std::to_string(upper));
                 std::abort();
             }
     }
@@ -116,7 +116,7 @@ struct Box
 
 
     template<typename Modifier>
-    auto& grow(Modifier const& size) DAMN_ALL
+    constexpr auto& grow(Modifier const& size) DAMN_ALL
     {
         lower -= size;
         upper += size;
@@ -132,7 +132,7 @@ struct Box
     }
 
 
-    MKN_KUL_FN_SIG_RET auto shape() const DAMN_ALL { return upper - lower + 1; }
+    MKN_KUL_FN_SIG_RET constexpr auto shape() const DAMN_ALL { return upper - lower + 1; }
     MKN_KUL_FN_SIG_RET std::size_t size() const DAMN_ALL
     {
         return mkn::kul::math::product(shape());
@@ -209,7 +209,7 @@ MKN_KUL_FN_SIG_RET bool DAMN_ALL isIn(auto const& point, Boxes const& boxes)
 
 
 template<typename Type, std::size_t dim, typename OType>
-Box<Type, dim> grow(Box<Type, dim> const& box, std::array<Type, dim> const& by) DAMN_ALL
+constexpr Box<Type, dim> grow(Box<Type, dim> const& box, std::array<Type, dim> const& by) DAMN_ALL
 {
     auto copy{box};
     copy.grow(by);
@@ -218,7 +218,7 @@ Box<Type, dim> grow(Box<Type, dim> const& box, std::array<Type, dim> const& by) 
 
 
 template<typename Type, std::size_t dim, typename OType>
-Box<Type, dim> grow(Box<Type, dim> const& box, OType const& size) DAMN_ALL
+constexpr Box<Type, dim> grow(Box<Type, dim> const& box, OType const& size) DAMN_ALL
 {
     auto copy{box};
     copy.grow(size);
