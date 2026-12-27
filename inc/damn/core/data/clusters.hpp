@@ -49,10 +49,10 @@ struct ClustersAll
     void validate() const {}
 };
 
-// blocks of side^dim patches: a patch's lower corner over side of its extents
+// blocks of cells^dim of the level's cells: a patch's is the one its lower corner is in
 struct ClustersBlocks
 {
-    std::size_t side = 2;
+    std::size_t cells = 64;
 
     void validate() const;
 };
@@ -106,8 +106,8 @@ namespace damn::core
 {
 inline void ClustersBlocks::validate() const
 {
-    if (side < 1)
-        throw std::runtime_error("ClustersBlocks: side above 0");
+    if (cells < 1)
+        throw std::runtime_error("ClustersBlocks: cells above 0");
 }
 
 inline void ClustersCoupling::validate() const
@@ -140,7 +140,7 @@ ClusterKey<dim> cluster_key(ClustersBlocks const& blocks, Box<int, dim> const& b
     ClusterKey<dim> key{};
     for (std::size_t d = 0; d < dim; ++d)
     {
-        long const side = static_cast<long>(blocks.side) * (box.upper[d] - box.lower[d] + 1);
+        long const side = static_cast<long>(blocks.cells);
         long const at   = box.lower[d];
         key[d]          = at >= 0 ? at / side : -((side - 1 - at) / side); // floor
     }

@@ -44,9 +44,9 @@ TEST(Clusters, aClusterPerMode)
     EXPECT_EQ(clusters_of(&patch), 16u);
     auto const all = ClustersSpec::of<ClustersMode::all>({});
     EXPECT_EQ(clusters_of(&all), 1u);
-    auto const blocks = ClustersSpec::of<ClustersMode::blocks>({.side = 2});
+    auto const blocks = ClustersSpec::of<ClustersMode::blocks>({.cells = 16});
     EXPECT_EQ(clusters_of(&blocks), 4u); // 2 x 2 patches each, across 0 too
-    auto const ones = ClustersSpec::of<ClustersMode::blocks>({.side = 1});
+    auto const ones = ClustersSpec::of<ClustersMode::blocks>({.cells = 8});
     EXPECT_EQ(clusters_of(&ones), 16u);
     auto const coupling = ClustersSpec::of<ClustersMode::coupling>({});
     EXPECT_EQ(clusters_of(&coupling), 1u);
@@ -59,14 +59,24 @@ TEST(Clusters, storageIsTheLevelsButForAllAndBlocks)
     EXPECT_EQ(storages_of(&patch), 1u);
     auto const coupling = ClustersSpec::of<ClustersMode::coupling>({});
     EXPECT_EQ(storages_of(&coupling), 1u);
-    auto const blocks = ClustersSpec::of<ClustersMode::blocks>({.side = 2});
+    auto const blocks = ClustersSpec::of<ClustersMode::blocks>({.cells = 16});
     EXPECT_EQ(storages_of(&blocks), 4u);
+}
+
+TEST(Clusters, blocksWhateverThePatchesExtents)
+{
+    auto const spec = ClustersSpec::of<ClustersMode::blocks>({.cells = 8});
+    Box<int, 1> const narrow{{0}, {7}}, wide{{8}, {23}}, inside{{4}, {7}};
+    EXPECT_NE(cluster_key(&spec, narrow, 0), cluster_key(&spec, wide, 1));
+    EXPECT_NE(storage_key(&spec, narrow), storage_key(&spec, wide));
+    EXPECT_EQ(cluster_key(&spec, narrow, 0), cluster_key(&spec, inside, 1));
+    EXPECT_EQ(storage_key(&spec, narrow), storage_key(&spec, inside));
 }
 
 TEST(Clusters, validate)
 {
-    EXPECT_THROW(ClustersBlocks{.side = 0}.validate(), std::runtime_error);
-    EXPECT_NO_THROW(ClustersBlocks{.side = 1}.validate());
+    EXPECT_THROW(ClustersBlocks{.cells = 0}.validate(), std::runtime_error);
+    EXPECT_NO_THROW(ClustersBlocks{.cells = 1}.validate());
     EXPECT_THROW(ClustersCoupling{.retune = 1}.validate(), std::runtime_error);
     EXPECT_THROW(ClustersCoupling{.margin = -2}.validate(), std::runtime_error);
     EXPECT_THROW(ClustersCoupling{.lag = 10}.validate(), std::runtime_error);

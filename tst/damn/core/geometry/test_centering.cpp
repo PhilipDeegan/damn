@@ -12,6 +12,26 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace client
+{
+// a client's quantity and a field carrying it, with only centering.hpp seen
+enum class Qty : std::uint8_t { face_x };
+
+template<std::size_t dim>
+constexpr damn::core::Centerings<dim> centering(Qty)
+{
+    damn::core::Centerings<dim> c{};
+    c.fill(damn::core::Centering::dual);
+    c[0] = damn::core::Centering::primal;
+    return c;
+}
+
+struct FaceField
+{
+    auto physicalQuantity() const { return Qty::face_x; }
+};
+} // namespace client
+
 namespace damn::core
 {
 namespace
@@ -122,6 +142,12 @@ TEST_F(Centering2D, nextPrevious)
     EXPECT_EQ(previous<1>(p), (point<int, 2>({3, -3})));
 }
 
+
+TEST(Centering, ofTheComponentsOfAQuantityCarrier)
+{
+    auto const c = components_centering<2>(std::array{client::FaceField{}, client::FaceField{}});
+    EXPECT_EQ(c[1], (Centerings<2>{P, D}));
+}
 
 TEST(Centering, yee)
 {

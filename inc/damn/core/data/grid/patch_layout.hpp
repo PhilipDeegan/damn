@@ -5,7 +5,6 @@
 //  doc/core/data/grid/patch_layout.md
 
 #include "damn/core/data/clusters.hpp"
-#include "damn/core/data/field/physical_quantity.hpp"
 #include "damn/core/data/tiles/tiling_options.hpp"
 #include "damn/core/def.hpp"
 #include "damn/core/def/damn_config.hpp"
@@ -86,7 +85,8 @@ MKN_KUL_FN_SIG_RET constexpr auto to_amr(PatchLayout<o> const& L,
 template<auto o>
 void for_each_amr_local(PatchLayout<o> const& L, auto const& amr, auto&& fn);
 
-// physical space: the position of an AMR index of qty, a cell's centre, volume, 1 / dx
+// physical space, from the layout's origin: the position of an AMR index of qty, a cell's
+//  centre, volume, 1 / dx
 template<auto o>
 MKN_KUL_FN_SIG_RET constexpr auto
 coordinate(PatchLayout<o> const& L, auto const& qty,
@@ -99,7 +99,8 @@ MKN_KUL_FN_SIG_RET constexpr double cell_volume(PatchLayout<o> const& L) DAMN_AL
 template<auto o>
 MKN_KUL_FN_SIG_RET constexpr auto inverse_mesh_size(PatchLayout<o> const& L) DAMN_ALL;
 
-// the layout of a sub box of the patch's cells, the same level and mesh size
+// the layout of a sub box of the patch's cells, the same level and mesh size, its origin in the
+//  same frame
 template<auto o>
 MKN_KUL_FN_SIG_RET PatchLayout<o> sub_layout(PatchLayout<o> const& L,
                                              Box<int, PatchLayout<o>::dimension> const& box);
@@ -191,14 +192,17 @@ template<auto o>
 constexpr auto coordinate(PatchLayout<o> const& L, auto const& qty,
                           Point<int, PatchLayout<o>::dimension> const& amr) DAMN_ALL
 {
-    return coordinate(L.dx, amr, centering(L, qty));
+    auto x = coordinate(L.dx, amr - L.cells.lower, centering(L, qty));
+    for (std::size_t i = 0; i < x.size(); ++i)
+        x[i] += L.origin[i];
+    return x;
 }
 
 template<auto o>
 constexpr auto cell_center(PatchLayout<o> const& L,
                            Point<int, PatchLayout<o>::dimension> const& amr) DAMN_ALL
 {
-    return cell_center(L.dx, amr);
+    return coordinate(L, dual_centering<PatchLayout<o>::dimension>(), amr);
 }
 
 template<auto o>
@@ -221,7 +225,8 @@ PatchLayout<o> sub_layout(PatchLayout<o> const& L, Box<int, PatchLayout<o>::dime
 {
     PatchLayout<o> sub = L;
     sub.cells          = box;
-    sub.origin         = Point<double, PatchLayout<o>::dimension>{L.dx} * box.lower;
+    for (std::size_t i = 0; i < PatchLayout<o>::dimension; ++i)
+        sub.origin[i] = L.origin[i] + L.dx[i] * (box.lower[i] - L.cells.lower[i]);
     return sub;
 }
 } // namespace damn::core

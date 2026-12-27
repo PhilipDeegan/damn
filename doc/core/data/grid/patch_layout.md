@@ -14,7 +14,7 @@ The functions take `qty`: a client's quantity, anything carrying one, or a cente
 (doc/core/geometry/centering.md). `centering(L, qty)` resolves it through `centering<dim>(x)`:
 
 - a `Centerings<dim>` is its own;
-- what has `physicalQuantity()` (`HasPhysicalQuantity`, `core/data/field/physical_quantity.hpp`)
+- what has `physicalQuantity()` (`HasPhysicalQuantity`, `core/geometry/centering.hpp`)
   takes its quantity's;
 - a client's quantity, by the client's own `centering<dim>(qty)` overload, found by ADL in the
   quantity's namespace. Declare it beside the quantity type, so code naming the quantity has it.
@@ -30,7 +30,7 @@ The functions take `qty`: a client's quantity, anything carrying one, or a cente
 | `domain_box(L, qty)`, `ghost_box(L, qty)` | the domain's values and all of them, local index space (ghosts included, the first ghost node at 0) |
 | `centered_box(L, qty)`, `centered_ghost_box(L, qty)` | the same in the AMR index space |
 | `to_local(L, x)`, `to_amr(L, x)`, `for_each_amr_local(L, amr_box, fn)` | a point's or a box's index in the other space; `fn(amr, local)` per point |
-| `coordinate(L, qty, amr)`, `cell_center(L, amr)`, `cell_volume(L)`, `inverse_mesh_size(L)` | physical space |
-| `sub_layout(L, box)` | a sub box's layout: the same level and mesh size, its own origin |
+| `coordinate(L, qty, amr)`, `cell_center(L, amr)`, `cell_volume(L)`, `inverse_mesh_size(L)` | physical space, from `origin`: `origin + (amr - cells.lower + offset) * dx` |
+| `sub_layout(L, box)` | a sub box's layout: the same level and mesh size, its origin in the same frame |
 
 Tests: `tst/damn/core/data/grid/test_patch_layout.cpp`.

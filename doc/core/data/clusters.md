@@ -8,7 +8,7 @@ cluster's patches worked on together. `ClustersSpec` is a `OneOf` (doc/core/one_
 |---|---|---|
 | `patch` | `ClustersPatch` | a patch |
 | `all` | `ClustersAll` | every patch of the level |
-| `blocks` | `ClustersBlocks{side = 2}` | `side^dim` patches: a patch's lower corner over `side` of its extents (floored, so across 0 too) |
+| `blocks` | `ClustersBlocks{cells = 64}` | the patches whose lower corners are in one block of `cells^dim` of the level's cells (floored, so across 0 too), whatever their extents |
 | `coupling` | `ClustersCoupling{margin = -1, lag = 0, retune = 0}` | two, by the finer level: the patches it reads (and `margin` cells more), then the rest |
 
 - `cluster_key(spec, box, i)`: patches with equal keys are one cluster. A null spec gives a
@@ -20,7 +20,7 @@ cluster's patches worked on together. `ClustersSpec` is a `OneOf` (doc/core/one_
 - `ClustersCoupling`'s `margin`, `lag` and `retune` are for the client's stepping: the cells
   kept beyond what the finer level reads (-1: the client's default), the stages the rest may run
   behind the first cluster, and how often to time both ways and keep the faster (0: off).
-  `validate()` checks their ranges, as `ClustersBlocks::validate()` checks `side`.
+  `validate()` checks their ranges, as `ClustersBlocks::validate()` checks `cells`.
 
 A patch's layout points at its level's spec (`PatchLayout::clusters`,
 doc/core/data/grid/patch_layout.md).

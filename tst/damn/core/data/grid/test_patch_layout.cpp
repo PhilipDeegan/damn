@@ -65,7 +65,7 @@ namespace
 class PatchLayout2D : public ::testing::Test
 {
 protected:
-    Layout_t const L{box<int>({5, -3}, {14, 4}), {0.1, 0.2}, {}, 1};
+    Layout_t const L{box<int>({5, -3}, {14, 4}), {0.1, 0.2}, {0.5, -0.6}, 1};
 };
 
 TEST_F(PatchLayout2D, centeringFromAQuantityAFieldOrACentering)
@@ -122,8 +122,19 @@ TEST_F(PatchLayout2D, subLayout)
     EXPECT_EQ(sub.cells, (box<int>({7, 0}, {9, 3})));
     EXPECT_EQ(sub.level, 1);
     EXPECT_DOUBLE_EQ(sub.origin[0], 0.7);
-    EXPECT_DOUBLE_EQ(sub.origin[1], 0.0);
+    EXPECT_NEAR(sub.origin[1], 0.0, 1e-15);
     EXPECT_EQ(alloc_shape(sub, client::Qty::face_x), (std::array<std::uint32_t, 2>{8, 8}));
+}
+
+TEST(PatchLayout, positionsFromTheOrigin)
+{
+    Layout_t const L{box<int>({0, 0}, {9, 9}), {0.1, 0.1}, {10., 20.}, 0};
+    EXPECT_DOUBLE_EQ(coordinate(L, client::Qty::node, point<int>({0, 0}))[0], 10.);
+    EXPECT_DOUBLE_EQ(cell_center(L, point<int>({0, 0}))[1], 20.05);
+    auto const sub = sub_layout(L, box<int>({2, 0}, {9, 9}));
+    EXPECT_DOUBLE_EQ(sub.origin[0], 10.2);
+    EXPECT_DOUBLE_EQ(sub_layout(L, L.cells).origin[1], 20.);
+    EXPECT_DOUBLE_EQ(coordinate(sub, client::Qty::node, point<int>({2, 0}))[0], 10.2);
 }
 
 TEST_F(PatchLayout2D, tilingDefaultsToDamns)
