@@ -6,7 +6,6 @@
 
 #include <concepts>
 #include <cstddef>
-#include <format>
 #include <utility>
 #include <vector>
 
