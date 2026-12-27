@@ -283,19 +283,21 @@ private:
             else
                 ++l.step;
 
-            // the finest level before the finer levels' and after_step's regrids: a level they
-            //  make is new at its first advance (SAMRAI: d_last_finest_level at a regrid point)
-            int const finest = finest_level(h);
+            // the finest level advanced, before after_step's regrid: a level it makes, or one a
+            //  finer level's regrid made and that did not advance, is new at its first advance
+            //  (SAMRAI: d_last_finest_level at a regrid point)
+            int advanced = ln;
             if (level_exists(h, ln + 1))
             {
                 advance_level_(h, hooks, ln + 1, new_time, step.t, step.dt);
+                advanced = last_finest_;
                 if constexpr (requires { hooks.synchronize(ln + 1, new_time); })
                     hooks.synchronize(ln + 1, new_time);
             }
 
             if constexpr (requires { hooks.after_step(ln, new_time, last); })
                 hooks.after_step(ln, new_time, last);
-            last_finest_ = finest;
+            last_finest_ = advanced;
 
             l.sim_time = new_time;
             last       = next_dt_and_steps_(h, ln, end_time - new_time, dt_new);

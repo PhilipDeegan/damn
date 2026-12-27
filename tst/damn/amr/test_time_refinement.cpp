@@ -7,6 +7,7 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -336,6 +337,28 @@ TEST(TimeRefinementSubsteps, aLevelAddedBetweenAdvancesIsNew)
     EXPECT_EQ(s.steps[1].size(), 2u + 1u); // level 1: not new, one substep
     // level 2: new, its first substep coarse dt / time_ratio, then the rest
     EXPECT_EQ(times(s.steps[2]), (std::vector{1., 1.25, 2.}));
+}
+
+TEST(TimeRefinementSubsteps, aLevelMadeAndAdvancedInAFinerLevelsStepKeepsItsBound)
+{
+    auto h            = levels(3);
+    auto const level2 = h.levels[2];
+    h.levels.pop_back();
+    struct Regrids : Steps<double (*)(int, Step const&)>
+    {
+        std::function<void(int, double, bool)> on_after_step;
+        void after_step(int ln, double t, bool last) { on_after_step(ln, t, last); }
+    } s{{[](int ln, Step const& step) { return ln == 0 ? step.dt : 10 * step.coarse_dt; }}, {}};
+    // level 1's first substep makes level 2, which advances in level 1's second
+    s.on_after_step = [&](int const ln, double, bool const last) {
+        if (ln == 1 and !last and !level_exists(h, 2))
+            h.levels.push_back(level2);
+    };
+    TimeRefinement<1> stepping{{.time_ratio = 4}};
+    stepping.advance(h, s, 0., 1.);
+    ASSERT_EQ(times(s.steps[2]), (std::vector{.25, .4375, 1.}));
+    stepping.advance(h, s, 1., 1.);
+    EXPECT_EQ(s.steps[2].size(), 2u + 1u); // not new: its bound, one substep
 }
 
 TEST(TimeRefinementSubsteps, aRestoredStateContinuesAsTheOriginal)
