@@ -80,3 +80,11 @@ number stays the same.
 
 `etc/bench/deposit/schedule.cpp` compares this graph's scheduling with phases and pools on one
 patch and on whole levels (`doc/etc/bench/deposit_phases.md`).
+
+## Weights over grouped boxes (`exec/work_graph_weights.hpp`)
+
+`GroupedWeights` gives `WorkGraph::build` its weights when boxes come in groups sharing storage (a
+patch's tiles over its fields): a `NestedSpanSet`, the groups its level 0 and each box a leaf of
+a weight per cell. The layout is kept while the grouping and the boxes' sizes are (between
+regrids); only the weights are copied each time. Tests:
+`tst/damn/core/exec/test_work_graph_weights.cpp`.

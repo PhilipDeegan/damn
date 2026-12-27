@@ -12,6 +12,7 @@ How a coarser step is split into substeps follows SAMRAI's `TimeRefinementIntegr
 ```cpp
 TimeRefinement<dim> stepping{{.time_ratio = 4, .regrid_interval = 2}};
 stepping.advance(h, hooks, t, dt); // one step dt of level 0 from t, finer levels with it
+stepping.advance_to(h, hooks, t, end); // the same, ending exactly at end (the caller's clock's)
 advance(h, hooks, t, dt, time_ratio); // the same with a fresh state (every level new)
 stepping.state() / restore(state); // for restarts
 ```
@@ -35,7 +36,8 @@ the level's time ratio (`time_ratios[ln]`, else `time_ratio`). Then:
 
 1. `dt_max = min(asked, dt_max * grow_dt)`;
 2. the steps left to the coarser level's end are `n = int(remaining / dt_max)`, plus one if that
-   leaves more than `sqrt(eps)` of `remaining`;
+   leaves more than `sqrt(eps)` of `remaining` (SAMRAI's tolerance: a substep may be over
+   `dt_max`, `level_dt`'s included, by at most that fraction);
 3. on a level that can be refined, `n` is rounded up to a multiple of `regrid_interval`;
 4. each substep is `remaining / (steps left)`, ending at `t + dt`; the last one ends exactly at
    the coarser level's end.
@@ -53,6 +55,7 @@ The user's hooks, per level `ln`. All but `advance` are optional.
 | `advance(ln, step)` | one step of level `ln`; `step` is a `Step` (`t`, `dt`, `coarse_t`, `coarse_dt`, `first`, `last`, `substep`) |
 | `advance(ln, t, dt)` | the same with only its `t` and `dt` |
 | `next_dt(ln, step) -> double` | after that step: the dt the level asks for next (its stable dt, a fixed fraction, ...); default: the coarser level's dt over the level's time ratio (level 0: `step.dt`) |
+| `level_dt(ln, t, coarse_dt) -> double` | before a level's substeps in each coarser step (`ln > 0`), new or kept through a regrid: the most it may step, e.g. its stable dt; `dt_max` is at most this (SAMRAI's `getLevelDt`) |
 | `prepare_step(ln, t)` | before each step of `ln`, e.g. to keep the data at `t`: the next finer level interpolates between it and the data at `t + dt` |
 | `first_step(ln, t, coarse_t, coarse_dt)` | before the first of `ln`'s substeps (`ln > 0`): the coarser level is already at `coarse_t + coarse_dt`, and was at `coarse_t` |
 | `last_step(ln)` | after the last of `ln`'s substeps (`ln > 0`) |

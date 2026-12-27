@@ -112,7 +112,14 @@ public:
     template<typename Lattice>
     void advance(Hierarchy<dim, Lattice> const& h, auto& hooks, double const t, double const dt)
     {
-        ratio_ = options_.time_ratio > 0 ? options_.time_ratio : h.ratio;
+        advance_to(h, hooks, t, t + dt);
+    }
+    // the same, to end exactly: the caller's clock's time, not t + dt rounded
+    template<typename Lattice>
+    void advance_to(Hierarchy<dim, Lattice> const& h, auto& hooks, double const t, double const end)
+    {
+        double const dt = end - t;
+        ratio_          = options_.time_ratio > 0 ? options_.time_ratio : h.ratio;
         for (auto const r : options_.time_ratios)
             if (r < 0)
                 throw std::runtime_error("damn::amr::TimeRefinement: a time ratio below 0");
@@ -123,7 +130,7 @@ public:
         level0_advanced_ = false;
         if (!(l0.dt_max > 0))
             l0.dt_max = dt;
-        advance_level_(h, hooks, 0, t + dt, t, dt);
+        advance_level_(h, hooks, 0, end, t, dt);
     }
 
 private:
@@ -237,6 +244,10 @@ private:
                             / static_cast<double>(mkn::kul::max_of(options_.regrid_interval, 1)));
                 last_finest_ = ln;
             }
+            // each coarser step, a level kept as well as a new one: a regrid may have changed it
+            if constexpr (requires { hooks.level_dt(ln, l.sim_time, coarse.dt_actual); })
+                l.dt_max
+                    = mkn::kul::min_of(l.dt_max, hooks.level_dt(ln, l.sim_time, coarse.dt_actual));
         }
         else
             time_remaining = end_time - l.sim_time;
@@ -272,19 +283,21 @@ private:
             else
                 ++l.step;
 
+            // the finest level advanced, before after_step's regrid: a level it makes, or one a
+            //  finer level's regrid made and that did not advance, is new at its first advance
+            //  (SAMRAI: d_last_finest_level at a regrid point)
+            int advanced = ln;
             if (level_exists(h, ln + 1))
             {
                 advance_level_(h, hooks, ln + 1, new_time, step.t, step.dt);
+                advanced = last_finest_;
                 if constexpr (requires { hooks.synchronize(ln + 1, new_time); })
                     hooks.synchronize(ln + 1, new_time);
             }
 
-            // the finest level before after_step's regrid: a level it makes is new at its first
-            //  advance (SAMRAI: d_last_finest_level at a regrid point)
-            int const finest = finest_level(h);
             if constexpr (requires { hooks.after_step(ln, new_time, last); })
                 hooks.after_step(ln, new_time, last);
-            last_finest_ = finest;
+            last_finest_ = advanced;
 
             l.sim_time = new_time;
             last       = next_dt_and_steps_(h, ln, end_time - new_time, dt_new);
