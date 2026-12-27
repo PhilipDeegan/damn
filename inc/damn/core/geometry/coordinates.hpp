@@ -6,7 +6,7 @@
 
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/box_spans.hpp"
-#include "damn/core/geometry/centered_box.hpp"
+#include "damn/core/geometry/centered_box.hpp" // IWYU pragma: keep (coordinate: a dependent call)
 #include "damn/core/geometry/centering.hpp"
 #include "damn/core/geometry/point.hpp"
 #include "damn/core/memory/span.hpp"
