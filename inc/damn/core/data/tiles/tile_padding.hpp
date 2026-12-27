@@ -4,7 +4,6 @@
 // how a tile's values of one centering sit in its patch's slice of a field (damn #110's
 //  padding strategies, chosen per tile at run time): doc/core/data/tiles/tile_padding.md
 
-#include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/centered_box.hpp"
 #include "damn/core/geometry/centering.hpp"
 
@@ -16,6 +15,9 @@
 
 namespace damn::core
 {
+template<typename Type, std::size_t dim>
+struct Box;
+
 // the strategies combine: all off is NoPadding (packed)
 struct TilePadding
 {
