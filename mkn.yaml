@@ -95,6 +95,7 @@ profile:
         tst/damn/core/test_suboptimal.cpp
         tst/damn/core/test_one_of.cpp
         tst/damn/core/geometry/test_centering.cpp
+        tst/damn/core/data/tiles/test_tile_padding.cpp
         tst/damn/core/math/test_lanes.cpp
         tst/damn/input/test_input.cpp
         tst/damn/amr/test_hierarchy.cpp

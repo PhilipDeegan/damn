@@ -24,3 +24,5 @@ mapper builds the tiles from them. The modes are a `TilingSpec` (`doc/core/one_o
 Tile sets are always made with a spec (`TileSet(box, spec, ...)`, `GhostClampedTileSet(box,
 ghosts, spec, ...)`); `default_tiling()` is greedy with `TilingOptions`' defaults (tiles of 4 to
 10 cells, every axis), for callers with no tiling of their own.
+
+Padding a tile's values within its patch's slice: [tile_padding.md](tile_padding.md).
