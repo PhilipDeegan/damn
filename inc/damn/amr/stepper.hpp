@@ -81,7 +81,8 @@ namespace damn::amr::steps::constant
 {
 double next_dt(StepSpec const& spec, Stepping const& s, StableDt const& stable);
 double level_dt(StepSpec const& spec, Stepping& s, LevelStepAt const& at, StableDt const& stable);
-double end_step(Stepping& s);
+double end_of(Stepping const& s);
+void end_step(Stepping& s, double end);
 bool finished(StepSpec const& spec, Stepping const& s);
 bool resumes(StepSpec const& spec, StepClock const& saved);
 } // namespace damn::amr::steps::constant
@@ -90,7 +91,8 @@ namespace damn::amr::steps::adaptive
 {
 double next_dt(StepSpec const& spec, Stepping const& s, StableDt const& stable);
 double level_dt(StepSpec const& spec, Stepping& s, LevelStepAt const& at, StableDt const& stable);
-double end_step(Stepping& s);
+double end_of(Stepping const& s);
+void end_step(Stepping& s, double end);
 bool finished(StepSpec const& spec, Stepping const& s);
 bool resumes(StepSpec const& spec, StepClock const& saved);
 } // namespace damn::amr::steps::adaptive
@@ -113,7 +115,8 @@ struct StepSpec
     double (*next_dt)(StepSpec const&, Stepping const&, StableDt const&) = steps::constant::next_dt;
     double (*level_dt)(StepSpec const&, Stepping&, LevelStepAt const&, StableDt const&)
         = steps::constant::level_dt;
-    double (*end_step)(Stepping&)                      = steps::constant::end_step;
+    double (*end_of)(Stepping const&)                  = steps::constant::end_of;
+    void (*end_step)(Stepping&, double)                = steps::constant::end_step;
     bool (*finished)(StepSpec const&, Stepping const&) = steps::constant::finished;
     bool (*resumes)(StepSpec const&, StepClock const&) = steps::constant::resumes;
 };
@@ -199,6 +202,7 @@ inline StepSpec adaptive_steps(double const final_time, int const fine_level_sub
             .level0_dt_shrink_max    = level0_dt_shrink_max,
             .next_dt                 = steps::adaptive::next_dt,
             .level_dt                = steps::adaptive::level_dt,
+            .end_of                  = steps::adaptive::end_of,
             .end_step                = steps::adaptive::end_step,
             .finished                = steps::adaptive::finished,
             .resumes                 = steps::adaptive::resumes};
@@ -232,18 +236,35 @@ struct Stepper<dim>::Hooks
     {
         return next_dt(ln, {.t = t, .dt = 0, .coarse_t = t, .coarse_dt = coarse_dt});
     }
-    void prepare_step(int const ln, double const t) { ops.prepare_step(ln, t); }
+    void prepare_step(int const ln, double const t)
+    {
+        if constexpr (requires { ops.prepare_step(ln, t); })
+            ops.prepare_step(ln, t);
+    }
     void first_step(int const ln, double const t, double const ct, double const cdt)
     {
         auto const l = static_cast<std::size_t>(ln);
         auto& s      = self.stepping_;
         s.level_steps.resize(std::max(s.level_steps.size(), l + 1));
         s.level_steps[l] = 0; // SAMRAI counts a level's steps within the coarser level's step
-        ops.first_step(ln, t, ct, cdt);
+        if constexpr (requires { ops.first_step(ln, t, ct, cdt); })
+            ops.first_step(ln, t, ct, cdt);
     }
-    void last_step(int const ln) { ops.last_step(ln); }
-    void synchronize(int const ln, double const t) { ops.synchronize(ln, t); }
-    void after_step(int const ln, double const t, bool const last) { ops.after_step(ln, t, last); }
+    void last_step(int const ln)
+    {
+        if constexpr (requires { ops.last_step(ln); })
+            ops.last_step(ln);
+    }
+    void synchronize(int const ln, double const t)
+    {
+        if constexpr (requires { ops.synchronize(ln, t); })
+            ops.synchronize(ln, t);
+    }
+    void after_step(int const ln, double const t, bool const last)
+    {
+        if constexpr (requires { ops.after_step(ln, t, last); })
+            ops.after_step(ln, t, last);
+    }
 };
 
 template<std::size_t dim>
@@ -306,8 +327,9 @@ double Stepper<dim>::advance(Hierarchy<dim, Lattice> const& h, auto& ops,
         restored_split_.reset();
     }
     s.substeps.clear();
-    split_->advance(h, hooks, s.t, s.dt);
-    spec_.end_step(s);
+    double const end = spec_.end_of(s);
+    split_->advance_to(h, hooks, s.t, end);
+    spec_.end_step(s, end);
     ++s.steps;
     ++s.steps_taken;
     return s.dt;
@@ -348,8 +370,12 @@ StableDt Stepper<dim>::stable_(Hooks<Ops>& hooks)
 template<std::size_t dim>
 double Stepper<dim>::stable_dt_(std::size_t const ln, double const t, auto& ops)
 {
-    auto& s       = stepping_;
-    auto const dt = ops.bound(ln);
+    auto& s   = stepping_;
+    double dt = 0;
+    if constexpr (requires { ops.bound(ln); })
+        dt = ops.bound(ln);
+    else
+        throw std::runtime_error("damn::amr::Stepper: adaptive steps need the ops' bound(ln)");
     if (!(dt > 0) or !std::isfinite(dt))
         throw std::runtime_error("damn::amr::Stepper: no finite stable dt"
                                  + detail::at_level(ln, t));
@@ -399,9 +425,15 @@ inline double level_dt(StepSpec const& spec, Stepping& s, LevelStepAt const& at,
     return s.level_dts.at(at.ln);
 }
 
-inline double end_step(Stepping& s)
+inline double end_of(Stepping const& s)
 {
-    return s.t = s.clock_start + static_cast<double>(++s.clock_steps) * s.dt;
+    return s.clock_start + static_cast<double>(s.clock_steps + 1) * s.dt;
+}
+
+inline void end_step(Stepping& s, double const end)
+{
+    ++s.clock_steps;
+    s.t = end;
 }
 
 inline bool finished(StepSpec const& spec, Stepping const& s)
@@ -429,13 +461,16 @@ inline double level_dt(StepSpec const&, Stepping&, LevelStepAt const& at, Stable
     return std::min(at.step.coarse_dt, stable(at.ln, at.step.t + at.step.dt));
 }
 
-inline double end_step(Stepping& s)
+inline double end_of(Stepping const& s)
+{
+    return s.t + (s.dt - s.compensation);
+}
+
+inline void end_step(Stepping& s, double const end)
 {
     ++s.clock_steps;
-    double const y    = s.dt - s.compensation;
-    double const next = s.t + y;
-    s.compensation    = (next - s.t) - y;
-    return s.t        = next;
+    s.compensation = (end - s.t) - (s.dt - s.compensation);
+    s.t            = end;
 }
 
 inline bool finished(StepSpec const& spec, Stepping const& s)

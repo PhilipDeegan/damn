@@ -7,6 +7,7 @@
 #include "gtest/gtest.h"
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <functional>
 #include <limits>
@@ -38,6 +39,8 @@ namespace
     {
         std::function<double(std::size_t)> bound_of = [](std::size_t) { return 1.; };
         std::vector<std::vector<double>> dts        = std::vector<std::vector<double>>(3);
+        std::function<void(int, double, bool)> on_after_step{};
+        std::vector<double> level0_ends{};
 
         double bound(std::size_t const ln) { return bound_of(ln); }
         void advance(int const ln, Step const& step)
@@ -48,7 +51,19 @@ namespace
         void first_step(int, double, double, double) {}
         void last_step(int) {}
         void synchronize(int, double) {}
-        void after_step(int, double, bool) {}
+        void after_step(int const ln, double const t, bool const last)
+        {
+            if (ln == 0)
+                level0_ends.push_back(t);
+            if (on_after_step)
+                on_after_step(ln, t, last);
+        }
+    };
+
+    struct AdvanceOnly
+    {
+        int steps = 0;
+        void advance(int, Step const&) { ++steps; }
     };
 
     void run(Stepper<1>& stepper, Hierarchy<1> const& h, Ops& ops,
@@ -216,6 +231,80 @@ TEST(Stepper, aRestartWithAnotherDtSplitsAfresh)
     Ops after;
     run(rest, h, after, {.time_ratio = 2});
     EXPECT_EQ(after.dts[1], (std::vector{.25, .25}));
+}
+
+TEST(Stepper, theOpsHooksAndBoundAreOptional)
+{
+    auto const h = levels(2);
+    Stepper<1> constant;
+    constant.set(constant_steps(.1, 3));
+    AdvanceOnly ops;
+    constant.start(ops);
+    while (!constant.finished())
+        std::ignore = constant.advance(h, ops, {.time_ratio = 2});
+    EXPECT_EQ(ops.steps, 3 * 3);
+
+    Stepper<1> adaptive;
+    adaptive.set(adaptive_steps(1.));
+    EXPECT_THROW(adaptive.start(ops), std::runtime_error); // no bound
+}
+
+TEST(Stepper, aKeptLevelsLoweredBoundIsTakenBeforeItsSubsteps)
+{
+    auto const h = levels(2);
+    double fine  = .5;
+    Ops ops{.bound_of = [&](std::size_t const ln) { return ln == 0 ? 1. : fine; }};
+    Stepper<1> stepper;
+    stepper.set(adaptive_steps(2.));
+    stepper.start(ops);
+    std::ignore = stepper.advance(h, ops, {});
+    EXPECT_EQ(ops.dts[1], (std::vector{.5, .5}));
+
+    fine = .125; // a regrid of level 1 in after_step, say
+    ops.dts[1].clear();
+    std::ignore = stepper.advance(h, ops, {});
+    EXPECT_EQ(ops.dts[1], std::vector<double>(8, .125));
+}
+
+TEST(Stepper, theHooksTimesAreTheClocks)
+{
+    for (auto const& spec : {constant_steps(.1, 7), adaptive_steps(.3)})
+    {
+        auto const h = levels(2);
+        Ops ops{.bound_of = [](std::size_t) { return .03; }};
+        Stepper<1> stepper;
+        stepper.set(spec);
+        stepper.start(ops);
+        std::vector<double> times;
+        while (!stepper.finished())
+        {
+            std::ignore = stepper.advance(h, ops, {});
+            times.push_back(stepper.time().t);
+        }
+        EXPECT_EQ(ops.level0_ends, times);
+    }
+}
+
+TEST(Stepper, aLevelMadeInAFinerLevelsAfterStepIsNewAtItsFirstAdvance)
+{
+    auto h       = levels(2);
+    h.max_levels = 3;
+    Ops ops{.bound_of = [](std::size_t const ln) { return ln == 2 ? .1 : 1.; }};
+    ops.on_after_step = [&](int const ln, double, bool const last) {
+        if (ln == 1 and last and !level_exists(h, 2))
+            set_level(h, make_level(2, std::vector{Box1{std::array{20}, std::array{27}}}));
+    };
+    Stepper<1> stepper;
+    stepper.set(adaptive_steps(2.));
+    stepper.start(ops);
+    std::ignore = stepper.advance(h, ops, {});
+    ASSERT_TRUE(level_exists(h, 2));
+    EXPECT_TRUE(ops.dts[2].empty());
+
+    std::ignore = stepper.advance(h, ops, {});
+    ASSERT_FALSE(ops.dts[2].empty());
+    for (auto const dt : ops.dts[2]) // within TimeRefinement's sqrt(eps) of its substep count
+        EXPECT_LE(dt, .1 * (1 + std::sqrt(std::numeric_limits<double>::epsilon())));
 }
 } // namespace damn::amr
 
