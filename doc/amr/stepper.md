@@ -8,7 +8,7 @@ stepping; the caller's ops do the levels' work:
 |---|---|
 | the `StepSpec`, its mode's functions | `bound(ln)`: level `ln`'s stable dt over the ranks (adaptive only) |
 | where the run is in time: `Stepping` (`time()`) | `advance(ln, step)`: a level's step |
-| the substeps' split, kept across steps | `prepare_step`, `first_step`, `last_step`, `synchronize`, `after_step`: `TimeRefinement`'s hooks |
+| the substeps' split, kept across steps | `prepare_step`, `first_step`, `last_step`, `synchronize`, `after_step`: `TimeRefinement`'s hooks, each optional |
 | each level's substep count and dts | |
 | the adaptive run stops | |
 | what a restart keeps: `clock_state()`, `split_state()`, `restore()` | |
@@ -16,7 +16,8 @@ stepping; the caller's ops do the levels' work:
 - `set(spec)`.
 - `start(ops)`: from `time().start`, the levels' dts and the split afresh, a restored clock
   continued when the spec resumes it; the first step's dt (`time().dt`).
-- `advance(h, ops, split)`: a level 0 step, the split made from `split` on the first; its dt.
+- `advance(h, ops, split)`: a level 0 step, the split made from `split` on the first; its dt. The
+  levels step to the clock's end of the step (`end_of`), so the hooks' times and `time().t` agree.
 - `finished()`: the spec's.
 
 ## Modes
@@ -29,7 +30,7 @@ level0_dt_shrink_max)` make the `StepSpec`, its mode's functions chosen once (`s
 |---|---|---|
 | `next_dt` | `dt` | level 0's stable dt, at most what is left to `final_time` (the compensated time's: the last step ends on it) |
 | `level_dt` | the table: level `ln`'s dt its coarser level's over `ln`'s time ratio | level 0 its step's; a finer level its stable dt, at most its coarser level's step: after each substep, and before a new level's first (`TimeRefinement`'s `level_dt` hook) |
-| `end_step` | `start + n * dt`: no rounding accumulated | a Kahan sum |
+| `end_of`, `end_step` | `start + n * dt`: no rounding accumulated | a Kahan sum |
 | `finished` | `step_count` steps by this job | `final_time` reached |
 | `resumes` | a restart's clock of the same mode and dt | a restart's clock of the same mode |
 
