@@ -62,3 +62,11 @@ rank: e.g. particles counted per block on the rank that holds the box, then summ
 ranks.
 
 The result is a `Partition`: the boxes along the curve, and their ranks, non decreasing.
+
+## When to rebalance level 0 (`CoarsestRebalanceCheck`, `amr/rebalance_check.hpp`)
+
+Asked once per step whether level 0 is rebalanced. The workloads are gathered (a collective) only
+when a check is due, and every rank holds the same state, so they agree on when. A check
+rebalances when the most loaded rank is more than `tolerance` over the average. After a balanced
+check the interval grows by `backoff`, up to `max_interval`; after a rebalance it restarts from
+`first`. Tests: `tst/damn/amr/test_rebalance_check.cpp`.

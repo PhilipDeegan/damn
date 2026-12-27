@@ -54,6 +54,7 @@ profile:
         tst/damn/mpi/test_mpi_inter_level.cpp
         tst/damn/mpi/test_mpi_clustering.cpp
         tst/damn/mpi/test_mpi_scope_timing.cpp
+        tst/damn/mpi/test_mpi_level_field.cpp
 
 # work modes on mock fields (etc/bench/mpi/copy_overlap.cpp: whole_patch vs
 #  distance_first_overlaps), built on request: mkn build -p bench_damn_mpi -x res/mkn/mpi -dKO
@@ -93,6 +94,7 @@ profile:
         tst/damn/core/test_bon.cpp
         tst/damn/core/test_suboptimal.cpp
         tst/damn/core/test_one_of.cpp
+        tst/damn/core/math/test_lanes.cpp
         tst/damn/input/test_input.cpp
         tst/damn/amr/test_hierarchy.cpp
         tst/damn/amr/test_level_data.cpp
@@ -112,11 +114,14 @@ profile:
         tst/damn/amr/test_physical_boundary.cpp
         tst/damn/amr/test_time_refinement.cpp
         tst/damn/amr/test_stepper.cpp
+        tst/damn/amr/test_rebalance_check.cpp
+        tst/damn/amr/test_masked.cpp
         tst/damn/amr/test_device_field_refine.cpp
         tst/damn/core/exec/test_thread_pool.cpp
         tst/damn/core/exec/test_thread_pool_sync.cpp
         tst/damn/core/exec/test_execution_model.cpp
         tst/damn/core/exec/test_work_graph.cpp
+        tst/damn/core/exec/test_work_graph_weights.cpp
         tst/damn/core/exec/test_executor.cpp
 
 # clang-tidy report (.clang-tidy) over the core tests and the damn headers they include, needs
