@@ -19,7 +19,7 @@ struct Masked
     using Box_t = damn::core::Box<int, dim>;
     Op op;
     std::vector<Box_t> const* covered;
-    int stencil = Op{}.stencil;
+    int stencil = op.stencil;
 
     // box less every covered box, the covered points of a box given by points(box)
     MKN_KUL_FN_SIG_RET std::vector<Box_t> uncovered(Box_t const& box, auto&& points) const

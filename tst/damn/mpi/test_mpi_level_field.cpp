@@ -13,6 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <map>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -129,6 +130,24 @@ TEST(LevelField, aBoxInsideAnother)
 {
     expect_built<2>({{{0, 0}, {9, 9}}, {{3, 3}, {5, 5}}});
     expect_built<2>({{{3, 3}, {5, 5}}, {{0, 0}, {9, 9}}});
+}
+
+TEST(LevelField, aThrowingValueLeavesNoPartOfItsBox)
+{
+    Box_t<2> const thrown{{0, 0}, {3, 3}}, kept{{4, 0}, {5, 1}};
+    damn::amr::LevelFieldBuilder<2> builder;
+    int values = 0;
+    EXPECT_THROW(builder.add(thrown,
+                             [&](auto const&) {
+                                 if (++values == 3)
+                                     throw std::runtime_error("value_at");
+                                 return 1.;
+                             }),
+                 std::runtime_error);
+    add(builder, 1, kept);
+    auto const field = builder.build();
+    EXPECT_EQ(field.boxes, (std::vector{kept}));
+    EXPECT_EQ(field.values.size(), kept.size());
 }
 
 TEST(LevelField, noBoxes)

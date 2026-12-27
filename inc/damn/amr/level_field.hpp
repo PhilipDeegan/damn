@@ -56,8 +56,17 @@ private:
 template<std::size_t dim>
 void LevelFieldBuilder<dim>::add(Box_t const& box, auto&& value_at)
 {
-    boxes_.push_back(box);
-    damn::core::for_each_point(box, [&](auto const& p) { values_.push_back(value_at(p)); });
+    auto const before = values_.size();
+    try
+    {
+        damn::core::for_each_point(box, [&](auto const& p) { values_.push_back(value_at(p)); });
+        boxes_.push_back(box);
+    }
+    catch (...) // the builder as it was: no box without all its values
+    {
+        values_.resize(before);
+        throw;
+    }
 }
 
 template<std::size_t dim>
@@ -66,8 +75,10 @@ void LevelFieldBuilder<dim>::gather(damn::comm::Comm const& comm)
     if (comm.size() == 1)
         return;
     damn::comm::all_reduce(std::span{dual_}, damn::comm::Op::max, comm);
-    boxes_  = damn::comm::all_gather_flat(std::span<Box_t const>{boxes_}, comm);
-    values_ = damn::comm::all_gather_flat(std::span<double const>{values_}, comm);
+    auto boxes  = damn::comm::all_gather_flat(std::span<Box_t const>{boxes_}, comm);
+    auto values = damn::comm::all_gather_flat(std::span<double const>{values_}, comm);
+    boxes_      = std::move(boxes);
+    values_     = std::move(values);
 }
 
 template<std::size_t dim>

@@ -46,8 +46,11 @@ struct CoarsestRebalanceCheck
             interval = std::max<std::size_t>(first, 1);
         steps_to_next_check = interval - 1;
         if (!rebalance)
-            interval = std::min(interval * std::max<std::size_t>(backoff, 1),
-                                std::max<std::size_t>(max_interval, 1));
+        {
+            auto const cap  = std::max<std::size_t>(max_interval, 1);
+            auto const grow = std::max<std::size_t>(backoff, 1);
+            interval        = interval > cap / grow ? cap : std::min(interval * grow, cap);
+        }
         return rebalance;
     }
 };

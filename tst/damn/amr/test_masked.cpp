@@ -30,6 +30,7 @@ TEST(Masked, onlyWhereNothingIsCovered)
                                     Box2{std::array{6, 0}, std::array{7, 7}}};
     Masked<Count, 2> const masked{.op = {}, .covered = &covered};
     EXPECT_EQ(masked.stencil, 1);
+    EXPECT_EQ((Masked<Count, 2>{.op = {.stencil = 2}, .covered = &covered}.stencil), 2);
 
     Box2 const box{std::array{0, 0}, std::array{7, 7}};
     std::vector<Box2> done;

@@ -3,6 +3,7 @@
 #include "gtest/gtest.h"
 
 #include <cstddef>
+#include <tuple>
 #include <vector>
 
 namespace damn::amr
@@ -37,6 +38,18 @@ TEST(CoarsestRebalanceCheck, theIntervalBacksOffUntilARebalance)
     }
     // intervals 2, 4, 5, then from 2 again after the rebalance
     EXPECT_EQ(checked, (std::vector<std::size_t>{0, 2, 6, 11, 13}));
+}
+
+TEST(CoarsestRebalanceCheck, aHugeBackoffStopsAtTheCap)
+{
+    CoarsestRebalanceCheck check{.first = 2, .backoff = std::size_t{1} << 63, .max_interval = 5};
+    std::vector<std::size_t> checked;
+    for (std::size_t step = 0; step < 13; ++step)
+        std::ignore = check([&] {
+            checked.push_back(step);
+            return std::vector<double>{1, 1};
+        });
+    EXPECT_EQ(checked, (std::vector<std::size_t>{0, 2, 7, 12}));
 }
 } // namespace damn::amr
 

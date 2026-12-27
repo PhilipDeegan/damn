@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <iterator>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace damn::core
@@ -40,9 +41,10 @@ GroupedWeights::operator()(std::vector<std::size_t> const& fanout, std::size_t c
         leaves_now_[b] = std::size(weights(b));
     if (!layout_ or fanout != fanout_ or leaves_now_ != leaves_)
     {
+        auto layout = std::make_shared<mkn::kul::NestedSpanLayout<2> const>(
+            std::array<std::vector<std::size_t>, 1>{fanout}, leaves_now_);
         fanout_ = fanout, leaves_ = leaves_now_;
-        layout_ = std::make_shared<mkn::kul::NestedSpanLayout<2> const>(
-            std::array<std::vector<std::size_t>, 1>{fanout}, leaves_);
+        layout_ = std::move(layout);
     }
     nested_.resize(layout_->size());
     for (std::size_t b = 0; b < boxes; ++b)
