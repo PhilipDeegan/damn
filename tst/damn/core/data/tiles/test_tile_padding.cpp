@@ -20,6 +20,11 @@ namespace
     Box<int, 3> const tile{{0, 0, 0}, {9, 7, 5}}; // 10 x 8 x 6 cells
 } // namespace
 
+static_assert(tile_shape(Box<int, 3>{{0, 0, 0}, {9, 7, 5}}, Centerings<3>{D, D, D}, gw,
+                         TilePadding{.yee = true})
+                  .values()
+              == 14u * 13 * 11);
+
 TEST(TilePadding, packedThePitchIsTheShape)
 {
     auto const s = tile_shape(tile, Centerings<3>{P, D, D}, gw, TilePadding{});

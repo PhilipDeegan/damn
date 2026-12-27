@@ -46,8 +46,15 @@ static_assert(ghost_end(P, n, gw) == 14);
 static_assert(ghost_end(D, n, gw) == 13);
 
 static_assert(flip(P) == D && flip(D) == P);
-static_assert(next_index(P, 4) == 5 && next_index(D, 4) == 4);
-static_assert(prev_index(P, 4) == 4 && prev_index(D, 4) == 3);
+
+// the extents at compile time too
+constexpr Box<int, 2> constant_cells{{5, -3}, {14, 4}};
+constexpr Centerings<2> constant_c{P, D};
+static_assert(physical_nodes(constant_cells, constant_c) == std::array<std::uint32_t, 2>{11, 8});
+static_assert(alloc_shape(constant_cells, constant_c, gw) == std::array<std::uint32_t, 2>{15, 12});
+static_assert(local_domain_box(constant_cells, constant_c, gw).upper[1] == 9);
+static_assert(local_ghost_box(constant_cells, constant_c, gw).upper[0] == 14);
+static_assert(centered_ghost_box(constant_cells, constant_c, gw).lower[1] == -5);
 
 
 TEST(Centering, nodeCountsAndAllocShape1D)

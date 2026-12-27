@@ -8,6 +8,7 @@
 #include "damn/core/def/damn_config.hpp"
 #include "damn/core/geometry/centering.hpp"
 
+#include <cassert>
 #include <cstddef>
 
 namespace damn::amr::cartesian::yee
@@ -18,10 +19,10 @@ MKN_KUL_FN_SIG_RET constexpr core::Centerings<dim> node() DAMN_ALL;
 // dual everywhere (cell averages)
 template<std::size_t dim = 3>
 MKN_KUL_FN_SIG_RET constexpr core::Centerings<dim> cell() DAMN_ALL;
-// the face normal to d: primal along d, dual across (a normal component, a flux through it)
+// the face normal to d (< dim): primal along d, dual across (a normal component, a flux through it)
 template<std::size_t dim = 3>
 MKN_KUL_FN_SIG_RET constexpr core::Centerings<dim> face(std::size_t d) DAMN_ALL;
-// the edge along d: dual along d, primal across (a tangential component)
+// the edge along d (< dim): dual along d, primal across (a tangential component)
 template<std::size_t dim = 3>
 MKN_KUL_FN_SIG_RET constexpr core::Centerings<dim> edge(std::size_t d) DAMN_ALL;
 } // namespace damn::amr::cartesian::yee
@@ -44,6 +45,7 @@ constexpr core::Centerings<dim> cell() DAMN_ALL
 template<std::size_t dim>
 constexpr core::Centerings<dim> face(std::size_t const d) DAMN_ALL
 {
+    assert(d < dim);
     auto c = cell<dim>();
     c[d]   = core::Centering::primal;
     return c;
@@ -52,6 +54,7 @@ constexpr core::Centerings<dim> face(std::size_t const d) DAMN_ALL
 template<std::size_t dim>
 constexpr core::Centerings<dim> edge(std::size_t const d) DAMN_ALL
 {
+    assert(d < dim);
     auto c = node<dim>();
     c[d]   = core::Centering::dual;
     return c;
