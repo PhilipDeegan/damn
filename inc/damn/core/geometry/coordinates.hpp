@@ -4,7 +4,6 @@
 // the physical coordinates of every point of an AMR box, one vector per direction, with the AMR
 //  index of each entry in the same order: doc/core/geometry/centering.md
 
-#include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/box_spans.hpp"
 #include "damn/core/geometry/centered_box.hpp" // IWYU pragma: keep (coordinate: a dependent call)
 #include "damn/core/geometry/centering.hpp"
@@ -19,6 +18,9 @@
 
 namespace damn::core
 {
+template<typename Type, std::size_t dim>
+struct Box;
+
 template<std::size_t dim>
 struct CoordinateVectors
 {
