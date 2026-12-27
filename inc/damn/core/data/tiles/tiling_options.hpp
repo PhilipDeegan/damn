@@ -117,6 +117,13 @@ inline TilingSpec default_tiling()
     return TilingSpec::of<TilingMode::greedy>();
 }
 
+// the tiling of a layout's tile sets: its tiling (a TilingSpec const*), null: default_tiling()
+template<typename Layout_t>
+TilingSpec tiling_of(Layout_t const& layout)
+{
+    return layout.tiling ? *layout.tiling : default_tiling();
+}
+
 // the tiles' lengths along an axis of `length` cells, each a multiple of step; count: at most
 //  counts[axis] tiles, fewer where the axis has fewer units (cells, or pairs on fine levels)
 inline std::vector<std::size_t> tile_lengths(TilingCount const& count, std::size_t const length,
