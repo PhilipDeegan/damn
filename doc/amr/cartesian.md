@@ -9,6 +9,7 @@ structs.
 | `patch_shape.hpp` | `PatchShape`: the patches' sizes a decomposition chops boxes to (doc/amr/decompose.md) |
 | `links.hpp` | `Reach`, `Links`, `link`: a level's links |
 | `coupling.hpp` | `coupling`: a level's `Coupling` (doc/amr/decompose.md#coupling) from the levels' `Reach` |
+| `yee.hpp` | `yee::node`, `cell`, `face(d)`, `edge(d)`: the staggered grid's centerings (doc/core/geometry/centering.md) |
 
 ## Links
 
