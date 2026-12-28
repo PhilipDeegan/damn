@@ -48,6 +48,8 @@ namespace
     };
     using Layout_t = PatchLayout<Options{2, 2}>;
     static_assert(IsPatchLayout<Layout_t>);
+    static_assert(cell_count(Layout_t{Box<int, 2>{{5, -3}, {14, 4}}, {0.1, 0.2}, {}, 1})
+                  == std::array<std::uint32_t, 2>{10, 8});
 
     template<typename T>
     auto box(std::array<T, 2> const& lower, std::array<T, 2> const& upper)

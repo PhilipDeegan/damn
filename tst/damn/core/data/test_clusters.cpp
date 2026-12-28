@@ -5,6 +5,7 @@
 #include "gtest/gtest.h"
 
 #include <cstddef>
+#include <limits>
 #include <set>
 #include <stdexcept>
 
@@ -73,10 +74,24 @@ TEST(Clusters, blocksWhateverThePatchesExtents)
     EXPECT_EQ(storage_key(&spec, narrow), storage_key(&spec, inside));
 }
 
+TEST(Clusters, blocksFloorAtTheLargestCells)
+{
+    auto const spec = ClustersSpec::of<ClustersMode::blocks>(
+        {.cells = static_cast<std::size_t>(std::numeric_limits<int>::max())});
+    EXPECT_EQ(cluster_key(&spec, Box<int, 1>{{1}, {2}}, 0)[0], 0);
+    EXPECT_EQ(cluster_key(&spec, Box<int, 1>{{-2}, {-1}}, 0)[0], -1);
+    auto const eights = ClustersSpec::of<ClustersMode::blocks>({.cells = 8});
+    EXPECT_EQ(cluster_key(&eights, Box<int, 1>{{-8}, {-1}}, 0)[0], -1);
+    EXPECT_EQ(cluster_key(&eights, Box<int, 1>{{-9}, {-1}}, 0)[0], -2);
+}
+
 TEST(Clusters, validate)
 {
     EXPECT_THROW(ClustersBlocks{.cells = 0}.validate(), std::runtime_error);
     EXPECT_NO_THROW(ClustersBlocks{.cells = 1}.validate());
+    auto const largest = static_cast<std::size_t>(std::numeric_limits<int>::max());
+    EXPECT_NO_THROW(ClustersBlocks{.cells = largest}.validate());
+    EXPECT_THROW(ClustersBlocks{.cells = largest + 1}.validate(), std::runtime_error);
     EXPECT_THROW(ClustersCoupling{.retune = 1}.validate(), std::runtime_error);
     EXPECT_THROW(ClustersCoupling{.margin = -2}.validate(), std::runtime_error);
     EXPECT_THROW(ClustersCoupling{.lag = 10}.validate(), std::runtime_error);

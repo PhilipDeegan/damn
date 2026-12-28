@@ -20,7 +20,7 @@ cluster's patches worked on together. `ClustersSpec` is a `OneOf` (doc/core/one_
 - `ClustersCoupling`'s `margin`, `lag` and `retune` are for the client's stepping: the cells
   kept beyond what the finer level reads (-1: the client's default), the stages the rest may run
   behind the first cluster, and how often to time both ways and keep the faster (0: off).
-  `validate()` checks their ranges, as `ClustersBlocks::validate()` checks `cells`.
+  `validate()` checks their ranges, as `ClustersBlocks::validate()` checks `cells` (1 to the largest `int`).
 
 A patch's layout points at its level's spec (`PatchLayout::clusters`,
 doc/core/data/grid/patch_layout.md).

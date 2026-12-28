@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <string_view>
 
@@ -106,8 +107,8 @@ namespace damn::core
 {
 inline void ClustersBlocks::validate() const
 {
-    if (cells < 1)
-        throw std::runtime_error("ClustersBlocks: cells above 0");
+    if (cells < 1 || cells > static_cast<std::size_t>(std::numeric_limits<int>::max()))
+        throw std::runtime_error("ClustersBlocks: cells from 1 to the largest int");
 }
 
 inline void ClustersCoupling::validate() const
@@ -142,7 +143,7 @@ ClusterKey<dim> cluster_key(ClustersBlocks const& blocks, Box<int, dim> const& b
     {
         long const side = static_cast<long>(blocks.cells);
         long const at   = box.lower[d];
-        key[d]          = at >= 0 ? at / side : -((side - 1 - at) / side); // floor
+        key[d]          = at / side - (at % side < 0 ? 1 : 0); // floor
     }
     return key;
 }

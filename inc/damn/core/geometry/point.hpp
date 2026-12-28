@@ -131,9 +131,9 @@ public:
 
 
     template<typename DestType = Type>
-    MKN_KUL_FN_SIG_RET auto toArray() const DAMN_ALL
+    MKN_KUL_FN_SIG_RET constexpr auto toArray() const DAMN_ALL
     {
-        std::array<DestType, dimension> destArray;
+        std::array<DestType, dimension> destArray{};
         for (auto i = 0u; i < dimension; ++i)
         {
             destArray[i] = static_cast<DestType>(r[i]);
