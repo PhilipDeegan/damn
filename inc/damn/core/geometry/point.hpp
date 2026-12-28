@@ -197,7 +197,7 @@ public:
 
 
     template<template<typename, std::size_t> typename Arr, typename T>
-    auto& operator+=(Arr<T, dim> const& value) DAMN_ALL
+    constexpr auto& operator+=(Arr<T, dim> const& value) DAMN_ALL
     {
         for (auto iDim = 0u; iDim < dim; ++iDim)
             r[iDim] += value[iDim];
@@ -205,7 +205,7 @@ public:
     }
 
     template<template<typename, std::size_t> typename Arr, typename T>
-    auto& operator-=(Arr<T, dim> const& value) DAMN_ALL
+    constexpr auto& operator-=(Arr<T, dim> const& value) DAMN_ALL
     {
         for (auto iDim = 0u; iDim < dim; ++iDim)
             r[iDim] -= value[iDim];
@@ -213,7 +213,7 @@ public:
     }
 
 
-    auto& operator+=(Type const& value) DAMN_ALL
+    constexpr auto& operator+=(Type const& value) DAMN_ALL
     {
         for (auto iDim = 0u; iDim < dim; ++iDim)
             r[iDim] += value;
@@ -226,7 +226,7 @@ public:
     //     return *this;
     // }
 
-    auto& operator-=(Type const& value) DAMN_ALL
+    constexpr auto& operator-=(Type const& value) DAMN_ALL
     {
         for (auto iDim = 0u; iDim < dim; ++iDim)
             r[iDim] -= value;
@@ -239,26 +239,38 @@ public:
     //     return *this;
     // }
 
-    auto& operator*=(Type const& value) DAMN_ALL
+    constexpr auto& operator*=(Type const& value) DAMN_ALL
     {
         for (auto iDim = 0u; iDim < dim; ++iDim)
             r[iDim] *= value;
         return *this;
     }
-    auto& operator*=(std::array<Type, dim> const& value) DAMN_ALL
+    constexpr auto& operator*=(std::array<Type, dim> const& value) DAMN_ALL
     {
         for (auto iDim = 0u; iDim < dim; ++iDim)
             r[iDim] *= value[iDim];
         return *this;
     }
 
-    auto operator+(Type const& value) const DAMN_ALL { return Point{r} += value; }
-    auto operator+(std::array<Type, dim> const& value) const DAMN_ALL { return Point{r} += value; }
-    auto operator+(Point<Type, dim> const& value) const DAMN_ALL { return (*this) + value.r; }
+    constexpr auto operator+(Type const& value) const DAMN_ALL { return Point{r} += value; }
+    constexpr auto operator+(std::array<Type, dim> const& value) const DAMN_ALL
+    {
+        return Point{r} += value;
+    }
+    constexpr auto operator+(Point<Type, dim> const& value) const DAMN_ALL
+    {
+        return (*this) + value.r;
+    }
 
-    auto operator-(Type const& value) const DAMN_ALL { return Point{r} -= value; }
-    auto operator-(std::array<Type, dim> const& value) const DAMN_ALL { return Point{r} -= value; }
-    auto operator-(Point<Type, dim> const& value) const DAMN_ALL { return (*this) - value.r; }
+    constexpr auto operator-(Type const& value) const DAMN_ALL { return Point{r} -= value; }
+    constexpr auto operator-(std::array<Type, dim> const& value) const DAMN_ALL
+    {
+        return Point{r} -= value;
+    }
+    constexpr auto operator-(Point<Type, dim> const& value) const DAMN_ALL
+    {
+        return (*this) - value.r;
+    }
 
     auto operator*(Type const& value) const DAMN_ALL { return Point{r} *= value; }
     auto operator*(std::array<Type, dim> const& value) const DAMN_ALL { return Point{r} *= value; }

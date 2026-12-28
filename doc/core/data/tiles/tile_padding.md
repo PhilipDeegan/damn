@@ -12,8 +12,10 @@ patch's slice of a field, the padding strategies of damn #110 chosen per tile at
 
 `tile_shape(tile, centering, ghost_width, padding)` gives a `TileShape`: its `shape` (the
 values, ghosts included: `alloc_shape`, doc/core/geometry/centering.md) and its `pitch` (the
-values allocated). `strides()` (C order) and `values()` follow from the pitch. Views and kernels
-index through the strides, so a padded tile reads like a packed one. `align` places the tile's
+values allocated). `strides()` (C order) and `values()` follow from the pitch: a padded tile
+reads like a packed one through a view that indexes with them. damn's `BoxSpan`
+(`core/memory/box_span.hpp`) computes offsets from its box's shape, not these strides, so it
+reads only packed tiles: padded ones need a view that takes the strides. `align` places the tile's
 start in the slice, so the code laying out the tiles applies it; the shape does not depend on it.
 
 Measurements of each padding (CPU, plamn's kernels): plamn's doc/models/tile_padding.md. Packed

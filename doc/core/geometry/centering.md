@@ -45,7 +45,7 @@ default (`yee::face<2>(d)` for 2D).
 |---|---|
 | `yee::node()` | primal everywhere |
 | `yee::cell()` | dual everywhere |
-| `yee::face(d)` | the face normal to `d`: primal along `d`, dual across, for a normal component or a flux through it |
-| `yee::edge(d)` | the edge along `d`: dual along `d`, primal across, for a tangential component |
+| `yee::face(d)`, `d < dim` | the face normal to `d`: primal along `d`, dual across, for a normal component or a flux through it |
+| `yee::edge(d)`, `d < dim` | the edge along `d`: dual along `d`, primal across, for a tangential component |
 
 Tests: `tst/damn/core/geometry/test_centering.cpp`, `tst/damn/core/data/grid/test_patch_layout.cpp` (coordinates).
