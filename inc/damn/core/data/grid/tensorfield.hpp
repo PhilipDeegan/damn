@@ -6,7 +6,6 @@
 #include "damn/core/data/grid/grid_tiles.hpp"
 #include "damn/core/def.hpp"
 #include "damn/core/def/damn_config.hpp"
-
 #include "mkn/kul/for.hpp"
 #include "mkn/kul/meta.hpp"
 
@@ -14,7 +13,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <format>
 #include <initializer_list>
 #include <iostream>
 #include <iterator>

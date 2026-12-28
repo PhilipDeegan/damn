@@ -7,7 +7,6 @@
 #include "damn/core/geometry/centering.hpp"
 #include "damn/core/logger.hpp"
 #include "damn/core/memory/allocators.hpp"
-
 #include "mkn/kul/math.hpp"
 #include "mkn/kul/meta.hpp"
 #include "mkn/kul/std/array.hpp"
@@ -19,7 +18,6 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <format>
 #include <ostream>
 #include <stdexcept>
 #include <string>
