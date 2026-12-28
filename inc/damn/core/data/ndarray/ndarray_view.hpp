@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <stdexcept>
@@ -162,8 +163,9 @@ public:
     template<typename Vec>
     void reset(Vec& vec, std::array<std::uint32_t, dim> const& nCells) DAMN_ALL
     {
+        assert(mkn::kul::math::product(nCells) <= vec.size());
         this->ptr_    = vec.data();
-        this->size_   = vec.size();
+        this->size_   = mkn::kul::math::product(nCells);
         this->nCells_ = nCells;
     }
 
@@ -198,8 +200,8 @@ public:
     MKN_KUL_FN_SIG_RET auto operator[](NdArrayMask const& mask) { return MaskedView{*this, mask}; }
 
 private:
-    pointer_type ptr_  = nullptr;
-    std::size_t size_  = 0;
+    pointer_type ptr_                      = nullptr;
+    std::size_t size_                      = 0;
     std::array<std::uint32_t, dim> nCells_ = {};
 };
 
@@ -219,8 +221,8 @@ class NdArrayViewSpan
 
 public:
     std::size_t static const dimension = dim;
-    using type       = V;
-    using value_type = V;
+    using type                         = V;
+    using value_type                   = V;
 
     NdArrayViewSpan() DAMN_ALL = default;
 
@@ -269,8 +271,8 @@ public:
     }
 
 private:
-    V* ptr_                              = nullptr;
-    std::size_t size_                    = 0;
+    V* ptr_                                = nullptr;
+    std::size_t size_                      = 0;
     std::array<std::uint32_t, dim> nCells_ = {};
 };
 

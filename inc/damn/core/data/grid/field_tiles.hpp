@@ -511,10 +511,9 @@ auto untiled_view(T&& untiled)
         return T_t{untiled};
     else if constexpr (requires { T_t::rank; }) // a tensor field
     {
-        using Field_t = typename T_t::field_type::Super;
+        using Field_t = decltype(untiled_view(std::declval<typename T_t::field_type const&>()));
         using V_t     = basic::TensorField<Field_t, T_t::rank>;
-        return untiled.template as<V_t>(
-            [](auto& c) { return Field_t{static_cast<Field_t const&>(c)}; });
+        return untiled.template as<V_t>([](auto& c) { return untiled_view(c); });
     }
     else if constexpr (requires {
                            requires !std::is_same_v<std::remove_cvref_t<decltype(*untiled)>, T_t>;

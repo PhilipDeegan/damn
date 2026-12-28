@@ -13,7 +13,7 @@
 #include "damn/core/geometry/box_spans.hpp"
 
 #include <cstddef>
-#include <stdexcept>
+#include <stdexcept> // IWYU pragma: keep (std::runtime_error, without a GPU build)
 
 namespace damn::core
 {

@@ -24,6 +24,7 @@
 #include <string>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 
 namespace client
 {
@@ -191,6 +192,31 @@ TEST(Fields, aReshapedGridsViewHasItsNewShape)
     grid.fill(3.);
     EXPECT_DOUBLE_EQ(grid.data()[3], 3.);
     EXPECT_DOUBLE_EQ(grid.data()[4], 1.); // beyond the shape: untouched
+}
+
+TEST(Fields, aReshapedGridsCopyHasItsShapesSize)
+{
+    Grid_t grid{"rho", Scalar::rho, std::array<std::uint32_t, 1>{9}, 1.};
+    grid.reshape(std::array<std::uint32_t, 1>{4});
+    Grid_t const copy{grid};
+    EXPECT_EQ(copy.size(), 4u);
+    Grid_t const moved{std::move(grid)};
+    EXPECT_EQ(moved.size(), 4u);
+}
+
+TEST(Fields, aTensorOfGridsViewIsOverItsValues)
+{
+    using VecGrid_t = VecField<Grid_t, client::Quantity>;
+    auto const L    = layout_of_12();
+    VecGrid_t B{"B", client::Quantity::Vector::B, L};
+    VecGrid_t const& cB = B;
+    auto const view     = untiled_view(cB);
+    auto const mview    = untiled_view(B);
+    for (std::size_t i = 0; i < 3; ++i)
+    {
+        EXPECT_EQ(view[i].data(), B[i].data());
+        EXPECT_EQ(mview[i].data(), B[i].data());
+    }
 }
 
 TEST(Fields, copiesNeedTheSameTiles)

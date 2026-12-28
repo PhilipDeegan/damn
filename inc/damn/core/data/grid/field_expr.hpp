@@ -154,6 +154,8 @@ namespace damn::core
 template<typename Field>
 MKN_KUL_FN_SIG_RET auto of(Field const& f)
 {
+    if constexpr (requires { Field::is_c_ordered; })
+        static_assert(Field::is_c_ordered, "of: a leaf reads in C order");
     using T = std::remove_cv_t<std::remove_reference_t<decltype(*f.data())>>;
     return expr::Leaf<Field::dimension, T>{{f.data(), f.shape()}};
 }
