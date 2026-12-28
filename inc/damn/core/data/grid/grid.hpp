@@ -56,7 +56,7 @@ public:
     template<typename... Dims>
     Grid(std::string const& name, PhysicalQuantity qty, Dims... dims)
         requires(std::is_integral_v<Dims> && ...)
-        : Grid{name, qty, std::array{dims...}}
+        : Grid{name, qty, std::array<std::uint32_t, dimension>{static_cast<std::uint32_t>(dims)...}}
     {
         static_assert(sizeof...(Dims) == dimension, "Invalid dimension");
     }
@@ -80,6 +80,20 @@ public:
         damn::core::mem::copy<alloc_mode>(Super::data(), that.data(), Super::size());
     }
 
+    // owning its values: usable unless empty, never set from another's
+    bool isUsable() const { return field_.isUsable(); }
+    bool isSettable() const { return false; }
+
+    MKN_KUL_FN_SIG_RET auto& vector() const { return Super::vector(); }
+
+    // the storage as shape (within its capacity): field_ too
+    Grid& reshape(auto const& shape)
+    {
+        Super::reshape(shape);
+        field_ = field_type{name_, qty_, Super::data(), Super::shape()};
+        return *this;
+    }
+
     void zero() { field_.zero(); }              // is always usable
     void fill(auto const v) { field_.fill(v); } // is always usable
 
@@ -95,6 +109,10 @@ public:
     friend std::ostream& operator<<(std::ostream& out, Grid const&);
 
 private:
+    // resetting the storage or resizing its vector would leave field_ on the old values
+    using Super::reset;
+    using Super::vector;
+
     std::string name_{"No Name"};
     PhysicalQuantity qty_;
     field_type field_{name_, qty_, Super::data(), Super::shape()};

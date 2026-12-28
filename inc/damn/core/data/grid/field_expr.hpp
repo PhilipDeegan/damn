@@ -45,13 +45,14 @@ struct Leaf
     }
 };
 
+template<typename T>
 struct Scalar
 {
     using expr_tag = void;
 
-    double value;
+    T value;
 
-    MKN_KUL_FN_SIG_RET double operator()(auto const&) const DAMN_ALL { return value; }
+    MKN_KUL_FN_SIG_RET T operator()(auto const&) const DAMN_ALL { return value; }
 };
 
 struct Plus
@@ -98,7 +99,7 @@ MKN_KUL_FN_SIG_RET auto lift(T const& t)
     if constexpr (Expr<T>)
         return t;
     else
-        return Scalar{static_cast<double>(t)};
+        return Scalar<T>{t};
 }
 
 template<typename Op>
@@ -108,19 +109,8 @@ MKN_KUL_FN_SIG_RET auto binary(auto const& a, auto const& b)
     using R = decltype(lift(b));
     return Binary<Op, L, R>{lift(a), lift(b)};
 }
-} // namespace damn::core::expr
 
-
-namespace damn::core
-{
-// a field as an expression leaf (a view, no ownership)
-template<typename Field>
-MKN_KUL_FN_SIG_RET auto of(Field const& f)
-{
-    using T = std::remove_cv_t<std::remove_reference_t<decltype(*f.data())>>;
-    return expr::Leaf<Field::dimension, T>{{f.data(), f.shape()}};
-}
-
+// the operators beside the expressions, found by ADL
 
 template<ExprOperand A, ExprOperand B>
     requires(Expr<A> or Expr<B>)
@@ -154,6 +144,18 @@ template<Expr E>
 MKN_KUL_FN_SIG_RET auto operator-(E const& e)
 {
     return expr::Negate<E>{e};
+}
+} // namespace damn::core::expr
+
+
+namespace damn::core
+{
+// a field as an expression leaf (a view, no ownership)
+template<typename Field>
+MKN_KUL_FN_SIG_RET auto of(Field const& f)
+{
+    using T = std::remove_cv_t<std::remove_reference_t<decltype(*f.data())>>;
+    return expr::Leaf<Field::dimension, T>{{f.data(), f.shape()}};
 }
 
 

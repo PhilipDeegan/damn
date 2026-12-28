@@ -17,6 +17,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <algorithm>
 #include <cstdint>
 #include <iosfwd>
 #include <optional>
@@ -63,7 +64,8 @@ public:
     auto constexpr static dimension  = Grid_t::dimension;
 
     // a tile's values start this many values apart (vectorised loops' alignment)
-    static constexpr std::size_t align = damn::aligned_bytes / sizeof(type);
+    static constexpr std::size_t align
+        = (std::max)(std::size_t{1}, damn::aligned_bytes / sizeof(type));
 
     // its own memory
     GridTileSet(std::string const& name, Layout_t const& layout, physical_quantity_type const qty,

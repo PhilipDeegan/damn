@@ -319,6 +319,16 @@ public:
     // tile by tile, the allocator's copy (on the device for unified memory)
     void copyData(FieldTileSet const& that)
     {
+        auto const same_tiles = [&] {
+            if (that.super().size() != super().size())
+                return false;
+            for (std::size_t tidx = 0; tidx < super().size(); ++tidx)
+                if (*that[tidx] != *super()[tidx] or that[tidx]().size() != super()[tidx]().size())
+                    return false;
+            return true;
+        };
+        if (!same_tiles())
+            throw std::runtime_error("FieldTileSet::copyData: other tiles");
         for (std::size_t tidx = 0; tidx < super().size(); ++tidx)
             damn::core::mem::copy<alloc_mode>(super()[tidx]().data(), that[tidx]().data(),
                                               that[tidx]().size());
@@ -506,6 +516,10 @@ auto untiled_view(T&& untiled)
         return untiled.template as<V_t>(
             [](auto& c) { return Field_t{static_cast<Field_t const&>(c)}; });
     }
+    else if constexpr (requires {
+                           requires !std::is_same_v<std::remove_cvref_t<decltype(*untiled)>, T_t>;
+                       })
+        return untiled_view(*untiled); // an owner (Grid, GridTileSet): its view
     else // a field: its view base (a cast: a tile set's base also takes a quantity)
         return typename T_t::Super{static_cast<typename T_t::Super const&>(untiled)};
 }

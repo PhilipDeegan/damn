@@ -1,8 +1,10 @@
 #include "damn/core/data/grid/box_copies.hpp"
 #include "damn/core/data/grid/field.hpp"
+#include "damn/core/data/grid/field_expr.hpp"
 #include "damn/core/data/grid/field_tiles.hpp"
 #include "damn/core/data/grid/grid.hpp"
 #include "damn/core/data/grid/grid_tiles.hpp"
+#include "damn/core/data/grid/level_fields.hpp"
 #include "damn/core/data/grid/patch_layout.hpp"
 #include "damn/core/data/grid/tensorfield.hpp"
 #include "damn/core/data/grid/vecfield.hpp"
@@ -18,7 +20,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
+#include <tuple>
+#include <type_traits>
 
 namespace client
 {
@@ -59,6 +64,12 @@ struct PairView
 inline PairView untiled_view_of(Pair const& p)
 {
     return {p.views + 1};
+}
+
+// a client's expression of two fields, the operators found by ADL
+inline auto sum_of(auto const& a, auto const& b)
+{
+    return damn::core::of(a) + damn::core::of(b);
 }
 } // namespace client
 
@@ -159,6 +170,59 @@ TEST(Fields, boxCopiesRoundTripThroughAnUntiledField)
                            [&](auto const& amr, auto const& local) {
                                EXPECT_DOUBLE_EQ(tile(local), value_at(amr)) << amr;
                            });
+}
+
+TEST(Fields, anOwnersViewIsOverItsValues)
+{
+    Grid_t grid{"rho", Scalar::rho, 4};
+    EXPECT_TRUE(grid.isUsable());
+    EXPECT_EQ(untiled_view(grid).data(), grid.data());
+    auto const L = layout_of_12();
+    Tiles_t tiles{"rho", L, Scalar::rho, 0.};
+    EXPECT_EQ(untiled_view(tiles)()[0]().data(), tiles()[0]().data());
+}
+
+TEST(Fields, aReshapedGridsViewHasItsNewShape)
+{
+    Grid_t grid{"rho", Scalar::rho, std::array<std::uint32_t, 1>{9}, 1.};
+    grid.reshape(std::array<std::uint32_t, 1>{4}); // within its capacity
+    EXPECT_EQ((*grid).data(), grid.data());
+    EXPECT_EQ((*grid).size(), 4u);
+    grid.fill(3.);
+    EXPECT_DOUBLE_EQ(grid.data()[3], 3.);
+    EXPECT_DOUBLE_EQ(grid.data()[4], 1.); // beyond the shape: untouched
+}
+
+TEST(Fields, copiesNeedTheSameTiles)
+{
+    auto const L     = layout_of_12();
+    auto one_tile    = L;
+    auto const whole = TilingSpec::of<TilingMode::greedy>({.max_tile_size = 12});
+    one_tile.tiling  = &whole;
+    Tiles_t three{"rho", L, Scalar::rho, 0.}, one{"rho", one_tile, Scalar::rho, 1.};
+    EXPECT_THROW((*three).copyData(*one), std::runtime_error);
+}
+
+TEST(Fields, expressionsKeepTheirScalarsType)
+{
+    static_assert(std::is_same_v<decltype(expr::lift(1)), expr::Scalar<int>>);
+    Grid_t a{"a", Scalar::rho, std::array<std::uint32_t, 1>{4}, 1.};
+    Grid_t b{"b", Scalar::rho, std::array<std::uint32_t, 1>{4}, 2.};
+    auto const e = client::sum_of(*a, *b);
+    EXPECT_DOUBLE_EQ(e(Point<int, 1>{0}), 3.);
+}
+
+TEST(Fields, levelOpsMayRepeatAndBeFunctions)
+{
+    Grid_t grid{"rho", Scalar::rho, std::array<std::uint32_t, 1>{4}, 1.};
+    LevelFields<AllocatorMode::CPU> fields;
+    fields.add(*grid);
+    auto const twice = [](double& v) { v *= 2; };
+    LevelFields<AllocatorMode::CPU>::for_each_value(std::tie(fields), twice, twice);
+    EXPECT_DOUBLE_EQ(grid.data()[3], 4.);
+    void (*const plus_one)(double&) = [](double& v) { v += 1; };
+    LevelFields<AllocatorMode::CPU>::for_each_value(std::tie(fields), plus_one);
+    EXPECT_DOUBLE_EQ(grid.data()[0], 5.);
 }
 
 TEST(Fields, aClientsAggregateGivesItsOwnView)

@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <deque>
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
@@ -101,7 +102,17 @@ public:
             // runs of a buffer's values as damn::core::fan_out's tasks: value by value, no
             //  value read by another's op
             static constexpr std::size_t run = std::size_t{1} << 14;
-            thread_local std::vector<std::array<std::size_t, 3>> runs; // buffer, begin, end
+            // a list per depth: an op running a nested for_each_value on this thread keeps its own
+            thread_local std::deque<std::vector<std::array<std::size_t, 3>>> runs_by_depth;
+            thread_local std::size_t depth = 0;
+            if (runs_by_depth.size() == depth)
+                runs_by_depth.emplace_back();
+            auto& runs = runs_by_depth[depth]; // buffer, begin, end
+            struct Deeper
+            {
+                Deeper() { ++depth; }
+                ~Deeper() { --depth; }
+            } const deeper;
             runs.clear();
             for (std::size_t b = 0; b < buffers.size(); ++b)
                 for (std::size_t j = 0; j < buffers[b].size; j += run)
@@ -139,12 +150,27 @@ public:
 private:
     // ops as one: each in order, on the same values
     template<typename... Ops>
-    struct InOrder : Ops...
+    struct InOrder
     {
+        void operator()(auto&...) const DAMN_ALL {}
+    };
+    template<typename Op, typename... Rest>
+    struct InOrder<Op, Rest...>
+    {
+        InOrder(Op const o, Rest const... rest)
+            : op{o}
+            , rest{rest...}
+        {
+        }
+
         void operator()(auto&... values) const DAMN_ALL
         {
-            (static_cast<Ops const&>(*this)(values...), ...);
+            op(values...);
+            rest(values...);
         }
+
+        Op op;
+        InOrder<Rest...> rest;
     };
 
     // a batch of buffers as one range of values: their prefix offsets (offsets[k]: buffer k's
@@ -189,42 +215,40 @@ private:
     std::vector<Buffer> buffers_;
 };
 
-template<auto alloc_mode>
+template<auto alloc_mode, typename T = double>
 MKN_KUL_FN_SIG_RET auto level_of(auto&& level, auto&& quantities)
 {
-    LevelFields<alloc_mode> fields;
+    LevelFields<alloc_mode, T> fields;
     level.per_patch([&](auto& patch) { quantities(patch, fields); });
     return fields;
 }
 
 // get(x) of every x visit(fn) calls fn with (a level's patches, their Ions, ...)
-template<auto alloc_mode>
+template<auto alloc_mode, typename T = double>
 MKN_KUL_FN_SIG_RET auto fields_of(auto const& visit, auto const& get)
 {
-    LevelFields<alloc_mode> fields;
+    LevelFields<alloc_mode, T> fields;
     visit([&](auto& x) { fields.add(get(x)); });
     return fields;
 }
 
 // a vector field's components each as its own view: get(x)[0], [1], [2]
-template<auto alloc_mode>
+template<auto alloc_mode, typename T = double>
 MKN_KUL_FN_SIG_RET auto components_of(auto const& visit, auto const& get)
 {
     auto const component = [&](std::size_t const c) {
-        return fields_of<alloc_mode>(visit, [&](auto& x) -> auto& { return get(x)[c]; });
+        return fields_of<alloc_mode, T>(visit, [&](auto& x) -> auto& { return get(x)[c]; });
     };
     return std::array{component(0), component(1), component(2)};
 }
 
 // dst, src: the same fields in the same order: one launch per batch of buffers on unified memory,
-// no
-//  host loop over it
-template<auto alloc_mode>
+//  no host loop over it
+template<auto alloc_mode, typename T = double>
 void level_copy(auto&& level, auto&& dst, auto&& src)
 {
-    using T = double;
-    level_of<alloc_mode>(level, dst)
-        .transform([] DAMN_ALL(T & d, T const s) { d = s; }, level_of<alloc_mode>(level, src));
+    level_of<alloc_mode, T>(level, dst)
+        .transform([] DAMN_ALL(T & d, T const s) { d = s; }, level_of<alloc_mode, T>(level, src));
 }
 
 } // namespace damn::core

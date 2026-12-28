@@ -13,6 +13,7 @@
 #include "damn/core/geometry/box_spans.hpp"
 
 #include <cstddef>
+#include <stdexcept>
 
 namespace damn::core
 {
@@ -29,6 +30,8 @@ void eval_on_box(auto& fn, damn::core::Box<T, S> const& box, Args&... args)
     DAMN_LOG_LINE_SS(box.size());
 #if DAMN_HAVE_MKN_GPU
     impl::BoxKernel::evalOnBox(fn, box, args...);
+#else
+    throw std::runtime_error("eval_on_box: needs a GPU build");
 #endif
 }
 } // namespace damn::core::gpu
