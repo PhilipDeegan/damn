@@ -8,6 +8,9 @@
 - `dual_offset(c)`: 1 for dual. A dual direction has one value less than a primal one over the
   same cells, and sits half a cell up.
 - `primal_centering<dim>()`, `dual_centering<dim>()`: the same centering in every direction.
+- `centering<dim>(c)`: a centering's own; a client's quantities give theirs by overloads found
+  by ADL (doc/core/data/grid/patch_layout.md). `components_centering<dim>(components)`: each
+  component's.
 
 ## Centred boxes
 
@@ -27,6 +30,12 @@ centerings). The local index space includes the ghosts and starts at 0 on the fi
 | `coordinate(dx, amr, c)`, `cell_center(dx, amr)`, `cell_volume(dx)` | positions: a dual index half a cell up |
 | `next<d>(p)`, `previous<d>(p)` | a point moved one along direction `d` |
 
+## Coordinates
+
+`inc/damn/core/geometry/coordinates.hpp`: `coordinate_vectors(dx, amr_box, centering)`, the
+position of every point of a box, a vector per direction (`xyz`, `spans()`), with each point's
+AMR index (`points`) in the same order.
+
 ## Yee
 
 `inc/damn/amr/cartesian/yee.hpp`: the centerings of a Cartesian staggered (Yee) grid, 3D by
@@ -39,4 +48,4 @@ default (`yee::face<2>(d)` for 2D).
 | `yee::face(d)`, `d < dim` | the face normal to `d`: primal along `d`, dual across, for a normal component or a flux through it |
 | `yee::edge(d)`, `d < dim` | the edge along `d`: dual along `d`, primal across, for a tangential component |
 
-Tests: `tst/damn/core/geometry/test_centering.cpp`.
+Tests: `tst/damn/core/geometry/test_centering.cpp`, `tst/damn/core/data/grid/test_patch_layout.cpp` (coordinates).

@@ -10,6 +10,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 namespace damn::core
 {
@@ -26,6 +27,20 @@ template<std::size_t dim>
 MKN_KUL_FN_SIG_RET constexpr Centerings<dim> primal_centering() DAMN_ALL;
 template<std::size_t dim>
 MKN_KUL_FN_SIG_RET constexpr Centerings<dim> dual_centering() DAMN_ALL;
+
+// a field, or anything else carrying a client's quantity
+template<typename T>
+concept HasPhysicalQuantity = requires(T t) { t.physicalQuantity(); };
+
+// centering<dim>(x): x's centering per direction. A client's quantities give theirs by overloads
+//  found by ADL; a centering is its own, what carries a quantity its quantity's
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET constexpr Centerings<dim> centering(Centerings<dim> const& c) DAMN_ALL;
+template<std::size_t dim, HasPhysicalQuantity HasQuantity>
+MKN_KUL_FN_SIG_RET constexpr auto centering(HasQuantity const& has_quantity) DAMN_ALL;
+// each component's centering (an array of quantities: a vector's, a tensor's)
+template<std::size_t dim, typename Components>
+MKN_KUL_FN_SIG_RET constexpr auto components_centering(Components const& components) DAMN_ALL;
 } // namespace damn::core
 
 
@@ -55,6 +70,27 @@ constexpr Centerings<dim> dual_centering() DAMN_ALL
     Centerings<dim> c{};
     c.fill(Centering::dual);
     return c;
+}
+
+template<std::size_t dim>
+constexpr Centerings<dim> centering(Centerings<dim> const& c) DAMN_ALL
+{
+    return c;
+}
+
+template<std::size_t dim, HasPhysicalQuantity HasQuantity>
+constexpr auto centering(HasQuantity const& has_quantity) DAMN_ALL
+{
+    return centering<dim>(has_quantity.physicalQuantity());
+}
+
+template<std::size_t dim, typename Components>
+constexpr auto components_centering(Components const& components) DAMN_ALL
+{
+    std::array<Centerings<dim>, std::tuple_size_v<Components>> out{};
+    for (std::size_t i = 0; i < out.size(); ++i)
+        out[i] = centering<dim>(components[i]);
+    return out;
 }
 } // namespace damn::core
 
