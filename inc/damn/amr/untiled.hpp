@@ -6,11 +6,11 @@
 // a lease sets every value of its temporary, nothing carries over from an earlier use (no NaN
 //  into a sum)
 
-#include "damn/amr/field_resource.hpp"
-
 #include "damn/core/data/grid/box_copies.hpp"
 #include "damn/core/data/grid/field_tiles.hpp"
 #include "damn/core/data/grid/patch_layout.hpp"
+
+#include "damn/amr/field_resource.hpp"
 
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
 

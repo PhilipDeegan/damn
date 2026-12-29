@@ -6,10 +6,10 @@
 //  Untiled patches lease nothing. A patch's grids come from its for_each_field_grid (found with
 //  the patch type)
 
-#include "damn/amr/untiled.hpp"
+#include "damn/core/data/grid/field_tiles.hpp"
 
 #include "damn/amr/copy_dao.hpp"
-#include "damn/core/data/grid/field_tiles.hpp"
+#include "damn/amr/untiled.hpp"
 
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
 

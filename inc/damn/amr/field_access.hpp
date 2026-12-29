@@ -6,7 +6,6 @@
 // the grids' addresses are kept: patches are not movable, populations held by unique_ptr
 
 #include "damn/amr/field_resource.hpp"
-
 #include "damn/amr/level_map.hpp"
 #include "damn/amr/neighbours.hpp"
 
