@@ -10,6 +10,7 @@
 #include "damn/core/data/grid/tensorfield.hpp"
 #include "damn/core/exec/field_transform.hpp"
 #include "damn/core/geometry/centering.hpp"
+#include "damn/core/memory/allocators.hpp"
 
 #include "mkn/kul/span.hpp"
 
