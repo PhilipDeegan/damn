@@ -432,6 +432,28 @@ TEST(LevelSets, tiled_each_tile_a_span_of_its_patch_s)
     }
 }
 
+TEST(LevelSets, tiled_each_patch_its_own_tiling)
+{
+    using TiledSets = LevelSets<LevelSetsOptions{.dim = 2, .tiled = true}, Scalar>;
+    using Grid_t    = damn::core::Grid<damn::core::NdArrayVector<2, double>, Scalar>;
+    using Basic_t   = damn::core::basic::Field<damn::core::FieldOpts<Scalar, double>{
+        2, damn::AllocatorMode::CPU}>;
+    using Tiles_t   = damn::core::GridTileSet<Layout_t, Grid_t, Basic_t>;
+    using damn::core::TilingMode;
+    auto const one  = damn::core::TilingSpec::of<TilingMode::count>({.counts = {1, 1, 1}});
+    auto const four = damn::core::TilingSpec::of<TilingMode::count>({.counts = {2, 2, 1}});
+
+    std::vector layouts{layout(0, 0, 16), layout(16, 0, 16)};
+    layouts[0].tiling = &one;
+    layouts[1].tiling = &four;
+    TiledSets sets{{Set{"rho", OnRegrid::move}.scalar("rho", Scalar::rho)}};
+    sets.layout(layouts);
+    EXPECT_EQ(sets.tiles(0).size(), 1u);
+    EXPECT_EQ(sets.tiles(1).size(), 4u);
+    for (std::size_t p = 0; p < layouts.size(); ++p) // as large as the patch's tile set
+        EXPECT_EQ(sets.slice("rho", p).size, Tiles_t::values(layouts[p], Scalar::rho)) << p;
+}
+
 TEST(LevelSets, per_patch_stores_slot_for_slot_each_of_its_own_type)
 {
     // two stores of their own types beside the fields (a model's particle arrays per species)

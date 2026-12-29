@@ -335,17 +335,17 @@ private:
 
     static std::size_t aligned_(std::size_t const n) { return detail::aligned(n, Arena::align); }
 
-    // the layouts' patches, their tiles (damn's tiler: LevelTileSet) and their leaves per
-    //  centering
+    // the layouts' patches, their tiles (damn's tiler: LevelTileSet, each patch its layout's
+    //  tiling) and their leaves per centering
     template<typename Layout>
     std::vector<Patch> patches_(std::vector<Layout> const& layouts) const
     {
         std::vector<Box_t> boxes;
         for (auto const& l : layouts)
             boxes.push_back(l.cells);
-        Tiles const tiles{boxes, Layout::ghost_width, Tiles::default_padding,
-                          layouts.empty() ? damn::core::tiling_of(Layout{})
-                                          : damn::core::tiling_of(layouts[0])};
+        Tiles const tiles{boxes, Layout::ghost_width,
+                          [](std::size_t, std::size_t) { return Tiles::default_padding; },
+                          [&](std::size_t const p) { return damn::core::tiling_of(layouts[p]); }};
         std::vector<Patch> patches(layouts.size());
         for (std::size_t p = 0; p < layouts.size(); ++p)
         {

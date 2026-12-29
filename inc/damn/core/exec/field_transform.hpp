@@ -150,7 +150,8 @@ void run_timed(T const& t, auto& items, std::span<std::size_t const> const slot_
     requires(!on_device_v<alloc>)
 {
     // per item first: items of a patch share its slot, and run as tasks
-    thread_local std::vector<double> item_seconds;
+    thread_local std::vector<double> item_seconds_;
+    auto& item_seconds = item_seconds_; // the caller's, captured for the workers
     item_seconds.assign(items.size(), 0.);
     damn::core::fan_out(items.size(), [&](std::size_t const i) {
         auto const t0 = std::chrono::steady_clock::now();

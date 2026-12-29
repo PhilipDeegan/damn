@@ -52,12 +52,15 @@ public:
 
     // the level's local patches' cell boxes, in its order; the fields' ghost width; each tile's
     //  padding: padding_of(patch, tile) (damn/core/data/tiles/tile_padding.hpp), may differ per
-    //  patch or per tile; the tiles damn's (tiling: the layouts' TilingSpec)
+    //  patch or per tile; the tiles damn's, patch p's tiling tiling_of(p) (its layout's
+    //  TilingSpec)
     LevelTileSet(std::vector<Box_t> const& patches, std::uint32_t const ghost_width,
-                 auto&& padding_of,
-                 damn::core::TilingSpec const& tiling = damn::core::default_tiling())
-        requires std::is_invocable_r_v<damn::core::TilePadding, decltype(padding_of), std::size_t,
-                                       std::size_t>
+                 auto&& padding_of, auto&& tiling_of)
+        requires(
+            !std::is_same_v<std::decay_t<decltype(tiling_of)>, damn::core::TilingSpec>
+            and std::is_invocable_r_v<damn::core::TilePadding, decltype(padding_of), std::size_t,
+                                      std::size_t>
+            and std::is_invocable_r_v<damn::core::TilingSpec, decltype(tiling_of), std::size_t>)
         : ghost_width_{ghost_width}
     {
         std::vector<Box_t> boxes;
@@ -69,7 +72,7 @@ public:
             if constexpr (tiled)
             {
                 BoxTiles tiles{patches[p]};
-                damn::core::tile_set_make_tiles(tiles, tiling);
+                damn::core::tile_set_make_tiles(tiles, tiling_of(p));
                 boxes.insert(boxes.end(), tiles.tiles_.begin(), tiles.tiles_.end());
             }
             else
@@ -102,6 +105,17 @@ public:
         }
         boxes_    = mkn::kul::owned_span_set<Box_t>(std::move(boxes), n_tiles);
         paddings_ = mkn::kul::owned_span_set<damn::core::TilePadding>(std::move(paddings), n_tiles);
+    }
+
+    // every patch the same tiling
+    LevelTileSet(std::vector<Box_t> const& patches, std::uint32_t const ghost_width,
+                 auto&& padding_of,
+                 damn::core::TilingSpec const& tiling = damn::core::default_tiling())
+        requires std::is_invocable_r_v<damn::core::TilePadding, decltype(padding_of), std::size_t,
+                                       std::size_t>
+        : LevelTileSet{patches, ghost_width, padding_of,
+                       [&](std::size_t) -> damn::core::TilingSpec const& { return tiling; }}
+    {
     }
 
     LevelTileSet(std::vector<Box_t> const& patches, std::uint32_t const ghost_width,
