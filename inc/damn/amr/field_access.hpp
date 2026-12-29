@@ -5,10 +5,13 @@
 //  compared per patch and piece: doc/amr/field_access.md
 // the grids' addresses are kept: patches are not movable, populations held by unique_ptr
 
+#include "damn/core/data/grid/field_tiles.hpp"
+
 #include "damn/amr/field_resource.hpp"
 #include "damn/amr/level_map.hpp"
 #include "damn/amr/neighbours.hpp"
 
+#include <cassert>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -26,6 +29,8 @@ namespace damn::amr
 template<typename Patch>
 auto table_entry(Patch& patch, auto& grid)
 {
+    static_assert(!damn::core::TiledField<std::remove_cvref_t<decltype(grid)>>,
+                  "field accessors: untiled grids (a tiled patch's copies go by name, leased)");
     using Entry = std::decay_t<decltype(patch.grid_table_)>::value_type;
     if constexpr (std::is_same_v<Entry, std::remove_reference_t<decltype(grid)>*>)
         return std::addressof(grid);
@@ -33,6 +38,7 @@ auto table_entry(Patch& patch, auto& grid)
         return static_cast<Entry>(&grid);
 }
 
+// filled on first use, by one thread: fill_grid_tables before copies run in parallel
 template<typename Patch>
 auto& grid_table(Patch& patch)
 {
@@ -41,6 +47,13 @@ auto& grid_table(Patch& patch)
             patch.grid_table_.push_back(table_entry(patch, grid));
         });
     return patch.grid_table_;
+}
+
+// every patch's grid table of a level data, before its copies by accessors
+void fill_grid_tables(auto& ld)
+{
+    for (auto& patch : ld.data)
+        grid_table(*patch);
 }
 
 struct GridAt
@@ -57,13 +70,15 @@ struct FieldAccess
     static auto& grid_of(auto& patch, GridAt const& at)
         requires requires { patch.scratch; }
     {
-        return at.scratch.empty() ? *grid_table(patch)[at.index]
+        assert(!patch.grid_table_.empty()); // fill_grid_tables
+        return at.scratch.empty() ? *patch.grid_table_[at.index]
                                   : *table_entry(patch, patch.scratch.at(at.scratch));
     }
     static auto& grid_of(auto& patch, GridAt const& at)
         requires(!requires { patch.scratch; })
     {
-        return *grid_table(patch)[at.index];
+        assert(!patch.grid_table_.empty()); // fill_grid_tables
+        return *patch.grid_table_[at.index];
     }
 
     // data: a LevelData's patch data (a patch behind a unique_ptr)

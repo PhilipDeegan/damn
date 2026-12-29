@@ -38,7 +38,11 @@ public:
     using pq_type    = Tiled::physical_quantity_type;
 
     // the box copies a level's leases and releases are collected in, run once per level
-    static auto& copies() { return damn::core::box_copies<Tiled::alloc_mode, Tiled::dimension>(); }
+    static auto& copies()
+    {
+        return damn::core::box_copies<Tiled::alloc_mode, Tiled::dimension,
+                                      typename field_type::value_type>();
+    }
 
     field_type& lease(std::string const& name, Tiled& tiled, auto const& layout, Lease const how)
     {
@@ -91,6 +95,11 @@ public:
         copies().run();
     }
 
+    // the leases since mark() dropped, none written back (a level's leases that failed partway);
+    //  their temporaries stay used until the release
+    void mark() { marked_ = n_active_; }
+    void drop_since_mark() { n_active_ = marked_; }
+
     // the temporaries are reused by the next lease: run copies before it
     void release(auto& copies)
     {
@@ -115,6 +124,7 @@ private:
     std::map<pq_type, std::size_t> used_;
     std::vector<Active> active_; // [0, n_active_): this operation's, the rest kept for reuse
     std::size_t n_active_ = 0;
+    std::size_t marked_   = 0;
 };
 
 // a patch's untiled temporaries when its grids are tiled, else a placeholder that holds none

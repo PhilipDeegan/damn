@@ -14,8 +14,12 @@ On tiled fields, damn's schedules (copies, refine, coarsen, regrid) work on unti
 `fill` and `sum` leases are written back into every tile's ghost box when released, inner tile
 ghosts included.
 
-An `amr::Leases` releases its leases when the operation ends, an exception included. The destination
-lease is taken first, so where a name is both read and written, the write wins.
+An `amr::Leases` releases its leases when the operation ends, an exception included. A lease that
+throws partway drops the leases it took, none written back.
+
+A name's first lease in an operation decides its temporary: a later lease of it gets the same one,
+in the first one's mode. Add the destinations' leases first, so that a name both read and written
+is written back.
 
 Untiled patches lease nothing: the same calls compile to no-ops.
 

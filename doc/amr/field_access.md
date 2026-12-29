@@ -12,16 +12,20 @@ compared per patch and piece. Names are still resolved once, when the accessors 
 | `patch.grid_table_` | an empty vector of the grids' addresses (or views), filled by `grid_table` |
 | `patch.scratch` | optional: its scratch grids by name |
 
+Untiled patches only: a tiled patch's copies go by name, through its leased temporaries
+(leases.md); its grids are refused at compile time.
+
 ## Pieces
 
 | Name | What |
 |---|---|
-| `grid_table(patch)` | the addresses of the patch's fixed grids, in `for_each_fixed_field_grid`'s order, made on first use |
+| `grid_table(patch)` | the addresses of the patch's fixed grids, in `for_each_fixed_field_grid`'s order, made on first use (one thread) |
+| `fill_grid_tables(ld)` | every patch's table of a level data: before its copies, which may run in parallel; the accessors only read the tables |
 | `GridAt` | a place on a patch: a grid table index, or a scratch grid's name |
 | `FieldAccess<gw>` | a resource pair's source and destination, each a `GridAt` |
 | `field_access<gw>(patch, pairs)` | the pairs' accessors, the indices taken from one patch's enumeration |
-| `LevelFieldAccess<cgw, fgw>` | refine / coarsen's: the coarse, coarse_new and fine sides, each in its own level's patch type's table |
-| `level_field_access<cgw, fgw>(coarse_patch, fine_patch, pairs)` | those accessors, or none if a name is no field of its patch |
+| `LevelFieldAccess<FieldGhostWidths{coarse, fine}>` | refine / coarsen's: the coarse, coarse_new and fine sides, each in its own level's patch type's table |
+| `level_field_access<FieldGhostWidths{coarse, fine}>(coarse_patch, fine_patch, pairs)` | those accessors, or none if a name is no field of its patch |
 
 ## Why the indices hold
 

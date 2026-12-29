@@ -73,7 +73,6 @@ struct Patch
     Layout_t layout;
     Tiles_t rho, ex;
     Untiled_t untiled{};
-    std::vector<Tiles_t*> grid_table_{};
 };
 
 void for_each_field_grid(Patch& patch, auto&& fn)
@@ -81,14 +80,32 @@ void for_each_field_grid(Patch& patch, auto&& fn)
     fn(std::string{"rho"}, patch.rho);
     fn(std::string{"ex"}, patch.ex);
 }
-void for_each_fixed_field_grid(Patch& patch, auto&& fn)
+
+// a patch of two untiled fields, reached by accessors
+struct UntiledPatch
 {
-    for_each_field_grid(patch, fn);
+    explicit UntiledPatch(Layout_t const& L)
+        : rho{"rho", L, Quantity::Scalar::rho, 1.}
+        , ex{"ex", L, Quantity::Scalar::ex, 2.}
+    {
+    }
+    UntiledPatch(UntiledPatch const&) = delete;
+    UntiledPatch(UntiledPatch&&)      = delete;
+
+    Grid_t rho, ex;
+    std::vector<Grid_t*> grid_table_{};
+};
+
+void for_each_fixed_field_grid(UntiledPatch& patch, auto&& fn)
+{
+    fn(std::string{"rho"}, patch.rho);
+    fn(std::string{"ex"}, patch.ex);
 }
 
+template<typename P>
 struct LevelData
 {
-    std::vector<std::unique_ptr<Patch>> data;
+    std::vector<std::unique_ptr<P>> data;
 };
 } // namespace client
 
@@ -224,7 +241,7 @@ TEST(FieldResources, aWholePatchReadOrWriteOfATiledField)
 
 TEST(FieldResources, leasesEndWithTheirOperation)
 {
-    client::LevelData ld;
+    client::LevelData<client::Patch> ld;
     ld.data.push_back(std::make_unique<client::Patch>(layout_of_12()));
     auto& patch = *ld.data[0];
     {
@@ -240,23 +257,44 @@ TEST(FieldResources, leasesEndWithTheirOperation)
     static_assert(lease_of<std::decay_t<decltype(sum_borders)>>() == Lease::sum);
 }
 
+TEST(FieldResources, aFailedLeaseDropsOnlyItsOwn)
+{
+    auto const L = layout_of_12();
+    Tiles_t rho{"rho", L, Scalar::rho, 0.}, ex{"ex", L, Scalar::ex, 0.};
+    Untiled<Tiles_t> untiled;
+    untiled.lease("rho", rho, L, Lease::fill);
+    untiled.mark();
+    untiled.lease("ex", ex, L, Lease::fill);
+    untiled.drop_since_mark();
+    EXPECT_NE(untiled.find("rho"), nullptr);
+    EXPECT_EQ(untiled.find("ex"), nullptr);
+    untiled.release();
+}
+
 TEST(FieldResources, accessorsReachAPatchsGridsByPlace)
 {
-    client::LevelData ld;
-    ld.data.push_back(std::make_unique<client::Patch>(layout_of_12()));
+    auto const L = layout_of_12(false);
+    client::LevelData<client::UntiledPatch> ld;
+    ld.data.push_back(std::make_unique<client::UntiledPatch>(L));
+    ld.data.push_back(std::make_unique<client::UntiledPatch>(L));
     auto& patch = *ld.data[0];
 
     auto const access = field_access<2>(patch, {ResourcePair{"rho", "ex"}});
     ASSERT_EQ(access.size(), 1u);
-    EXPECT_EQ(access[0].src(ld.data[0]).field, std::addressof(patch.rho));
-    EXPECT_EQ(access[0].dst(ld.data[0]).field, std::addressof(patch.ex));
+    fill_grid_tables(ld);
+    for (auto const& data : ld.data) // one patch's indices hold for every patch
+    {
+        EXPECT_EQ(access[0].src(data).field, std::addressof(data->rho));
+        EXPECT_EQ(access[0].dst(data).field, std::addressof(data->ex));
+        EXPECT_DOUBLE_EQ(value(access[0].dst(data), L.cells, core::Point<int, 1>{3}), 2.);
+    }
     EXPECT_THROW(field_access<2>(patch, {ResourcePair{"rho", "particles"}}), std::runtime_error);
 
     auto const level = level_field_access<FieldGhostWidths{2, 2}>(
         patch, patch, {LevelPair{.coarse = "rho", .fine = "ex"}});
     ASSERT_TRUE(level);
-    EXPECT_EQ((*level)[0].coarse_new(ld.data[0]).field, std::addressof(patch.rho));
-    EXPECT_EQ((*level)[0].fine(ld.data[0]).field, std::addressof(patch.ex));
+    EXPECT_EQ((*level)[0].coarse_new(ld.data[1]).field, std::addressof(ld.data[1]->rho));
+    EXPECT_DOUBLE_EQ(value((*level)[0].fine(ld.data[1]), L.cells, core::Point<int, 1>{3}), 2.);
     EXPECT_FALSE((level_field_access<FieldGhostWidths{2, 2}>(
         patch, patch, {LevelPair{.coarse = "rho", .fine = "particles"}})));
 }
