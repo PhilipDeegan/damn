@@ -150,6 +150,7 @@ void on_sets(T const& t, Sets& sets, auto&& layout_of, std::span<double> const s
     auto const fields = std::make_tuple(detail::resolve(sets, operands)...);
     using Layout_t    = std::remove_cvref_t<decltype(*layout_of(std::size_t{0}))>;
     using Item_t = detail::item_t<T, Sets, Layout_t, decltype(detail::resolve(sets, operands))...>;
+
     auto const list = damn::core::field_transform::item_list<Sets::alloc_mode, Item_t>();
     auto const slots
         = damn::core::field_transform::item_list<damn::AllocatorMode::CPU, std::size_t>();
