@@ -70,18 +70,12 @@ struct PatchStorage
 
     // storage made by store() over its field's slice on the patch bound by binding, where the
     //  sets lay it out now (they moved its values): in place, its address kept (grid tables)
-    static void restore(Storage_t& storage, Binding const& binding, Layout_t const& layout,
+    static void restore(Storage_t& storage, Binding const& binding, Layout_t const&,
                         std::string const& field)
         requires(tiled)
     {
         auto const slice = binding.sets->slice(field, binding.index);
-        auto const name  = storage.name();
-        auto const qty   = storage.physicalQuantity();
-        static_assert(std::is_nothrow_move_constructible_v<Storage_t>);
-        Storage_t fresh{name, layout, qty, typename Grid_t::Memory{slice.data, slice.size}};
-        // std::addressof: the grid's operator& gives its field's address
-        std::destroy_at(std::addressof(storage));
-        std::construct_at(std::addressof(storage), std::move(fresh));
+        storage.rebind(typename Grid_t::Memory{slice.data, slice.size});
     }
     static void restore(Storage_t& storage, Binding const& binding, Layout_t const&,
                         std::string const& field)

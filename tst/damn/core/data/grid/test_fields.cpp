@@ -180,19 +180,35 @@ TEST(Fields, aScheduleThatThrowsLeavesNoCopyQueued)
     auto const L = layout_of_12();
     Tiles_t tiles{"rho", L, Scalar::rho, 7.};
     auto& copies = box_copies<AllocatorMode::CPU, 1>();
-    {
-        Grid_t gone{"rho", L, Scalar::rho, -1.};
-        EXPECT_THROW(copies.run([&](auto& c) {
-            owned_into(c, gone, tiles);
-            throw std::runtime_error("scheduling failed");
-        }),
-                     std::runtime_error);
-    }
-    Grid_t untiled{"rho", L, Scalar::rho, -1.};
-    copies.run(); // nothing into the grid gone
-    for_each_amr_local(L, centered_ghost_box(L, Scalar::rho), [&](auto const&, auto const& local) {
-        EXPECT_DOUBLE_EQ(untiled(local), -1.);
-    });
+    Grid_t gone{"rho", L, Scalar::rho, -1.};
+    EXPECT_THROW(copies.run([&](auto& c) {
+        owned_into(c, gone, tiles);
+        throw std::runtime_error("scheduling failed");
+    }),
+                 std::runtime_error);
+    copies.run();
+    for_each_amr_local(L, centered_ghost_box(L, Scalar::rho),
+                       [&](auto const&, auto const& local) { EXPECT_DOUBLE_EQ(gone(local), -1.); });
+}
+
+TEST(Fields, aTileSetRebindsInPlaceOverOtherMemory)
+{
+    auto const L = layout_of_12();
+    std::vector<double> a(Tiles_t::values(L, Scalar::rho), 1.);
+    std::vector<double> b(a.size(), 2.);
+    Tiles_t tiles{"rho", L, Scalar::rho, Tiles_t::Memory{a.data(), a.size()}};
+    auto const* const at = &tiles.super();
+    tiles.rebind(Tiles_t::Memory{b.data(), b.size()});
+    EXPECT_EQ(&tiles.super(), at);
+    EXPECT_EQ(tiles[0]().data(), b.data());
+    for (auto& tile : tiles)
+        for_each_amr_local(tile.layout(), tile.ghost_box(), [&](auto const&, auto const& local) {
+            EXPECT_DOUBLE_EQ(tile(local), 2.);
+        });
+    EXPECT_THROW(tiles.rebind(Tiles_t::Memory{b.data(), b.size() - 1}), std::runtime_error);
+
+    Tiles_t owning{"rho", L, Scalar::rho, 0.};
+    EXPECT_THROW(owning.rebind(Tiles_t::Memory{b.data(), b.size()}), std::runtime_error);
 }
 
 TEST(Fields, aTransformReenteredOnItsThreadHasItsOwnItems)

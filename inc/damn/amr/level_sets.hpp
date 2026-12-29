@@ -175,9 +175,9 @@ public:
             incoming.push_back(other.patch_(slot));
 
         std::vector<std::vector<typename Arena::Move>> moves(arenas_.size());
-        auto const laid  = laid_;
-        auto const boxes = boxes_;
-        auto slots       = fit_(incoming);
+        auto laid  = laid_;
+        auto boxes = boxes_;
+        auto slots = fit_(incoming);
         if (!slots)
             slots = pack_(incoming, moves);
         for (std::size_t i = 0; i < from.size(); ++i)
@@ -200,8 +200,8 @@ public:
         }
         catch (...)
         {
-            laid_  = laid;
-            boxes_ = boxes;
+            laid_  = std::move(laid);
+            boxes_ = std::move(boxes);
             throw;
         }
         for (std::size_t s = 0; s < arenas_.size(); ++s)

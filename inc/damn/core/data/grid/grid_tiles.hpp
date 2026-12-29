@@ -76,6 +76,8 @@ public:
     using Memory = mkn::kul::Span<type, std::size_t>;
     GridTileSet(std::string const& name, Layout_t const& layout, physical_quantity_type const qty,
                 Memory const memory);
+    // over memory, as the constructor over memory it does not own: one such already
+    void rebind(Memory const memory);
 
     // a copy of an owning tile set owns a copy of the values, of a set's slice views the same
     GridTileSet(GridTileSet const& that);
@@ -231,6 +233,16 @@ GridTileSet<Layout_t, Grid_t, Field_t>::GridTileSet(std::string const& name, Lay
     if (memory.size() < values(layout, qty))
         throw std::runtime_error("GridTileSet: " + name + ": memory smaller than its tiles'");
     check_tile_widths_();
+    point_at_(memory.data());
+}
+
+template<typename Layout_t, typename Grid_t, typename Field_t>
+void GridTileSet<Layout_t, Grid_t, Field_t>::rebind(Memory const memory)
+{
+    if (owned_.size())
+        throw std::runtime_error("GridTileSet: " + name_ + ": rebind of a tile set owning memory");
+    if (memory.size() < values(layout_, View::physicalQuantity()))
+        throw std::runtime_error("GridTileSet: " + name_ + ": memory smaller than its tiles'");
     point_at_(memory.data());
 }
 
