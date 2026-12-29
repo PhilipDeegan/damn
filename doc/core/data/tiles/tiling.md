@@ -10,6 +10,7 @@ mapper builds the tiles from them. The modes are a `TilingSpec` (`doc/core/one_o
 | `fit` | `TilingFit{max_tile_size}` (per axis) | the fewest tiles no longer than the axis's max, as `count` |
 | `count` | `TilingCount{counts}` (per axis) | at most `counts[axis]` tiles (1: not split), the length spread over them, the longer ones first |
 
+- `tiling_of(layout)`: a layout's `tiling`, or `default_tiling()` where it has none.
 - `greedy_axis`: `TilingOptions::axes_of("x,y,z")`, any of them once. `y` alone gives slabs,
   `x,y` pencils.
 - On a fine level (every side of the box even), lengths are even, so each tile's outermost ghost
@@ -24,3 +25,5 @@ mapper builds the tiles from them. The modes are a `TilingSpec` (`doc/core/one_o
 Tile sets are always made with a spec (`TileSet(box, spec, ...)`, `GhostClampedTileSet(box,
 ghosts, spec, ...)`); `default_tiling()` is greedy with `TilingOptions`' defaults (tiles of 4 to
 10 cells, every axis), for callers with no tiling of their own.
+
+Padding a tile's values within its patch's slice: [tile_padding.md](tile_padding.md).
