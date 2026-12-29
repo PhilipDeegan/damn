@@ -238,6 +238,20 @@ TEST(Fields, expressionsKeepTheirScalarsType)
     EXPECT_DOUBLE_EQ(e(Point<int, 1>{0}), 3.);
 }
 
+TEST(Fields, aTileIsAssignedOverASignedBox)
+{
+    using Layout2_t = PatchLayout<Options{2, 2}>;
+    using Grid2_t   = Grid<NdArrayVector<2, double>, Scalar>;
+    using Basic2_t  = basic::Field<FieldOpts<Scalar, double>{2, AllocatorMode::CPU}>;
+    Layout2_t L{Box<int, 2>{{0, 0}, {3, 3}}, {0.1, 0.1}, {}, 0};
+    GridTileSet<Layout2_t, Grid2_t, Basic2_t> tiles{"rho", L, Scalar::rho, 0.};
+    Grid2_t const two{"two", L, Scalar::rho, 2.};
+    auto& tile = tiles()[0];
+    assign(tile, Box<int, 2>{{0, 0}, {1, 1}}, of(*two));
+    EXPECT_DOUBLE_EQ(tile(Point<int, 2>{1, 1}), 2.);
+    EXPECT_DOUBLE_EQ(tile(Point<int, 2>{2, 2}), 0.);
+}
+
 TEST(Fields, levelOpsMayRepeatAndBeFunctions)
 {
     Grid_t grid{"rho", Scalar::rho, std::array<std::uint32_t, 1>{4}, 1.};

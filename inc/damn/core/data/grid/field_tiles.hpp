@@ -19,6 +19,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <concepts>
 #include <cstdint>
 #include <cstdlib>
 #include <iosfwd>
@@ -58,6 +59,8 @@ template<typename Operator, typename Dst, typename Src, std::size_t dim>
 void operate_on_spans(Dst& dst, damn::core::Box<std::uint32_t, dim> const& dst_lcl_box,
                       Src const& src, damn::core::Box<std::uint32_t, dim> const& src_lcl_box)
 {
+    static_assert(dim == 1 or (detail::is_c_ordered_v<Dst> and detail::is_c_ordered_v<Src>),
+                  "operate_on_spans: a span is contiguous in C order");
     using value_type = Dst::value_type;
 
     auto const on_span = [](auto* d, auto const* s, std::uint32_t const size) {
@@ -181,6 +184,18 @@ public:
     auto& operator()(Point_t<std::uint32_t, dimension> const& point) const DAMN_ALL
     {
         return field_(point);
+    }
+    template<std::integral I>
+        requires(!std::is_same_v<I, std::uint32_t>)
+    auto& operator()(damn::core::Point<I, dimension> const& point) DAMN_ALL
+    {
+        return field_(point.template as<std::uint32_t>());
+    }
+    template<std::integral I>
+        requires(!std::is_same_v<I, std::uint32_t>)
+    auto& operator()(damn::core::Point<I, dimension> const& point) const DAMN_ALL
+    {
+        return field_(point.template as<std::uint32_t>());
     }
     template<typename... IJK>
     auto& operator()(IJK const&... ijk)
