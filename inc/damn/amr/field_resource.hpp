@@ -11,6 +11,7 @@
 
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 #include <utility>
