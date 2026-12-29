@@ -113,6 +113,21 @@ public:
         discard();
     }
 
+    // schedule(*this) then run: a throw in either leaves the queue empty
+    void run(auto&& schedule)
+    {
+        try
+        {
+            schedule(*this);
+        }
+        catch (...)
+        {
+            discard();
+            throw;
+        }
+        run();
+    }
+
     // the queued copies and zeroings dropped, none run
     void discard()
     {

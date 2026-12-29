@@ -175,7 +175,9 @@ public:
             incoming.push_back(other.patch_(slot));
 
         std::vector<std::vector<typename Arena::Move>> moves(arenas_.size());
-        auto slots = fit_(incoming);
+        auto const laid  = laid_;
+        auto const boxes = boxes_;
+        auto slots       = fit_(incoming);
         if (!slots)
             slots = pack_(incoming, moves);
         for (std::size_t i = 0; i < from.size(); ++i)
@@ -188,9 +190,22 @@ public:
                                         laid_[c].layout->offset(0, laid_[c].node[(*slots)[i]]),
                                         theirs.size()});
                 }
+        // every set's memory allocated before any moves: a throw leaves the sets as they were
         auto const capacity = std::max(capacity_, extent_());
+        std::vector<typename Arena::Memory> grown;
+        try
+        {
+            for (auto const& arena : arenas_)
+                grown.push_back(arena.grown(capacity));
+        }
+        catch (...)
+        {
+            laid_  = laid;
+            boxes_ = boxes;
+            throw;
+        }
         for (std::size_t s = 0; s < arenas_.size(); ++s)
-            arenas_[s].move(capacity, moves[s]);
+            arenas_[s].move(capacity, moves[s], std::move(grown[s]));
         capacity_ = capacity;
         for_each_store([&](auto const s, auto& store) {
             store.resize(this->slots());

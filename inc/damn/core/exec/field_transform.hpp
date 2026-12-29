@@ -16,6 +16,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <deque>
 #include <span>
 #include <type_traits>
 #include <utility>
@@ -105,12 +106,43 @@ template<auto, typename Item>
 using item_list_t = std::vector<Item>;
 #endif
 
-// the thread's list for this item type, kept between runs: no allocation once warm
+// the thread's lists for this item type, one per active call (a call re-entered on its thread:
+//  nested pools), kept between runs: no allocation once warm
 template<auto alloc, typename Item>
-auto& item_list()
+struct ItemLists
 {
-    static thread_local item_list_t<alloc, Item> items;
-    return items;
+    std::deque<item_list_t<alloc, Item>> lists;
+    std::size_t depth = 0;
+};
+
+// a call's list, its own until it ends, cleared
+template<auto alloc, typename Item>
+class ItemList
+{
+public:
+    explicit ItemList(ItemLists<alloc, Item>& lists)
+        : lists_{lists}
+    {
+        if (lists_.depth == lists_.lists.size())
+            lists_.lists.emplace_back();
+        items = &lists_.lists[lists_.depth++];
+        items->clear();
+    }
+    ItemList(ItemList const&)            = delete;
+    ItemList& operator=(ItemList const&) = delete;
+    ~ItemList() { --lists_.depth; }
+
+    item_list_t<alloc, Item>* items;
+
+private:
+    ItemLists<alloc, Item>& lists_;
+};
+
+template<auto alloc, typename Item>
+ItemList<alloc, Item> item_list()
+{
+    static thread_local ItemLists<alloc, Item> lists;
+    return ItemList<alloc, Item>{lists};
 }
 
 // a patch's regions' items appended, the first field deciding the regions
@@ -149,8 +181,8 @@ void run_timed(T const& t, auto& items, std::span<std::size_t const> const slot_
     requires(!on_device_v<alloc>)
 {
     // per item first: items of a patch share its slot, and run as tasks
-    thread_local std::vector<double> item_seconds_;
-    auto& item_seconds = item_seconds_; // the caller's, captured for the workers
+    auto const seconds_list = item_list<damn::AllocatorMode::CPU, double>();
+    auto& item_seconds      = *seconds_list.items;
     item_seconds.assign(items.size(), 0.);
     damn::core::fan_out(items.size(), [&](std::size_t const i) {
         auto const t0 = std::chrono::steady_clock::now();
@@ -178,9 +210,9 @@ template<typename T, typename Layout, typename F0, typename... F>
 void on_patch(T const& t, Layout const& layout, F0&& f0, F&&... fields)
 {
     auto constexpr alloc = alloc_mode_of<F0>();
-    auto& items          = item_list<
+    auto const list      = item_list<
         alloc, item_t<T, Layout, std::remove_reference_t<F0>, std::remove_reference_t<F>...>>();
-    items.clear();
+    auto& items = *list.items;
     append_items(t, layout, items, f0, fields...);
     run<alloc>(t, items);
 }
@@ -191,9 +223,9 @@ void on_tile(T const& t, std::size_t const ti, F0&& f0, F&&... fields)
 {
     auto constexpr alloc = alloc_mode_of<F0>();
     using Layout         = std::decay_t<decltype(tile_layout(f0, 0))>;
-    auto& items          = item_list<
+    auto const list      = item_list<
         alloc, item_t<T, Layout, std::remove_reference_t<F0>, std::remove_reference_t<F>...>>();
-    items.clear();
+    auto& items = *list.items;
     items.push_back(t.item(tile_layout(f0, ti), region_view(f0, ti), region_view(fields, ti)...));
     run<alloc>(t, items);
 }
