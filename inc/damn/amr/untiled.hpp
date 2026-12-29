@@ -17,7 +17,6 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <format>
 #include <map>
 #include <memory>
 #include <string>

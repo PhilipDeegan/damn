@@ -6,15 +6,20 @@
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/centered_box.hpp"
 #include "damn/core/geometry/centering.hpp"
-#include "damn/core/geometry/point.hpp"
 #include "damn/core/memory/allocators.hpp"
 #include "damn/core/memory/box_span.hpp"
 
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
 
 #include <cstdint>
-#include <memory>
 #include <stdexcept>
+#include <utility>
+
+namespace damn::core
+{
+template<typename Type, std::size_t dim>
+class Point;
+} // namespace damn::core
 
 namespace damn::amr
 {
