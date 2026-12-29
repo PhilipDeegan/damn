@@ -46,9 +46,18 @@ public:
 
     field_type& lease(std::string const& name, Tiled& tiled, auto const& layout, Lease const how)
     {
-        auto& leased = lease(name, tiled, layout, how, copies());
-        copies().run();
-        return leased;
+        auto const before = n_active_;
+        try
+        {
+            field_type* leased = nullptr;
+            copies().run([&](auto& c) { leased = &lease(name, tiled, layout, how, c); });
+            return *leased;
+        }
+        catch (...)
+        {
+            drop_to_(before);
+            throw;
+        }
     }
 
     // the temporary's values once copies run
@@ -63,20 +72,24 @@ public:
         auto& used    = used_[pq];
         if (used == pool.size())
             pool.push_back(std::make_unique<grid_type>(name, layout, pq));
-        auto& tmp = **pool[used++]; // the grid's view, no reallocation
+        auto& tmp = **pool[used]; // the grid's view, no reallocation
 
+        // active once whole: a throw before leaves the pool slot free, its copies the caller's
+        //  to discard
         if (how == Lease::sum or how == Lease::read_summed)
             damn::core::summed_into(copies, tmp, tiled);
         else
             damn::core::owned_into(copies, tmp, tiled);
         if (n_active_ == active_.size())
             active_.emplace_back();
-        auto& a      = active_[n_active_++];
+        auto& a      = active_[n_active_];
         a.name       = name; // the kept string's storage
         a.tiled      = std::addressof(tiled);
         a.tmp        = std::addressof(tmp);
         a.pq         = pq;
         a.write_back = how == Lease::fill or how == Lease::sum;
+        ++used;
+        ++n_active_;
         return tmp;
     }
 
@@ -92,18 +105,13 @@ public:
 
     void release()
     {
-        release(copies());
-        copies().run();
+        copies().run([&](auto& c) { release(c); });
     }
 
     // the leases since mark() dropped, none written back (a level's leases that failed partway),
     //  their temporaries free for the next lease: their copies run or discarded first
     void mark() { marked_ = n_active_; }
-    void drop_since_mark()
-    {
-        while (n_active_ > marked_)
-            --used_[active_[--n_active_].pq];
-    }
+    void drop_since_mark() { drop_to_(marked_); }
 
     // the temporaries are reused by the next lease: run copies before it
     void release(auto& copies)
@@ -117,6 +125,12 @@ public:
     }
 
 private:
+    void drop_to_(std::size_t const n)
+    {
+        while (n_active_ > n)
+            --used_[active_[--n_active_].pq];
+    }
+
     struct Active
     {
         std::string name;
@@ -154,9 +168,7 @@ void with_untiled(Field const& field, auto&& fn)
     using Grid_t      = typename Field::grid_type;
     auto const layout = damn::core::sub_layout(field()[0].layout(), field.box());
     Grid_t tmp{field.name(), layout, field.physicalQuantity()};
-    auto& copies = Untiled<Field>::copies();
-    damn::core::owned_into(copies, *tmp, field);
-    copies.run();
+    Untiled<Field>::copies().run([&](auto& c) { damn::core::owned_into(c, *tmp, field); });
     fn(std::as_const(*tmp));
 }
 void with_untiled(auto const& field, auto&& fn)
@@ -174,11 +186,9 @@ void modify_untiled(Field& field, auto&& fn)
     auto const layout = damn::core::sub_layout(field()[0].layout(), field.box());
     Grid_t tmp{field.name(), layout, field.physicalQuantity()};
     auto& copies = Untiled<Field>::copies();
-    damn::core::owned_into(copies, *tmp, field);
-    copies.run();
+    copies.run([&](auto& c) { damn::core::owned_into(c, *tmp, field); });
     fn(*tmp);
-    damn::core::into_tile_ghosts(copies, field, *tmp);
-    copies.run();
+    copies.run([&](auto& c) { damn::core::into_tile_ghosts(c, field, *tmp); });
 }
 void modify_untiled(auto& field, auto&& fn)
     requires(!damn::core::TiledField<decltype(field)>)

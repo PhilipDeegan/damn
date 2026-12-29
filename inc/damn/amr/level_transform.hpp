@@ -10,6 +10,7 @@
 #include "damn/core/data/grid/tensorfield.hpp"
 #include "damn/core/exec/field_transform.hpp"
 #include "damn/core/geometry/centering.hpp"
+#include "damn/core/memory/allocators.hpp"
 
 #include "mkn/kul/span.hpp"
 
@@ -149,10 +150,11 @@ void on_sets(T const& t, Sets& sets, auto&& layout_of, std::span<double> const s
     auto const fields = std::make_tuple(detail::resolve(sets, operands)...);
     using Layout_t    = std::remove_cvref_t<decltype(*layout_of(std::size_t{0}))>;
     using Item_t = detail::item_t<T, Sets, Layout_t, decltype(detail::resolve(sets, operands))...>;
-    auto& items  = damn::core::field_transform::item_list<Sets::alloc_mode, Item_t>();
-    items.clear();
-    thread_local std::vector<std::size_t> slot_of; // each item's slot, timed
-    slot_of.clear();
+    auto const list   = damn::core::field_transform::item_list<Sets::alloc_mode, Item_t>();
+    auto const slots
+        = damn::core::field_transform::item_list<damn::AllocatorMode::CPU, std::size_t>();
+    auto& items   = *list.items;
+    auto& slot_of = *slots.items; // each item's slot, timed
     for (std::size_t slot = 0; slot < sets.slots(); ++slot)
     {
         auto const* const patch_layout = layout_of(slot);

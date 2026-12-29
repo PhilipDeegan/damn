@@ -26,6 +26,13 @@ public:
     //  (damn::aligned_bytes, as vectorised loops expect; managed memory is aligned more)
     static constexpr std::size_t align = damn::aligned_bytes / sizeof(double);
 
+    // unset when grown (a regrid writes every value it needs); CPU: aligned for vectorised loops
+    static constexpr damn::AllocationSpec spec{alloc_mode == damn::AllocatorMode::GPU_UNIFIED
+                                                   ? damn::Allocators::device
+                                                   : damn::Allocators::aligned,
+                                               /*construct=*/false};
+    using Memory = damn::Vector<double, spec>;
+
     struct Slice
     {
         double* data;
@@ -51,22 +58,29 @@ public:
     {
         if (capacity <= capacity_)
             return false;
+        Memory grown;
+        allocate_(grown, capacity);
         previous_          = std::move(memory_);
         previous_capacity_ = capacity_;
+        memory_            = std::move(grown);
         capacity_          = capacity;
-        memory_            = Memory{};
-        allocate_(memory_, capacity_);
         return true;
     }
 
-    // the values moved (a move set's), into memory of capacity values per region if larger, the
-    //  old memory freed after: nothing read meanwhile
-    void move(std::size_t const capacity, std::vector<Move> const& moves)
+    // the memory a move to capacity values per region needs: none if it fits
+    Memory grown(std::size_t const capacity) const
     {
-        bool const grows = capacity > capacity_;
-        Memory grown;
-        if (grows)
-            allocate_(grown, capacity);
+        Memory memory;
+        if (capacity > capacity_)
+            allocate_(memory, capacity);
+        return memory;
+    }
+
+    // the values moved (a move set's), into memory of capacity values per region if larger, the
+    //  old memory freed after: nothing read meanwhile; grown: grown(capacity)
+    void move(std::size_t const capacity, std::vector<Move> const& moves, Memory grown)
+    {
+        bool const grows         = capacity > capacity_;
         double* const to         = grows ? grown.data() : memory_.data();
         std::size_t const stride = grows ? capacity : capacity_;
 
@@ -116,13 +130,6 @@ public:
     }
 
 private:
-    // unset when grown (a regrid writes every value it needs); CPU: aligned for vectorised loops
-    static constexpr damn::AllocationSpec spec{alloc_mode == damn::AllocatorMode::GPU_UNIFIED
-                                                   ? damn::Allocators::device
-                                                   : damn::Allocators::aligned,
-                                               /*construct=*/false};
-    using Memory = damn::Vector<double, spec>;
-
     // capacity values per region, exactly: the regions are laid out by capacity_, a vector's
     //  growth room past them would never be used
     void allocate_(Memory& memory, std::size_t const capacity) const

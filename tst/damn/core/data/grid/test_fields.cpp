@@ -10,6 +10,7 @@
 #include "damn/core/data/grid/vecfield.hpp"
 #include "damn/core/data/ndarray/ndarray_vector.hpp"
 #include "damn/core/data/tiles/tiling_options.hpp"
+#include "damn/core/exec/field_transform.hpp"
 #include "damn/core/geometry/box.hpp"
 #include "damn/core/geometry/centering.hpp"
 #include "damn/core/geometry/point.hpp"
@@ -25,6 +26,7 @@
 #include <tuple>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace client
 {
@@ -171,6 +173,63 @@ TEST(Fields, boxCopiesRoundTripThroughAnUntiledField)
                            [&](auto const& amr, auto const& local) {
                                EXPECT_DOUBLE_EQ(tile(local), value_at(amr)) << amr;
                            });
+}
+
+TEST(Fields, aScheduleThatThrowsLeavesNoCopyQueued)
+{
+    auto const L = layout_of_12();
+    Tiles_t tiles{"rho", L, Scalar::rho, 7.};
+    auto& copies = box_copies<AllocatorMode::CPU, 1>();
+    Grid_t gone{"rho", L, Scalar::rho, -1.};
+    EXPECT_THROW(copies.run([&](auto& c) {
+        owned_into(c, gone, tiles);
+        throw std::runtime_error("scheduling failed");
+    }),
+                 std::runtime_error);
+    copies.run();
+    for_each_amr_local(L, centered_ghost_box(L, Scalar::rho),
+                       [&](auto const&, auto const& local) { EXPECT_DOUBLE_EQ(gone(local), -1.); });
+}
+
+TEST(Fields, aTileSetRebindsInPlaceOverOtherMemory)
+{
+    auto const L = layout_of_12();
+    std::vector<double> a(Tiles_t::values(L, Scalar::rho), 1.);
+    std::vector<double> b(a.size(), 2.);
+    Tiles_t tiles{"rho", L, Scalar::rho, Tiles_t::Memory{a.data(), a.size()}};
+    auto const* const at = &tiles.super();
+    tiles.rebind(Tiles_t::Memory{b.data(), b.size()});
+    EXPECT_EQ(&tiles.super(), at);
+    EXPECT_EQ(tiles[0]().data(), b.data());
+    for (auto& tile : tiles)
+        for_each_amr_local(tile.layout(), tile.ghost_box(), [&](auto const&, auto const& local) {
+            EXPECT_DOUBLE_EQ(tile(local), 2.);
+        });
+    EXPECT_THROW(tiles.rebind(Tiles_t::Memory{b.data(), b.size() - 1}), std::runtime_error);
+
+    Tiles_t owning{"rho", L, Scalar::rho, 0.};
+    EXPECT_THROW(owning.rebind(Tiles_t::Memory{b.data(), b.size()}), std::runtime_error);
+}
+
+TEST(Fields, aTransformReenteredOnItsThreadHasItsOwnItems)
+{
+    using field_transform::item_list;
+    auto* outer_items = static_cast<void*>(nullptr);
+    {
+        auto const outer = item_list<AllocatorMode::CPU, int>();
+        outer.items->push_back(1);
+        outer_items = outer.items;
+        {
+            auto const inner = item_list<AllocatorMode::CPU, int>(); // a nested call's
+            EXPECT_NE(static_cast<void*>(inner.items), outer_items);
+            EXPECT_TRUE(inner.items->empty());
+            inner.items->push_back(2);
+        }
+        EXPECT_EQ(*outer.items, std::vector<int>{1});
+    }
+    auto const again = item_list<AllocatorMode::CPU, int>(); // the outer's, kept and cleared
+    EXPECT_EQ(static_cast<void*>(again.items), outer_items);
+    EXPECT_TRUE(again.items->empty());
 }
 
 TEST(Fields, anOwnersViewIsOverItsValues)
