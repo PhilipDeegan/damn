@@ -179,8 +179,8 @@ void Leases::add(LD& ld, std::vector<std::string> const& names, Lease const how)
 
 namespace damn::amr::detail
 {
-// the patches' named fields leased, the copies into their temporaries run; one that throws drops
-//  this call's leases (none written back)
+// the patches' named fields leased, the copies into their temporaries run; one that throws, in
+//  the leases or the copies, drops this call's leases (none written back, their copies discarded)
 void lease_each(auto& ld, auto& first, auto const& patches, std::vector<std::string> const& names,
                 Lease const how)
 {
@@ -197,15 +197,15 @@ void lease_each(auto& ld, auto& first, auto const& patches, std::vector<std::str
                     patch->untiled.lease(name, grid, patch->layout, how, copies);
             });
         }
+        copies.run();
     }
     catch (...)
     {
-        copies.run();
+        copies.discard();
         for (auto const i : patches)
             ld.data[i]->untiled.drop_since_mark();
         throw;
     }
-    copies.run();
 }
 
 void lease_level(auto& ld, TiledFieldsPatch auto& first, std::vector<std::string> const& names,
@@ -251,9 +251,21 @@ void release_patches(auto&, auto&, std::span<std::size_t const>) {}
 
 void lease_all(TiledFieldsPatch auto& patch, Lease const how)
 {
-    for_each_field_grid(patch, [&](std::string const& name, auto& grid) {
-        patch.untiled.lease(name, grid, patch.layout, how);
-    });
+    auto& copies = std::decay_t<decltype(patch)>::Untiled_t::copies();
+    patch.untiled.mark();
+    try
+    {
+        for_each_field_grid(patch, [&](std::string const& name, auto& grid) {
+            patch.untiled.lease(name, grid, patch.layout, how, copies);
+        });
+        copies.run();
+    }
+    catch (...)
+    {
+        copies.discard();
+        patch.untiled.drop_since_mark();
+        throw;
+    }
 }
 
 void lease_all(auto&, Lease) {}
