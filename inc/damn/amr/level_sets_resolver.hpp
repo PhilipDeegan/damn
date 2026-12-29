@@ -16,7 +16,6 @@
 
 #include <array>
 #include <cstddef>
-#include <format>
 #include <memory>
 #include <vector>
 

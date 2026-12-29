@@ -7,9 +7,9 @@
 //  (its particle arrays), slot for slot: doc/amr/level_sets.md
 
 
+#include "damn/core/data/grid/patch_layout.hpp"
 #include "damn/core/data/tiles/tiling_options.hpp"
 #include "damn/core/geometry/box.hpp"
-#include "damn/core/geometry/centering.hpp"
 
 #include "damn/amr/level_arena.hpp"
 #include "damn/amr/level_sets_resolver.hpp"
@@ -20,7 +20,6 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
-#include <format>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -30,6 +29,7 @@
 #include <type_traits>
 #include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace damn::amr

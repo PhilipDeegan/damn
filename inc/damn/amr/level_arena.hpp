@@ -12,7 +12,6 @@
 #include "mkn/kul/lang/cpp/compiler/def.hpp"
 
 #include <cstddef>
-#include <format>
 #include <stdexcept>
 #include <utility>
 #include <vector>

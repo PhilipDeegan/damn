@@ -16,7 +16,6 @@
 
 #include <chrono>
 #include <cstddef>
-#include <format>
 #include <span>
 #include <type_traits>
 #include <utility>

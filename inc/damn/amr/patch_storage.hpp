@@ -5,9 +5,9 @@
 //  model: doc/amr/level_sets.md
 
 #include "damn/amr/level_sets.hpp"
+#include "damn/amr/level_sets_resolver.hpp"
 
 #include <cstddef>
-#include <format>
 #include <memory>
 #include <string>
 #include <type_traits>
