@@ -43,9 +43,12 @@ template<typename Patch>
 auto& grid_table(Patch& patch)
 {
     if (patch.grid_table_.empty())
-        for_each_fixed_field_grid(patch, [&](auto const&, auto& grid) {
-            patch.grid_table_.push_back(table_entry(patch, grid));
-        });
+    {
+        std::decay_t<decltype(patch.grid_table_)> table;
+        for_each_fixed_field_grid(
+            patch, [&](auto const&, auto& grid) { table.push_back(table_entry(patch, grid)); });
+        patch.grid_table_ = std::move(table);
+    }
     return patch.grid_table_;
 }
 
@@ -70,9 +73,10 @@ struct FieldAccess
     static auto& grid_of(auto& patch, GridAt const& at)
         requires requires { patch.scratch; }
     {
+        if (!at.scratch.empty())
+            return *table_entry(patch, patch.scratch.at(at.scratch));
         assert(!patch.grid_table_.empty()); // fill_grid_tables
-        return at.scratch.empty() ? *patch.grid_table_[at.index]
-                                  : *table_entry(patch, patch.scratch.at(at.scratch));
+        return *patch.grid_table_[at.index];
     }
     static auto& grid_of(auto& patch, GridAt const& at)
         requires(!requires { patch.scratch; })
@@ -96,7 +100,7 @@ inline auto grid_at_of(auto& patch)
         if (auto const it = index.find(name); it != index.end())
             return GridAt{it->second, {}};
         if constexpr (requires { patch.scratch; })
-            if (patch.scratch.contains(name))
+            if (!name.empty() and patch.scratch.contains(name))
                 return GridAt{0, name};
         return std::nullopt;
     };

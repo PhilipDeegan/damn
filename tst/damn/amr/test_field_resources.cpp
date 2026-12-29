@@ -264,10 +264,11 @@ TEST(FieldResources, aFailedLeaseDropsOnlyItsOwn)
     Untiled<Tiles_t> untiled;
     untiled.lease("rho", rho, L, Lease::fill);
     untiled.mark();
-    untiled.lease("ex", ex, L, Lease::fill);
+    auto* const dropped = &untiled.lease("ex", ex, L, Lease::fill);
     untiled.drop_since_mark();
     EXPECT_NE(untiled.find("rho"), nullptr);
     EXPECT_EQ(untiled.find("ex"), nullptr);
+    EXPECT_EQ(&untiled.lease("ex", ex, L, Lease::fill), dropped); // its temporary free again
     untiled.release();
 }
 

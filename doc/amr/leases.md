@@ -15,7 +15,9 @@ On tiled fields, damn's schedules (copies, refine, coarsen, regrid) work on unti
 ghosts included.
 
 An `amr::Leases` releases its leases when the operation ends, an exception included. A lease that
-throws partway drops the leases it took, none written back.
+throws partway (a lease or its copies) drops the leases it took, none written back, their
+temporaries free again. Leases do not nest: a level's release releases every lease of its patches,
+so an operation leases and releases a level within itself, never across another's.
 
 A name's first lease in an operation decides its temporary: a later lease of it gets the same one,
 in the first one's mode. Add the destinations' leases first, so that a name both read and written

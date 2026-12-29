@@ -75,6 +75,7 @@ public:
         a.name       = name; // the kept string's storage
         a.tiled      = std::addressof(tiled);
         a.tmp        = std::addressof(tmp);
+        a.pq         = pq;
         a.write_back = how == Lease::fill or how == Lease::sum;
         return tmp;
     }
@@ -95,10 +96,14 @@ public:
         copies().run();
     }
 
-    // the leases since mark() dropped, none written back (a level's leases that failed partway);
-    //  their temporaries stay used until the release
+    // the leases since mark() dropped, none written back (a level's leases that failed partway),
+    //  their temporaries free for the next lease: their copies run or discarded first
     void mark() { marked_ = n_active_; }
-    void drop_since_mark() { n_active_ = marked_; }
+    void drop_since_mark()
+    {
+        while (n_active_ > marked_)
+            --used_[active_[--n_active_].pq];
+    }
 
     // the temporaries are reused by the next lease: run copies before it
     void release(auto& copies)
@@ -117,6 +122,7 @@ private:
         std::string name;
         Tiled* tiled    = nullptr;
         field_type* tmp = nullptr;
+        pq_type pq{};
         bool write_back = false;
     };
 
