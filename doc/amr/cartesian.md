@@ -6,10 +6,40 @@ structs.
 
 | Header | |
 |---|---|
-| `patch_shape.hpp` | `PatchShape`: the patches' sizes a decomposition chops boxes to (doc/amr/decompose.md) |
+| `hierarchy.hpp` | `Hierarchy`, `Shape`, `layout_of`, `link`: a client's levels as data |
+| `patch_shape.hpp` | `PatchShape`: the patches' sizes a decomposition chops boxes to (doc/amr/decompose.md); `patch_shape_from` (the input's) |
 | `links.hpp` | `Reach`, `Links`, `link`: a level's links |
 | `coupling.hpp` | `coupling`: a level's `Coupling` (doc/amr/decompose.md#coupling) from the levels' `Reach` |
 | `yee.hpp` | `yee::node`, `cell`, `face(d)`, `edge(d)`: the staggered grid's centerings (doc/core/geometry/centering.md) |
+
+## Hierarchy
+
+`Hierarchy<dim>`: a client's levels as data, model free.
+
+| Member | |
+|---|---|
+| `boxes` | damn's `amr::Hierarchy`: each level's patch boxes and their ranks |
+| `levels` | each level's `Links` and its step within the coarser one (`coarse_t`, `coarse_dt`, `old_t`, `substep_weight`, `ghosts_swapped`); its `generation` |
+| `rank`, `n_ranks`, `topology` | the ranks the levels are spread over; `mpi()`: more than one |
+| `time_ratio`, `time_ratio_powers` | a finer level's steps in a coarser one's: fixed, else `boxes.ratio` to the level's power (1: its step goes as its mesh size, 2: as its square) |
+| `level_access` | refine / coarsen accessors, resolved once per patch types (fine, coarse) and pairs |
+
+A level's `generation` is new (from `generations`, never one twice) whenever its geometry is
+rebuilt (`link`): what a client keeps per decomposition is rebuilt when it differs.
+
+`link(h, ln, patches, reach)`: level `ln`'s `Links` (`link(boxes, ...)` below) for the rank's
+patches, a new generation. Which model owns a level, and what moves on it, is the client's.
+
+`Shape<dim>`: how a level's boxes become patches, set up from the client's input:
+
+| Member | |
+|---|---|
+| `patches` | `PatchShape`, from `patch_shape_from(amr, boxes)`: `largest_patch_size`, else the domain and each level's domain a patch's bound; `smallest_patch_size` |
+| `tiling`, `clusters` | every layout points at them |
+| `planned` | levels decomposed together where every level's boxes are known (initialization with pretag or tag boxes, rebalance), taken by `decompose_level`, then cleared |
+
+`layout_of<Layout_t>(h, shape, ln, box)`: the layout of a patch of level `ln` over `box`: its
+mesh size, origin, level, and the shape's tiling and clusters.
 
 ## Links
 

@@ -81,3 +81,13 @@ patches touching it) read from there.
 included: a regridded level's new cells, those it kept holding their data already. Each box is
 split into what the covered boxes leave of it (`Box::remove`) and `op` runs on each piece; its
 stencil is the op's. Tests: `tst/damn/amr/test_masked.cpp`.
+
+## A level regridded
+
+`regrid_level(map, ld, make)` (`amr/level_regrid.hpp`; `damn::mpi::regrid_level(map, ld, make,
+mpi)` in `mpi/level_regrid.hpp`, damn::amr's when `mpi` is false): `regrid` with the patches'
+tiled fields moved on untiled temporaries (doc/amr/leases.md): the old patches leased to read, each
+new one leased to fill as `make` makes it, all written back after. When `make` is a `RegridMake`
+(the client's make, and per cluster's sets a `RegridSettle`: its new patches made there, or in sets
+apart when they did not fit), the new patches are then settled in their sets
+(`PatchStorage::settle`, doc/amr/level_sets.md).
