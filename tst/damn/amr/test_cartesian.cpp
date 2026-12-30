@@ -8,6 +8,7 @@
 #include "damn/amr/coupling.hpp"
 #include "damn/amr/decompose.hpp"
 #include "damn/amr/hierarchy.hpp"
+#include "damn/amr/physical_boundary.hpp"
 #include "damn/amr/topology.hpp"
 
 #include "damn/input/amr.hpp"
@@ -17,6 +18,8 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <initializer_list>
+#include <memory>
 #include <stdexcept>
 #include <tuple>
 #include <vector>
@@ -44,6 +47,18 @@ namespace
         set_level(h, Level<2>{1, {{box(20, 20, 59, 59), 0, 0}}});
         return h;
     }
+
+    // a level's patch data of ids only, its patches' boxes
+    struct IdPatch
+    {
+        static constexpr std::size_t field_ghost_width = 2;
+        int id;
+    };
+    struct LevelOfIds
+    {
+        std::vector<std::unique_ptr<IdPatch>> data;
+        std::vector<Patch<2>> patches;
+    };
 
     Weigh<2> by_cells()
     {
@@ -223,6 +238,25 @@ TEST(Cartesian, ALevelsPlaceAndSubstepsInItsCoarserLevelsStep)
     EXPECT_EQ(cartesian::time_ratios(h), (std::vector<int>{1, 2, 4}));
     h.time_ratio = 3;
     EXPECT_EQ(cartesian::time_ratio(h, 2), 3);
+}
+
+TEST(Cartesian, PhysicalBoundariesOfTheLevelsPatchesThatHaveAny)
+{
+    auto h     = two_levels();
+    h.periodic = {false, true}; // x bounded
+    LevelOfIds ld;
+    for (int i = 0; auto const& b : {box(0, 0, 19, 39), box(20, 0, 29, 39)})
+    {
+        ld.data.push_back(std::make_unique<IdPatch>(IdPatch{i++}));
+        ld.patches.push_back(Patch<2>{.box = b});
+    }
+    std::vector<int> with;
+    physical_boundaries(h, ld, 0, [&](IdPatch& p, auto const& regions) {
+        with.push_back(p.id);
+        for (auto const& r : regions)
+            EXPECT_EQ(r.sides[0], -1); // past x's lower face only
+    });
+    EXPECT_EQ(with, std::vector<int>{0}); // the other one is within x
 }
 
 TEST(Cartesian, LinksOfLevelZeroHaveNoCoarser)
