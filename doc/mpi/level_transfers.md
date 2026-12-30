@@ -17,3 +17,9 @@ Between levels, tiled fields are leased on both levels by the pairs' names, the 
 first (refine: the fine one, coarsen: the coarse one). Untiled fields go by accessors resolved
 once per patch types and pairs and kept in `h.level_access`; until both levels have a patch here,
 by name. The two levels may be of two patch types (two models across a level boundary).
+
+A copy held over a client's stages, some patches at a time: doc/mpi/held_copy.md. Between
+transfers, `amr/unset_values.hpp`'s `check_set(boxes, ld, ln, names, where)` (`DAMN_DEBUG`)
+throws at the first point of a field's ghost box nothing set (NaN), and
+`amr/physical_boundary.hpp`'s `physical_boundaries(boxes, ld, ln, fn)` gives each patch with any
+its physical boundary regions, field ghosts wide, for the client's boundary conditions.

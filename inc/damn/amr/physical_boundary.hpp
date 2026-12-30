@@ -18,6 +18,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace damn::amr
@@ -37,6 +39,11 @@ struct PhysicalBoundaryRegion
         return n;
     }
 };
+
+// fn(patch, its physical boundary regions, field ghosts wide) for the patches of ld (level ln's
+//  data in h) that have any
+template<std::size_t dim, typename Lattice>
+void physical_boundaries(Hierarchy<dim, Lattice> const& h, auto& ld, std::size_t ln, auto&& fn);
 
 // the regions of box grown by ghost_width past level ln's physical boundaries
 template<std::size_t dim, typename Lattice>
@@ -89,6 +96,20 @@ physical_boundary_regions(Hierarchy<dim, Lattice> const& h, int const ln,
             regions.push_back(r);
     }
     return regions;
+}
+
+template<std::size_t dim, typename Lattice>
+void physical_boundaries(Hierarchy<dim, Lattice> const& h, auto& ld, std::size_t const ln,
+                         auto&& fn)
+{
+    using Patch_t     = std::decay_t<decltype(*ld.data[0])>;
+    auto constexpr gw = static_cast<int>(Patch_t::field_ghost_width);
+    for (std::size_t i = 0; i < ld.data.size(); ++i)
+    {
+        auto regions = physical_boundary_regions(h, static_cast<int>(ln), ld.patches[i].box, gw);
+        if (!regions.empty())
+            fn(*ld.data[i], std::move(regions));
+    }
 }
 
 } // namespace damn::amr

@@ -131,8 +131,9 @@ void with_copy_leases(auto& ld, auto const how, auto const& pairs, auto&& body)
     for (auto const& r : pairs)
         dst.push_back(r.dst), src.push_back(r.src);
     amr::Leases leases;
-    leases.add(ld, dst, amr::lease_of<std::decay_t<decltype(how)>>());
-    leases.add(ld, src, amr::Lease::read);
+    auto constexpr write = amr::lease_of<std::decay_t<decltype(how)>>();
+    leases.add(ld, dst, write);
+    leases.add(ld, src, write == amr::Lease::sum ? amr::Lease::read_summed : amr::Lease::read);
     body();
 }
 
