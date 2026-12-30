@@ -24,6 +24,7 @@
 
 #include <any>
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -200,9 +201,11 @@ auto const& copy_access(auto& cache, LD& ld, std::string const& key, auto const&
     {
         if (amr::size(ld) == 0) // no patch here: never called, one per pair all the same
         {
-            static thread_local std::vector<amr::FieldAccess<Patch_t::field_ghost_width>> none;
-            none.resize(resources.size());
-            return none;
+            // per count of pairs, each kept: an earlier result is not resized by a later one
+            static thread_local std::map<std::size_t,
+                                         std::vector<amr::FieldAccess<Patch_t::field_ghost_width>>>
+                none;
+            return none.try_emplace(resources.size(), resources.size()).first->second;
         }
         it = cache
                  .emplace(key,
