@@ -7,10 +7,11 @@
 //  doc/amr/cartesian.md#hierarchy
 
 // IWYU pragma: no_include <format>
+// IWYU pragma: no_forward_declare damn::core::Box
 
 #include "damn/core/data/clusters.hpp"
 #include "damn/core/data/tiles/tiling_options.hpp"
-#include "damn/core/geometry/box.hpp"
+#include "damn/core/geometry/box.hpp" // IWYU pragma: keep (Box)
 
 #include "damn/amr/cartesian/links.hpp"
 #include "damn/amr/cartesian/patch_shape.hpp"
