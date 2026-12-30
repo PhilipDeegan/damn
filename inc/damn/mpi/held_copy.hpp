@@ -8,7 +8,6 @@
 // IWYU pragma: no_forward_declare damn::amr::cartesian::Hierarchy
 
 #include "damn/amr/cartesian/hierarchy.hpp"
-#include "damn/amr/copy_dao.hpp"
 #include "damn/amr/leases.hpp"
 #include "damn/amr/level_data.hpp"
 #include "damn/amr/neighbours.hpp"
@@ -28,6 +27,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -89,6 +89,7 @@ private:
     LD& ld_;
     std::vector<std::string> dst_{}, src_{};
     std::vector<std::uint8_t> done_{}, written_{};
+    std::vector<std::size_t> rest_{}; // wait's and finish's patches
     std::optional<mpi_copy_t<How, Access, LD>> copy_{};
 };
 
@@ -135,10 +136,10 @@ void Held<How, Access, LD>::done(std::span<std::size_t const> const patches)
     auto constexpr read = damn::amr::lease_of<How>() == damn::amr::Lease::sum
                               ? damn::amr::Lease::read_summed
                               : damn::amr::Lease::read;
-    damn::amr::lease_patches(ld_, patches, dst_, read);
-    damn::amr::lease_patches(ld_, patches, src_, read);
     try
     {
+        damn::amr::lease_patches(ld_, patches, dst_, read);
+        damn::amr::lease_patches(ld_, patches, src_, read);
         for (auto const i : patches)
         {
             copy_->done(i);
@@ -156,11 +157,15 @@ void Held<How, Access, LD>::done(std::span<std::size_t const> const patches)
 template<typename How, typename Access, typename LD>
 void Held<How, Access, LD>::wait(std::span<std::size_t const> const patches)
 {
-    for (auto const d : patches) // before any lease: none written back unwritten
+    rest_.clear(); // a written one not again: a sum would add twice
+    for (auto const d : patches)
+        if (!written_[d])
+            rest_.push_back(d);
+    for (auto const d : rest_) // before any lease: none written back unwritten
         if (!copy_->can_wait(d))
             throw std::runtime_error("damn held copy: patch " + std::to_string(d)
                                      + (done_[d] ? " has a source not done" : " is not done"));
-    write_(patches, false);
+    write_(rest_, false);
 }
 
 template<typename How, typename Access, typename LD>
@@ -175,16 +180,16 @@ bool Held<How, Access, LD>::ready(std::span<std::size_t const> const patches)
 template<typename How, typename Access, typename LD>
 void Held<How, Access, LD>::finish()
 {
-    std::vector<std::size_t> rest;
+    rest_.clear();
     for (std::size_t i = 0; i < done_.size(); ++i)
         if (!done_[i])
-            rest.push_back(i);
-    done(rest);
-    rest.clear();
+            rest_.push_back(i);
+    done(rest_);
+    rest_.clear();
     for (std::size_t i = 0; i < written_.size(); ++i)
         if (!written_[i])
-            rest.push_back(i);
-    write_(rest, true);
+            rest_.push_back(i);
+    write_(rest_, true);
 }
 
 template<typename How, typename Access, typename LD>

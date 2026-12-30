@@ -12,15 +12,15 @@
 // IWYU pragma: no_include "damn/core/data/tiles/tile_padding.hpp"
 
 #include "damn/core/def.hpp"
+#include "damn/core/geometry/box.hpp" // IWYU pragma: keep (Box)
 #include "damn/core/geometry/box_spans.hpp"
 
 #include "damn/amr/box_data.hpp"
+#include "damn/amr/field_resource.hpp"
 #include "damn/amr/hierarchy.hpp"
 #include "damn/amr/leases.hpp"
 #include "damn/amr/level_data.hpp"
 #include "damn/amr/untiled.hpp"
-
-#include "mkn/kul/lang/cpp/compiler/def.hpp"
 
 #include <algorithm>
 #include <array>
