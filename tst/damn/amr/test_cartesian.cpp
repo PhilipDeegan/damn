@@ -1,6 +1,7 @@
 #include "damn/core/geometry/box.hpp"
 
 #include "damn/amr/cartesian/coupling.hpp"
+#include "damn/amr/cartesian/hierarchy.hpp"
 #include "damn/amr/cartesian/links.hpp"
 #include "damn/amr/cartesian/patch_shape.hpp"
 #include "damn/amr/cost.hpp"
@@ -9,9 +10,12 @@
 #include "damn/amr/hierarchy.hpp"
 #include "damn/amr/topology.hpp"
 
+#include "damn/input/amr.hpp"
+
 #include "gtest/gtest.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <stdexcept>
 #include <tuple>
@@ -154,6 +158,42 @@ TEST(Cartesian, CouplingFromTheLevelsReach)
     static_assert(cartesian::coupling({.same = 3}, {.coarser = 8}, 2, 0).edge == 0);
     static_assert(cartesian::coupling({.same = 3}, {.coarser = 8}, 2, 2).edge == 6);
     EXPECT_TRUE(cartesian::coupling({}, {}, 2, 0).on()); // band 0: the cells under the finer level
+}
+
+TEST(Cartesian, PatchShapeFromTheInput)
+{
+    auto const h = two_levels();
+    damn::input::Amr amr;
+    amr.smallest_patch_size = {4, 4};
+    auto const by_level     = cartesian::patch_shape_from(amr, h);
+    EXPECT_EQ(by_level.largest, (std::array<std::size_t, 2>{40, 40})); // the domain
+    EXPECT_EQ(by_level.smallest, (std::array<std::size_t, 2>{4, 4}));
+    ASSERT_EQ(by_level.per_level.size(), 3u); // each level's domain
+    EXPECT_EQ(by_level.per_level[2], (std::array<std::size_t, 2>{160, 160}));
+
+    amr.largest_patch_size = {10, 20};
+    auto const largest     = cartesian::patch_shape_from(amr, h);
+    EXPECT_EQ(largest.largest, (std::array<std::size_t, 2>{10, 20}));
+    EXPECT_TRUE(largest.per_level.empty());
+
+    amr.smallest_patch_size = {4, 0};
+    EXPECT_THROW(std::ignore = cartesian::patch_shape_from(amr, h), std::runtime_error);
+}
+
+TEST(Cartesian, LinkingALevelGivesItANewGeneration)
+{
+    cartesian::Hierarchy<2> h;
+    h.boxes    = two_levels();
+    h.topology = single_node(1);
+    h.levels.resize(2);
+    cartesian::Reach const reach = {.same = 3, .coarser = 6, .ghosts = 2};
+    cartesian::link(h, 1, h.boxes.levels[1].patches, reach);
+    cartesian::link(h, 0, h.boxes.levels[0].patches, reach);
+    EXPECT_EQ(h.levels[1].generation, 1u);
+    EXPECT_EQ(h.levels[0].generation, 2u);
+    EXPECT_TRUE(h.levels[1].links.to_coarser);
+    cartesian::link(h, 1, h.boxes.levels[1].patches, reach); // made again: never one twice
+    EXPECT_EQ(h.levels[1].generation, 3u);
 }
 
 TEST(Cartesian, LinksOfLevelZeroHaveNoCoarser)
