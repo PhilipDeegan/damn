@@ -134,6 +134,8 @@ private:
 
     // every tile's field over memory, at its offset; the links and the view
     void point_at_(type* memory);
+    // the values its tiles take, as values(layout, qty) but from its tiles
+    std::size_t bound_values_() const;
 
 
     // a tile's halo is refreshed from its direct neighbours only (traverse_tile_neighbours), so a
@@ -185,6 +187,16 @@ std::size_t GridTileSet<Layout_t, Grid_t, Field_t>::values(Layout_t const& layou
     for (auto const& tile : tiles())
         n += aligned_(
             mkn::kul::math::product(alloc_shape(sub_layout(layout, tile), qty), std::size_t{1}));
+    return n;
+}
+
+template<typename Layout_t, typename Grid_t, typename Field_t>
+std::size_t GridTileSet<Layout_t, Grid_t, Field_t>::bound_values_() const
+{
+    std::size_t n = 0;
+    for (auto const& tile : super()())
+        n += aligned_(mkn::kul::math::product(alloc_shape(tile.layout(), tile().physicalQuantity()),
+                                              std::size_t{1}));
     return n;
 }
 
@@ -241,7 +253,7 @@ void GridTileSet<Layout_t, Grid_t, Field_t>::rebind(Memory const memory)
 {
     if (owned_.size())
         throw std::runtime_error("GridTileSet: " + name_ + ": rebind of a tile set owning memory");
-    if (memory.size() < values(layout_, View::physicalQuantity()))
+    if (memory.size() < bound_values_())
         throw std::runtime_error("GridTileSet: " + name_ + ": memory smaller than its tiles'");
     point_at_(memory.data());
 }

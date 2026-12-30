@@ -52,14 +52,13 @@ public:
     {
     }
 
-    // capacity values per region: true if it grew, the old memory then kept (previous()) until
-    //  release_previous(), for a caller moving values from it; the new memory unset
-    bool reserve(std::size_t const capacity)
+    // capacity values per region, its memory grown(capacity): true if it grew, the old memory
+    //  then kept (previous()) until release_previous(), for a caller moving values from it; the
+    //  new memory unset
+    bool reserve(std::size_t const capacity, Memory grown)
     {
         if (capacity <= capacity_)
             return false;
-        Memory grown;
-        allocate_(grown, capacity);
         previous_          = std::move(memory_);
         previous_capacity_ = capacity_;
         memory_            = std::move(grown);

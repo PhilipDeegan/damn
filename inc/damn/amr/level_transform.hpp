@@ -247,7 +247,12 @@ void on_level(T const& t, auto& level, auto&& fields_of)
         it->patch[patch.binding_.index]   = n_patches++;
     });
     // the decomposition log's busy time, a level timing it: each patch's share of the items
-    thread_local std::vector<double> busy, slot_seconds;
+    auto const busy_list
+        = damn::core::field_transform::item_list<damn::AllocatorMode::CPU, double>();
+    auto const seconds_list
+        = damn::core::field_transform::item_list<damn::AllocatorMode::CPU, double>();
+    auto& busy         = *busy_list.items;
+    auto& slot_seconds = *seconds_list.items;
     busy.assign(detail::timing(level) ? n_patches : 0, 0.);
     for (auto const& by : by_sets)
     {
