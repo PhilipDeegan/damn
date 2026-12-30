@@ -10,6 +10,7 @@
 // IWYU pragma: no_include "damn/amr/cell_items.hpp"
 // IWYU pragma: no_include "damn/core/geometry/coordinates.hpp"
 // IWYU pragma: no_include "damn/core/data/tiles/tile_padding.hpp"
+// IWYU pragma: no_include "damn/core/data/clusters.hpp"
 
 #include "damn/core/def.hpp"
 #include "damn/core/geometry/box.hpp" // IWYU pragma: keep (Box)
