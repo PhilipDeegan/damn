@@ -6,7 +6,7 @@ operations) of `pairs` in `ld`, held over a client's stages: a released `Copy`
 
 | | |
 |---|---|
-| `done(patches)` | the patches' sources final: their values taken, the patches free after |
+| `done(patches)` | the patches' sources final: their values taken, the patches free after (a reduction's destinations, sums and maxima, not: `wait` reduces onto their values then) |
 | `wait(patches)` | the patches written (throws if one of them, or a local source of one, is not done) |
 | `ready(patches)` | `wait(patches)` would not wait: their sources done here, their messages in |
 | `finish()` | every patch done (now, if not yet), every destination written |

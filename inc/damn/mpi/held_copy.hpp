@@ -38,7 +38,8 @@ class HeldCopy
 public:
     virtual ~HeldCopy() = default;
 
-    // the patches' (local indices) sources final: their values taken, the patches free after
+    // the patches' (local indices) sources final: their values taken, the patches free after but
+    //  as destinations of a reduction (sums, maxima: wait reduces onto their values then)
     virtual void done(std::span<std::size_t const> patches) = 0;
     // the patches written by the copy (throws if one of them, or a local source of one, is not
     //  done)
