@@ -8,6 +8,7 @@
 
 // IWYU pragma: no_include <format>
 // IWYU pragma: no_forward_declare damn::core::Box
+// IWYU pragma: no_include "damn/core/geometry/box_spans.hpp"
 
 #include "damn/core/data/clusters.hpp"
 #include "damn/core/data/tiles/tiling_options.hpp"
@@ -119,8 +120,8 @@ template<std::size_t dim>
 void link(Hierarchy<dim>& h, std::size_t const ln, auto const& patches, Reach const& reach)
 {
     auto& l      = h.levels[ln];
-    l.generation = ++h.generations; // a new decomposition: what is kept per decomposition is stale
     l.links      = link(h.boxes, ln, patches, h.rank, h.topology, reach);
+    l.generation = ++h.generations; // a new decomposition: what is kept per decomposition is stale
 }
 
 } // namespace damn::amr::cartesian

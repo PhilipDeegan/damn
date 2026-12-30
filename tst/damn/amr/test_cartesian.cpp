@@ -176,6 +176,12 @@ TEST(Cartesian, PatchShapeFromTheInput)
     EXPECT_EQ(largest.largest, (std::array<std::size_t, 2>{10, 20}));
     EXPECT_TRUE(largest.per_level.empty());
 
+    amr.largest_patch_size.clear();
+    auto far       = h; // level 1 at 2^30: the last level's domain not refined past it
+    far.domain     = box(1 << 29, 0, (1 << 29) + 39, 39);
+    far.max_levels = 2;
+    EXPECT_EQ(cartesian::patch_shape_from(amr, far).per_level.size(), 2u);
+
     amr.smallest_patch_size = {4, 0};
     EXPECT_THROW(std::ignore = cartesian::patch_shape_from(amr, h), std::runtime_error);
 }
@@ -194,6 +200,12 @@ TEST(Cartesian, LinkingALevelGivesItANewGeneration)
     EXPECT_TRUE(h.levels[1].links.to_coarser);
     cartesian::link(h, 1, h.boxes.levels[1].patches, reach); // made again: never one twice
     EXPECT_EQ(h.levels[1].generation, 3u);
+
+    auto too_wide   = reach;
+    too_wide.ghosts = 81; // past the periodic level 1's 80 cells
+    EXPECT_THROW(cartesian::link(h, 1, h.boxes.levels[1].patches, too_wide), std::runtime_error);
+    EXPECT_EQ(h.levels[1].generation, 3u); // as it was
+    EXPECT_EQ(h.generations, 3u);
 }
 
 TEST(Cartesian, LinksOfLevelZeroHaveNoCoarser)

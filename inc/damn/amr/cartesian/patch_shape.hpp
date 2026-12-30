@@ -76,9 +76,12 @@ PatchShape<dim> patch_shape_from(damn::input::Amr const& amr,
     if (!amr.largest_patch_size.empty())
         shape.largest = size_of(amr.largest_patch_size, "largest_patch_size");
     else
-        for (auto [ln, box] = std::pair{0, boxes.domain}; ln < boxes.max_levels;
-             ++ln, box = damn::core::refine(box, boxes.ratio))
+        for (auto [ln, box] = std::pair{0, boxes.domain}; ln < boxes.max_levels; ++ln)
+        {
             shape.per_level.push_back(size_of(box.shape().toArray(), "a level's domain"));
+            if (ln + 1 < boxes.max_levels)
+                box = damn::core::refine(box, boxes.ratio);
+        }
     return shape;
 }
 

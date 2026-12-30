@@ -66,14 +66,24 @@ namespace damn::amr::detail
 {
 auto regrid_level(auto const& map, auto&& ld, auto const& make, auto&& regrid)
 {
-    for (auto& patch : ld.data)
-        damn::amr::lease_all(*patch, Lease::read);
     auto const made = [&](auto const& p) {
         auto patch = make(p);
         damn::amr::lease_all(*patch, Lease::fill);
         return patch;
     };
-    auto out = regrid(map, std::move(ld), made);
+    auto out = [&] {
+        try
+        {
+            for (auto& patch : ld.data)
+                damn::amr::lease_all(*patch, Lease::read);
+            return regrid(map, std::move(ld), made);
+        }
+        catch (...) // the old patches not taken released: none left leased
+        {
+            damn::amr::release(ld);
+            throw;
+        }
+    }();
     damn::amr::release(out);
     detail::settle(out, make);
     return out;
