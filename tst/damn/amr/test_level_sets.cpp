@@ -23,6 +23,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <new>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -74,6 +75,24 @@ struct SlotValues
     {
         for (std::size_t i = 0; i < from.size(); ++i)
             slots.at(to[i]) = std::exchange(other.slots.at(from[i]), std::nullopt);
+    }
+};
+
+// SlotValues that cannot hold more than cap slots: its resize past it throws (as an allocation)
+struct CappedSlots : SlotValues<int>
+{
+    std::size_t cap;
+
+    void resize(std::size_t const n)
+    {
+        if (n > cap)
+            throw std::bad_alloc{};
+        SlotValues::resize(n);
+    }
+    void take(CappedSlots& other, std::vector<std::size_t> const& from,
+              std::vector<std::size_t> const& to)
+    {
+        SlotValues::take(other, from, to);
     }
 };
 } // namespace client
@@ -494,6 +513,35 @@ TEST(LevelSets, per_patch_stores_slot_for_slot_each_of_its_own_type)
     EXPECT_EQ(sets.store<0>().slots[0], std::vector<int>{7});
     EXPECT_EQ(sets.store<1>().slots[0], std::vector<float>{7.5f});
     EXPECT_FALSE(apart.store<0>().slots[0] or apart.store<1>().slots[0]);
+}
+
+TEST(LevelSets, a_relayout_that_throws_leaves_the_sets_as_they_were)
+{
+    using Capped = LevelSets<untiled, Scalar, client::SlotValues<int>, client::CappedSlots>;
+    std::vector const two{layout(0, 0, 8), layout(8, 0, 8)};
+    Capped sets{{em()}, {}, client::CappedSlots{{}, 2}};
+    sets.layout(two);
+    auto const capacity         = sets.capacity();
+    auto const* memory          = sets.region("EM_B_x").data;
+    auto const expect_as_it_was = [&] {
+        EXPECT_EQ(sets.slots(), 2u);
+        EXPECT_EQ(sets.capacity(), capacity);
+        EXPECT_EQ(sets.region("EM_B_x").data, memory);
+        EXPECT_EQ(sets.store<0>().slots.size(), 2u); // the store resized before put back
+        EXPECT_EQ(sets.store<1>().slots.size(), 2u);
+        expect_laid_out(sets, two);
+    };
+
+    EXPECT_THROW(sets.layout(std::vector{layout(0, 0, 16), layout(16, 0, 16), layout(0, 16, 16)}),
+                 std::bad_alloc);
+    expect_as_it_was();
+
+    Capped apart{{em()}, {}, client::CappedSlots{{}, 1}};
+    apart.layout(std::vector{layout(0, 0, 16)});
+    apart.store<1>().slots.at(0) = std::vector<int>{7};
+    EXPECT_THROW(std::ignore = sets.take(apart, {0}), std::bad_alloc);
+    expect_as_it_was();
+    EXPECT_EQ(apart.store<1>().slots.at(0), std::vector<int>{7}); // still apart
 }
 
 } // namespace damn::amr
