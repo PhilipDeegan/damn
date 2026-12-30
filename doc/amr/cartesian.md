@@ -27,6 +27,10 @@ structs.
 A level's `generation` is new (from `generations`, never one twice) whenever its geometry is
 rebuilt (`link`): what a client keeps per decomposition is rebuilt when it differs.
 
+`alpha(h, ln, t)`: level `ln`'s place at `t` in its coarser level's step (old data 0, new 1; 1 with
+no coarser step in progress). `time_ratio(h, ln)`, `time_ratios(h)`: a level's substeps in its
+coarser level's step. Its data moves across it by doc/mpi/level_transfers.md.
+
 `link(h, ln, patches, reach)`: level `ln`'s `Links` (`link(boxes, ...)` below) for the rank's
 patches, a new generation. Which model owns a level, and what moves on it, is the client's.
 
