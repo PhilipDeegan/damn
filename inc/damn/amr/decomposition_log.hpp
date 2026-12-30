@@ -2,7 +2,7 @@
 #define DAMN_AMR_DECOMPOSITION_LOG_HPP
 
 // a decomposition log's state: where it is written, how often, the last hierarchy it wrote, and
-//  the patches' busy time since; its lines: damn/mpi/decomposition_log.hpp,
+//  the patches' busy time since; its file and lines: damn/mpi/decomposition_log.hpp,
 //  doc/amr/decomposition_log.md
 
 // IWYU pragma: no_forward_declare damn::core::Box
@@ -15,7 +15,6 @@
 
 #include <array>
 #include <cstddef>
-#include <fstream>
 #include <map>
 #include <optional>
 #include <stdexcept>
@@ -48,10 +47,6 @@ struct DecompositionLog
 template<std::size_t dim>
 MKN_KUL_FN_SIG_RET std::array<int, 2 * dim> key_of(core::Box<int, dim> const& box);
 
-// the log's file truncated on rank 0 if it is on
-template<std::size_t dim>
-void open_log(DecompositionLog<dim> const& log, int rank);
-
 
 
 template<std::size_t dim>
@@ -83,13 +78,6 @@ std::array<int, 2 * dim> key_of(core::Box<int, dim> const& box)
         key[dim + i] = box.upper[i];
     }
     return key;
-}
-
-template<std::size_t dim>
-void open_log(DecompositionLog<dim> const& log, int const rank)
-{
-    if (!log.path.empty() and rank == 0)
-        std::ofstream{log.path, std::ios::trunc};
 }
 
 } // namespace damn::amr

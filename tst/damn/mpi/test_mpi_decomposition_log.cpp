@@ -69,7 +69,7 @@ TEST(DecompositionLog, aLinePerChangeOrWhenAlwaysWithTheBusyTimeSinceTheLast)
                           .string();
     auto h          = per_rank();
     auto log        = damn::amr::DecompositionLog<2>::from(path, 0);
-    damn::amr::open_log(log, h.rank);
+    damn::mpi::open_log(log, h);
     std::vector<double> const dl{.1, .1};
     auto const cells = [](std::size_t, auto const& boxes) {
         std::vector<double> w;
@@ -106,6 +106,52 @@ TEST(DecompositionLog, aLinePerChangeOrWhenAlwaysWithTheBusyTimeSinceTheLast)
     EXPECT_NE(sample.find(busy + "]"), std::string::npos) << sample;
     EXPECT_NE(sample.find("migration"), std::string::npos);
     std::filesystem::remove(path);
+}
+
+TEST(DecompositionLog, aRemovedLevelsBusyTimeIsWrittenAndAFailedWriteKeepsTheLog)
+{
+    auto const n    = damn::comm::size();
+    auto const dir  = std::filesystem::temp_directory_path() / "damn_decomposition_log_dir";
+    auto const path = (dir / ("removed." + std::to_string(n) + ".jsonl")).string();
+    if (damn::comm::rank() == 0)
+        std::filesystem::remove_all(dir);
+    damn::comm::barrier();
+
+    auto h             = per_rank();
+    h.boxes.max_levels = 2;
+    damn::amr::set_level(h.boxes, damn::amr::Level<2>{1, {{Box2{{0, 0}, {7, 7}}, 0, 0}}});
+    auto log = damn::amr::DecompositionLog<2>::from(path, 0);
+    EXPECT_THROW(damn::mpi::open_log(log, h), std::runtime_error); // no directory: every rank
+    std::vector<double> const dl{.1, .1};
+    auto const cells
+        = [](std::size_t, auto const& boxes) { return std::vector<double>(boxes.size(), 1.); };
+    auto const none = [](std::ostream&) {};
+    auto const line = [&](std::string const& event, int const step) {
+        damn::mpi::record(log, h, {.event = event, .step = step, .always = true, .cell_width = dl},
+                          2, cells, none);
+    };
+    EXPECT_THROW(line("init", 0), std::runtime_error);
+    EXPECT_FALSE(log.last.has_value()); // as it was
+
+    if (damn::comm::rank() == 0)
+        std::filesystem::create_directories(dir);
+    damn::comm::barrier();
+    damn::mpi::open_log(log, h);
+    line("init", 0);
+    if (h.rank == 0)
+        log.busy_of(1, Box2{{0, 0}, {7, 7}}) = 5;
+    damn::amr::remove_finer_levels(h.boxes, 0);
+    line("regrid", 1);
+    damn::comm::barrier();
+
+    if (h.rank == 0)
+    {
+        auto const lines = lines_of(path);
+        ASSERT_EQ(lines.size(), 2u);
+        EXPECT_NE(lines[1].find(R"("removed_levels":[{"level":1,"busy":[5])"), std::string::npos)
+            << lines[1];
+        std::filesystem::remove_all(dir);
+    }
 }
 
 int main(int argc, char** argv)

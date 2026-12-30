@@ -1,12 +1,14 @@
 #ifndef DAMN_MPI_DECOMPOSITION_LOG_HPP
 #define DAMN_MPI_DECOMPOSITION_LOG_HPP
 
-// a line of a decomposition log (damn/amr/decomposition_log.hpp): doc/amr/decomposition_log.md
-// collective: the busy times and the client's weights are summed over the ranks, so every rank
-//  writes it at the same points
+// a decomposition log's file and lines (damn/amr/decomposition_log.hpp):
+//  doc/amr/decomposition_log.md
+// collective: the busy times are summed over the ranks and rank 0's write agreed on, so every
+//  rank calls them at the same points
 
 // IWYU pragma: no_forward_declare damn::amr::cartesian::Hierarchy
 // IWYU pragma: no_forward_declare damn::amr::Patch
+// IWYU pragma: no_include "damn/amr/copy.hpp"
 
 #include "damn/core/geometry/box.hpp" // IWYU pragma: keep (Box)
 #include "damn/core/logger.hpp"
@@ -21,11 +23,13 @@
 #include "damn/comm/def.hpp"
 #include "damn/comm/reduce.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <fstream>
 #include <memory>
 #include <span>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -42,10 +46,16 @@ struct LogEvent
     std::vector<double> const& cell_width;
 };
 
+// the log's file truncated on rank 0 if it is on; throws on every rank if it cannot be
+template<std::size_t dim>
+void open_log(amr::DecompositionLog<dim> const& log, amr::cartesian::Hierarchy<dim> const& h);
+
 // a line if the log is on (and, unless always, the decomposition changed): every level's patches,
 //  weights, metrics within reach (the cells about a patch its work reads), busy time since the
-//  last line, the migration from the last line's. weights_of(ln, boxes): level ln's boxes'
-//  weights, every rank's the same; fields(os): the client's own keys, each `,"key":value`
+//  last line (a level removed since: its own), the migration from the last line's. weights_of(ln,
+//  boxes): level ln's boxes' weights, every rank's the same and whole (rank 0's are written);
+//  fields(os): the client's own keys, each `,"key":value`. Throws on every rank if rank 0's
+//  write fails, the log as it was
 template<std::size_t dim>
 void record(amr::DecompositionLog<dim>& log, amr::cartesian::Hierarchy<dim> const& h,
             LogEvent const& at, int reach, auto&& weights_of, auto&& fields);
@@ -54,6 +64,8 @@ void record(amr::DecompositionLog<dim>& log, amr::cartesian::Hierarchy<dim> cons
 
 namespace damn::mpi::detail
 {
+// every rank throws (what) unless rank 0's ok
+void agree(bool ok, int n_ranks, std::string const& what);
 // a JSON array of a range of numbers
 void json_array(std::ostream& os, auto const& values);
 // {"Self": n, ...} of a per Distance count
@@ -62,6 +74,17 @@ void json_distances(std::ostream& os, auto const& counts);
 
 namespace damn::mpi
 {
+
+template<std::size_t dim>
+void open_log(amr::DecompositionLog<dim> const& log, amr::cartesian::Hierarchy<dim> const& h)
+{
+    if (log.path.empty())
+        return;
+    bool ok = true;
+    if (h.rank == 0)
+        ok = std::ofstream{log.path, std::ios::trunc}.good();
+    detail::agree(ok, h.n_ranks, "damn::mpi::open_log: cannot write " + log.path);
+}
 
 template<std::size_t dim>
 void record(amr::DecompositionLog<dim>& log, amr::cartesian::Hierarchy<dim> const& h,
@@ -82,9 +105,12 @@ void record(amr::DecompositionLog<dim>& log, amr::cartesian::Hierarchy<dim> cons
         return;
     DAMN_LOG_SCOPE(1, "damn::mpi::record");
 
-    // busy time per patch (its owner's) and per rank, summed / gathered over the ranks
-    std::vector<std::vector<double>> busy(h.boxes.levels.size()), busy_rank(busy.size());
-    for (std::size_t ln = 0; ln < h.boxes.levels.size(); ++ln)
+    // busy time per patch (its owner's) and per rank, summed / gathered over the ranks: the
+    //  levels now and the last line's (every rank's the same), a level removed since too
+    auto const now_levels  = h.boxes.levels.size();
+    auto const busy_levels = std::max(now_levels, d.last ? d.last->levels.size() : std::size_t{0});
+    std::vector<std::vector<double>> busy(busy_levels), busy_rank(busy_levels);
+    for (std::size_t ln = 0; ln < busy_levels; ++ln)
     {
         static std::vector<amr::Patch<dim>> const none;
         auto const& patches // the decomposition the work ran on
@@ -110,10 +136,8 @@ void record(amr::DecompositionLog<dim>& log, amr::cartesian::Hierarchy<dim> cons
         }
     }
     auto const busy_steps = at.step - d.steps_then;
-    d.busy.clear();
-    d.steps_then = at.step;
 
-    std::vector<std::vector<double>> weights(h.boxes.levels.size());
+    std::vector<std::vector<double>> weights(now_levels);
     std::vector<core::Box<int, dim>> boxes;
     for (std::size_t ln = 0; ln < h.boxes.levels.size(); ++ln)
     {
@@ -123,6 +147,7 @@ void record(amr::DecompositionLog<dim>& log, amr::cartesian::Hierarchy<dim> cons
         weights[ln] = weights_of(ln, boxes);
     }
 
+    bool ok = true;
     if (h.rank == 0)
     {
         auto const metrics = amr::metrics(h.boxes, h.topology, reach, weights);
@@ -180,6 +205,19 @@ void record(amr::DecompositionLog<dim>& log, amr::cartesian::Hierarchy<dim> cons
             os << "}}";
         }
         os << ']';
+        if (busy_levels > now_levels)
+        {
+            os << R"(,"removed_levels":[)";
+            for (std::size_t ln = now_levels; ln < busy_levels; ++ln)
+            {
+                os << (ln > now_levels ? "," : "") << R"({"level":)" << ln << R"(,"busy":)";
+                detail::json_array(os, busy[ln]);
+                os << R"(,"busy_rank":)";
+                detail::json_array(os, busy_rank[ln]);
+                os << '}';
+            }
+            os << ']';
+        }
 
         if (d.last)
         {
@@ -196,15 +234,29 @@ void record(amr::DecompositionLog<dim>& log, amr::cartesian::Hierarchy<dim> cons
             os << ']';
         }
         os << "}\n";
-        std::ofstream{d.path, std::ios::app} << os.str();
+        std::ofstream out{d.path, std::ios::app};
+        out << os.str();
+        out.close();
+        ok = !out.fail();
     }
-    d.last = h.boxes;
+    detail::agree(ok, h.n_ranks, "damn::mpi::record: cannot append to " + d.path);
+    d.busy.clear();
+    d.steps_then = at.step;
+    d.last       = h.boxes;
 }
 
 } // namespace damn::mpi
 
 namespace damn::mpi::detail
 {
+
+inline void agree(bool const ok, int const n_ranks, std::string const& what)
+{
+    auto const all = n_ranks > 1 ? comm::all_reduce(static_cast<int>(ok), comm::Op::min)
+                                 : static_cast<int>(ok);
+    if (!all)
+        throw std::runtime_error(what);
+}
 
 void json_array(std::ostream& os, auto const& values)
 {

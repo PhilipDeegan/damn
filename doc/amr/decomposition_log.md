@@ -5,13 +5,16 @@ What a running hierarchy's decomposition costs, a JSON line per event, for load 
 (`mpi/decomposition_log.hpp`) writes a line.
 
 `DecompositionLog::from(path, every)`: `path` empty is off; `every` (>= 0) is the client's
-cadence of lines written whether or not anything changed (`always`). `open_log(log, rank)`
-truncates the file on rank 0; a client calls it last of its setup, so a run rejected before keeps
-the previous log.
+cadence of lines written whether or not anything changed (`always`). `damn::mpi::open_log(log,
+h)` truncates the file on rank 0; a client calls it last of its setup, so a run rejected before
+keeps the previous log.
 
-`record(log, h, at, reach, weights_of, fields)` is collective (the busy times and the weights are
-summed over the ranks): every rank calls it at the same points. It writes nothing unless the log
-is on and, unless `at.always`, some level's boxes or owners changed since the last line.
+`record(log, h, at, reach, weights_of, fields)` is collective: the busy times are summed over the
+ranks, and rank 0, which writes the line, tells the others whether it could. Every rank calls it
+at the same points, and `weights_of` gives every rank the same weights, all of a level's patches'
+(rank 0's are written). It writes nothing unless the log is on and, unless `at.always`, some
+level's boxes or owners changed since the last line. `open_log` and `record` throw on every rank
+if rank 0 cannot write the file; the log is then as it was (its busy time, its last line kept).
 
 ## A line
 
@@ -26,6 +29,7 @@ per level:
 | `weights` | `weights_of(ln, boxes)`, each patch's, every rank's the same |
 | `metrics` | `metrics(h, topology, reach, weights)` (doc/amr/metrics.md): `cells`, `smallest_patch`, `imbalance`, `weight` per rank, `ghost_cells` and `coarse_cells` by Distance, `ghost_box_cells` (every patch's grown box less the patch: level ghosts and physical boundary cells are `ghost_box_cells` less `ghost_cells`) |
 | `busy` | seconds of work per patch since the last line, summed over the ranks; `busy_rank`: each rank's |
+| `removed_levels` | a level the last line had and this one has not: its `busy` and `busy_rank`, the work it did before it was removed |
 | `migration` | `migration` from the last line's decomposition (`moved` and `refined` cells by Distance), when there is one |
 
 ## Busy time

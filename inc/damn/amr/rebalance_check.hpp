@@ -133,6 +133,8 @@ inline void check_kept(RebalanceKept const& before, RebalanceKept const& after, 
         if (!same)
             changed += " values#" + std::to_string(k);
     }
+    if (after.sums.size() != before.sums.size())
+        changed += " (the sums)";
     for (std::size_t k = 0; k < std::min(after.sums.size(), before.sums.size()); ++k)
         if (!close(before.sums[k], after.sums[k]))
             changed += " sums#" + std::to_string(k);

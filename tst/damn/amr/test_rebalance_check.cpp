@@ -101,6 +101,10 @@ TEST(RebalanceKept, throwsWhatChanged)
         EXPECT_NE(what.find("sums#1"), std::string::npos) << what;
         EXPECT_EQ(what.find("values#0"), std::string::npos) << what;
     }
+    auto fewer = before;
+    fewer.sums.pop_back(); // a sum dropped, the rest alike
+    EXPECT_THROW(check_kept(before, fewer, 1.), std::runtime_error);
+    EXPECT_THROW(check_kept(fewer, before, 1.), std::runtime_error);
 }
 
 } // namespace damn::amr
