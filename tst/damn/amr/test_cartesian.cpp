@@ -208,6 +208,23 @@ TEST(Cartesian, LinkingALevelGivesItANewGeneration)
     EXPECT_EQ(h.generations, 3u);
 }
 
+TEST(Cartesian, ALevelsPlaceAndSubstepsInItsCoarserLevelsStep)
+{
+    cartesian::Hierarchy<2> h;
+    h.boxes = two_levels(); // ratio 2, 3 levels
+    h.levels.resize(2);
+    EXPECT_EQ(cartesian::alpha(h, 1, 5.), 1.); // no coarser step: the coarser level's data now
+    h.levels[1].coarse_t  = 4.;
+    h.levels[1].coarse_dt = 2.;
+    EXPECT_EQ(cartesian::alpha(h, 1, 5.), .5);
+
+    EXPECT_EQ(cartesian::time_ratios(h), (std::vector<int>{1, 4, 4})); // dt ~ dx^2 by default
+    h.time_ratio_powers = {0, 1};
+    EXPECT_EQ(cartesian::time_ratios(h), (std::vector<int>{1, 2, 4}));
+    h.time_ratio = 3;
+    EXPECT_EQ(cartesian::time_ratio(h, 2), 3);
+}
+
 TEST(Cartesian, LinksOfLevelZeroHaveNoCoarser)
 {
     auto const h     = two_levels();

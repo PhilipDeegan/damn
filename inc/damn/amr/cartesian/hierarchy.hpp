@@ -97,6 +97,18 @@ template<typename Layout_t, std::size_t dim>
 MKN_KUL_FN_SIG_RET Layout_t layout_of(Hierarchy<dim> const& h, Shape<dim> const& shape, int ln,
                                       damn::core::Box<int, dim> const& box);
 
+// level ln's place at t in its coarser level's step (old data: 0, new: 1); 1 when no coarser step
+//  is in progress (initialization, regrid): the coarser level's data now
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET double alpha(Hierarchy<dim> const& h, std::size_t ln, double t);
+// level ln's substeps in its coarser level's step (ln from 1): time_ratio when given, else the
+//  refinement ratio to the level's power (Hierarchy::time_ratio_powers)
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET int time_ratio(Hierarchy<dim> const& h, std::size_t ln);
+// every level's (index ln; level 0's 1)
+template<std::size_t dim>
+MKN_KUL_FN_SIG_RET std::vector<int> time_ratios(Hierarchy<dim> const& h);
+
 // level ln's links (link(boxes, ...)) for the rank's patches of level ln, reach the client's; a
 //  new generation
 template<std::size_t dim>
@@ -122,6 +134,31 @@ void link(Hierarchy<dim>& h, std::size_t const ln, auto const& patches, Reach co
     auto& l      = h.levels[ln];
     l.links      = link(h.boxes, ln, patches, h.rank, h.topology, reach);
     l.generation = ++h.generations; // a new decomposition: what is kept per decomposition is stale
+}
+
+template<std::size_t dim>
+double alpha(Hierarchy<dim> const& h, std::size_t const ln, double const t)
+{
+    auto const& l = h.levels[ln];
+    return l.coarse_dt > 0 ? (t - l.coarse_t) / l.coarse_dt : 1;
+}
+
+template<std::size_t dim>
+int time_ratio(Hierarchy<dim> const& h, std::size_t const ln)
+{
+    if (h.time_ratio > 0)
+        return h.time_ratio;
+    auto const power = ln < h.time_ratio_powers.size() ? h.time_ratio_powers[ln] : 2;
+    return power == 1 ? h.boxes.ratio : h.boxes.ratio * h.boxes.ratio;
+}
+
+template<std::size_t dim>
+std::vector<int> time_ratios(Hierarchy<dim> const& h)
+{
+    std::vector<int> ratios{1};
+    for (std::size_t ln = 1; ln < static_cast<std::size_t>(h.boxes.max_levels); ++ln)
+        ratios.push_back(time_ratio(h, ln));
+    return ratios;
 }
 
 } // namespace damn::amr::cartesian
