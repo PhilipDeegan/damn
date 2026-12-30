@@ -6,14 +6,14 @@
 //  writes it at the same points
 
 // IWYU pragma: no_forward_declare damn::amr::cartesian::Hierarchy
+// IWYU pragma: no_forward_declare damn::amr::Patch
 
-#include "damn/core/def.hpp"
 #include "damn/core/geometry/box.hpp" // IWYU pragma: keep (Box)
 #include "damn/core/logger.hpp"
 
 #include "damn/amr/cartesian/hierarchy.hpp"
 #include "damn/amr/decomposition_log.hpp"
-#include "damn/amr/hierarchy.hpp"
+#include "damn/amr/hierarchy.hpp" // IWYU pragma: keep (Patch)
 #include "damn/amr/metrics.hpp"
 #include "damn/amr/regrid.hpp"
 #include "damn/amr/topology.hpp"
@@ -23,10 +23,11 @@
 
 #include <cstddef>
 #include <fstream>
-#include <ostream>
+#include <memory>
 #include <span>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace damn::mpi

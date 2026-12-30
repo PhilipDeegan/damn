@@ -6,6 +6,7 @@
 //  doc/amr/decomposition_log.md
 
 // IWYU pragma: no_forward_declare damn::core::Box
+// IWYU pragma: no_include "damn/core/geometry/box_spans.hpp"
 
 #include "damn/core/def.hpp"
 #include "damn/core/geometry/box.hpp" // IWYU pragma: keep (Box)
