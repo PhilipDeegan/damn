@@ -28,3 +28,5 @@ of `to`, by `Distance` from the old owner to the new one:
 | `refined[d]` | cells of a new patch the old level did not hold, refined from the old coarser level's cells under them (coarsened), whose owner is at distance `d`. Level 0 has none: it always covers the domain |
 
 `Self` and `Local` are free, since the data stays on its rank; the rest is copied between ranks.
+
+A log of both over a run, a line per change of decomposition: doc/amr/decomposition_log.md.

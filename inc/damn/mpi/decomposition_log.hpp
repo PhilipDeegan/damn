@@ -1,0 +1,231 @@
+#ifndef DAMN_MPI_DECOMPOSITION_LOG_HPP
+#define DAMN_MPI_DECOMPOSITION_LOG_HPP
+
+// a line of a decomposition log (damn/amr/decomposition_log.hpp): doc/amr/decomposition_log.md
+// collective: the busy times and the client's weights are summed over the ranks, so every rank
+//  writes it at the same points
+
+// IWYU pragma: no_forward_declare damn::amr::cartesian::Hierarchy
+
+#include "damn/core/def.hpp"
+#include "damn/core/geometry/box.hpp" // IWYU pragma: keep (Box)
+#include "damn/core/logger.hpp"
+
+#include "damn/amr/cartesian/hierarchy.hpp"
+#include "damn/amr/decomposition_log.hpp"
+#include "damn/amr/hierarchy.hpp"
+#include "damn/amr/metrics.hpp"
+#include "damn/amr/regrid.hpp"
+#include "damn/amr/topology.hpp"
+
+#include "damn/comm/def.hpp"
+#include "damn/comm/reduce.hpp"
+
+#include <cstddef>
+#include <fstream>
+#include <ostream>
+#include <span>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace damn::mpi
+{
+// what a line is about: the event at time t, the run's step
+struct LogEvent
+{
+    std::string event;
+    double t    = 0;
+    int step    = 0;
+    bool always = false; // else only if the decomposition changed since the last line
+    std::vector<double> const& cell_width;
+};
+
+// a line if the log is on (and, unless always, the decomposition changed): every level's patches,
+//  weights, metrics within reach (the cells about a patch its work reads), busy time since the
+//  last line, the migration from the last line's. weights_of(ln, boxes): level ln's boxes'
+//  weights, every rank's the same; fields(os): the client's own keys, each `,"key":value`
+template<std::size_t dim>
+void record(amr::DecompositionLog<dim>& log, amr::cartesian::Hierarchy<dim> const& h,
+            LogEvent const& at, int reach, auto&& weights_of, auto&& fields);
+
+} // namespace damn::mpi
+
+namespace damn::mpi::detail
+{
+// a JSON array of a range of numbers
+void json_array(std::ostream& os, auto const& values);
+// {"Self": n, ...} of a per Distance count
+void json_distances(std::ostream& os, auto const& counts);
+} // namespace damn::mpi::detail
+
+namespace damn::mpi
+{
+
+template<std::size_t dim>
+void record(amr::DecompositionLog<dim>& log, amr::cartesian::Hierarchy<dim> const& h,
+            LogEvent const& at, int const reach, auto&& weights_of, auto&& fields)
+{
+    auto& d = log;
+    if (d.path.empty())
+        return;
+    auto const same = [&] {
+        if (!d.last or d.last->levels.size() != h.boxes.levels.size())
+            return false;
+        for (std::size_t ln = 0; ln < h.boxes.levels.size(); ++ln)
+            if (!amr::same_decomposition(d.last->levels[ln], h.boxes.levels[ln]))
+                return false;
+        return true;
+    };
+    if (!at.always and same())
+        return;
+    DAMN_LOG_SCOPE(1, "damn::mpi::record");
+
+    // busy time per patch (its owner's) and per rank, summed / gathered over the ranks
+    std::vector<std::vector<double>> busy(h.boxes.levels.size()), busy_rank(busy.size());
+    for (std::size_t ln = 0; ln < h.boxes.levels.size(); ++ln)
+    {
+        static std::vector<amr::Patch<dim>> const none;
+        auto const& patches // the decomposition the work ran on
+            = d.last and ln < d.last->levels.size() ? d.last->levels[ln].patches : none;
+        busy[ln].assign(patches.size(), 0.);
+        double mine = 0;
+        if (ln < d.busy.size())
+        {
+            for (std::size_t i = 0; i < patches.size(); ++i)
+                if (patches[i].rank == h.rank)
+                    if (auto const it = d.busy[ln].find(amr::key_of(patches[i].box));
+                        it != d.busy[ln].end())
+                        busy[ln][i] = it->second;
+            for (auto const& [_, s] : d.busy[ln])
+                mine += s;
+        }
+        busy_rank[ln].assign(static_cast<std::size_t>(h.n_ranks), 0.);
+        busy_rank[ln][static_cast<std::size_t>(h.rank)] = mine;
+        if (h.n_ranks > 1)
+        {
+            comm::all_reduce(std::span{busy[ln]}, comm::Op::sum);
+            comm::all_reduce(std::span{busy_rank[ln]}, comm::Op::sum);
+        }
+    }
+    auto const busy_steps = at.step - d.steps_then;
+    d.busy.clear();
+    d.steps_then = at.step;
+
+    std::vector<std::vector<double>> weights(h.boxes.levels.size());
+    std::vector<core::Box<int, dim>> boxes;
+    for (std::size_t ln = 0; ln < h.boxes.levels.size(); ++ln)
+    {
+        boxes.clear();
+        for (auto const& p : h.boxes.levels[ln].patches)
+            boxes.push_back(p.box);
+        weights[ln] = weights_of(ln, boxes);
+    }
+
+    if (h.rank == 0)
+    {
+        auto const metrics = amr::metrics(h.boxes, h.topology, reach, weights);
+        std::ostringstream os;
+        os.precision(17);
+        os << std::boolalpha;
+        os << R"({"event":")" << at.event << R"(","t":)" << at.t << R"(,"step":)" << at.step
+           << R"(,"domain":[)";
+        detail::json_array(os, h.boxes.domain.lower.toArray());
+        os << ',';
+        detail::json_array(os, h.boxes.domain.upper.toArray());
+        os << R"(],"periodic":)";
+        detail::json_array(os, h.boxes.periodic);
+        os << R"(,"ratio":)" << h.boxes.ratio << R"(,"dl":)";
+        detail::json_array(os, at.cell_width);
+        os << R"(,"reach":)" << reach;
+        fields(os);
+        os << R"(,"busy_steps":)" << busy_steps << R"(,"nodes":)";
+        std::vector<int> nodes;
+        for (auto const& r : h.topology.ranks)
+            nodes.push_back(r.node);
+        detail::json_array(os, nodes);
+
+        os << R"(,"levels":[)";
+        for (std::size_t ln = 0; ln < h.boxes.levels.size(); ++ln)
+        {
+            auto const& m = metrics[ln];
+            os << (ln ? "," : "") << R"({"level":)" << ln << R"(,"patches":[)";
+            std::size_t ghost_box_cells = 0;
+            bool first                  = true;
+            for (auto const& p : h.boxes.levels[ln].patches)
+            {
+                os << (first ? "" : ",") << '[';
+                detail::json_array(os, p.box.lower.toArray());
+                os << ',';
+                detail::json_array(os, p.box.upper.toArray());
+                os << ',' << p.rank << ']';
+                first = false;
+                ghost_box_cells += core::grow(p.box, reach).size() - p.box.size();
+            }
+            os << R"(],"weights":)";
+            detail::json_array(os, weights[ln]);
+            os << R"(,"metrics":{"cells":)" << m.cells << R"(,"smallest_patch":)"
+               << m.smallest_patch << R"(,"imbalance":)" << m.imbalance() << R"(,"weight":)";
+            detail::json_array(os, m.weight);
+            os << R"(,"ghost_box_cells":)" << ghost_box_cells;
+            os << R"(,"busy":)";
+            detail::json_array(os, busy[ln]);
+            os << R"(,"busy_rank":)";
+            detail::json_array(os, busy_rank[ln]);
+            os << R"(,"ghost_cells":)";
+            detail::json_distances(os, m.ghost_cells);
+            os << R"(,"coarse_cells":)";
+            detail::json_distances(os, m.coarse_cells);
+            os << "}}";
+        }
+        os << ']';
+
+        if (d.last)
+        {
+            os << R"(,"migration":[)";
+            auto const moves = amr::migration(*d.last, h.boxes, h.topology);
+            for (std::size_t i = 0; i < moves.size(); ++i)
+            {
+                os << (i ? "," : "") << R"({"level":)" << moves[i].level << R"(,"moved":)";
+                detail::json_distances(os, moves[i].moved);
+                os << R"(,"refined":)";
+                detail::json_distances(os, moves[i].refined);
+                os << '}';
+            }
+            os << ']';
+        }
+        os << "}\n";
+        std::ofstream{d.path, std::ios::app} << os.str();
+    }
+    d.last = h.boxes;
+}
+
+} // namespace damn::mpi
+
+namespace damn::mpi::detail
+{
+
+void json_array(std::ostream& os, auto const& values)
+{
+    os << '[';
+    bool first = true;
+    for (auto const& v : values)
+    {
+        os << (first ? "" : ",") << v;
+        first = false;
+    }
+    os << ']';
+}
+
+void json_distances(std::ostream& os, auto const& counts)
+{
+    os << '{';
+    for (std::size_t i = 0; i < counts.size(); ++i)
+        os << (i ? "," : "") << '"' << amr::to_string(static_cast<amr::Distance>(i))
+           << "\":" << counts[i];
+    os << '}';
+}
+
+} // namespace damn::mpi::detail
+
+#endif // DAMN_MPI_DECOMPOSITION_LOG_HPP
