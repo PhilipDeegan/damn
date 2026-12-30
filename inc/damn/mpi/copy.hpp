@@ -155,7 +155,7 @@ inline void check_device_aware()
         throw std::runtime_error("damn::mpi::copy: device resources need a GPU aware MPI");
 }
 
-// one damn::mpi::Copy per lane at a time: its messages matched by peer and the lane's tags (#57)
+// one damn::mpi::Copy per lane at a time: its messages matched by peer and the lane's tags
 inline std::array<bool, static_cast<std::size_t>(Lane::count)> copy_in_flight{};
 
 // damn::mpi::Copy's schedule, built once per plan (plan.in_flight), with its per copy state

@@ -78,19 +78,6 @@ public:
     MKN_KUL_FN_SIG_RET auto& array() { return *array_; }
     MKN_KUL_FN_SIG_RET auto const& array() const { return *array_; }
 
-    // these ones are not used for now... they give access to the array element
-    // via a range index (i.e. not an array index, but relative to the array index
-    // at the start of the range).
-    // it is commented out since it may be used now by mistake by a function
-    // that'd take an Array or a Range as template arg... resulting in wrong results
-    // more thinking is needed if they become useful...
-    // auto& operator[](std::size_t idx) { return (*array_)[first_ + idx]; }
-    // auto const& operator[](std::size_t idx) const { return (*array_)[first_ + idx]; }
-
-
-    auto& operator[](std::size_t i) { return *(first_ + i); }
-    auto& operator[](std::size_t i) const { return *(first_ + i); }
-
 private:
     Index first_;
     Index end_;

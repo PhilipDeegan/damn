@@ -119,9 +119,7 @@ void traverse_tile_neighbours(TileSet_t& tileset, Tile_t& tile, Fn fn)
 template<typename TileSet_t>
 void visit_tile_neighbours(TileSet_t& ts, auto fn)
 {
-    // link()/links() are declared on the (possibly base) linked type - e.g. GridTile owns its
-    // tiles but only ever exposes FieldTile* through link(), so bind to that, not
-    // TileSet_t::value_type, or a GridTileSet's neighbours won't convert back to GridTile&.
+    // the tile type link() points to, which may be a base of TileSet_t::value_type
     using Tile   = std::remove_pointer_t<std::remove_reference_t<decltype(ts[0].link(0))>>;
     using TileFn = std::function<void(Tile&)>;
 

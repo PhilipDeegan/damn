@@ -149,7 +149,7 @@ public:
                 for (auto k = min_; k <= max_; ++k)
                     array(i, j, k) = val;
 
-        // // right border
+        // right border
         for (auto i = min_; i <= shape[0] - 1 - max_; ++i)
             for (auto j = min_; j <= shape[1] - 1 - max_; ++j)
                 for (auto k = shape[2] - 1 - max_; k <= shape[2] - 1 - min_; ++k)
