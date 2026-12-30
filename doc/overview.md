@@ -38,6 +38,13 @@ page.
 - **Cartesian** (`amr/cartesian/`, doc/amr/cartesian.md): what clients on boxes of cells share,
   as plain structs they fill from their input: the patches' sizes (`PatchShape`), a level's links
   (`Reach`, `Links`, `link`).
+- **Fields as resources** (`field_resource.hpp`, `field_access.hpp`, `untiled.hpp`,
+  `leases.hpp`): a field as a `BoxData` resource; a patch's fields reached by accessors, not by
+  name; a tiled field's untiled temporaries, leased over a level for an operation.
+- **Level sets** (`level_sets.hpp` and beside it, doc/amr/level_sets.md): a model's patch fields
+  in sets, one allocation per set per level, laid out per centering, and its per patch stores
+  (particle arrays) beside them; regrids place new patches in the free space; field transformers
+  over a level's sets (`level_transform.hpp`, `core/exec/field_transform.hpp`).
 - **Copies** (`copy.hpp`, `neighbours.hpp`): same level exchanges along neighbour links: ghost
   fills, border sums and maxes (deposits, reproducible bit for bit), leaving particles.
 - **Inter level** (`inter_level.hpp`, `level_map.hpp`): refine and coarsen between consecutive

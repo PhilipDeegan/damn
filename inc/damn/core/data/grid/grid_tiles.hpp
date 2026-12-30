@@ -76,6 +76,8 @@ public:
     using Memory = mkn::kul::Span<type, std::size_t>;
     GridTileSet(std::string const& name, Layout_t const& layout, physical_quantity_type const qty,
                 Memory const memory);
+    // over memory, as the constructor over memory it does not own: one such already
+    void rebind(Memory const memory);
 
     // a copy of an owning tile set owns a copy of the values, of a set's slice views the same
     GridTileSet(GridTileSet const& that);
@@ -132,6 +134,8 @@ private:
 
     // every tile's field over memory, at its offset; the links and the view
     void point_at_(type* memory);
+    // the values its tiles take, as values(layout, qty) but from its tiles
+    std::size_t bound_values_() const;
 
 
     // a tile's halo is refreshed from its direct neighbours only (traverse_tile_neighbours), so a
@@ -187,6 +191,16 @@ std::size_t GridTileSet<Layout_t, Grid_t, Field_t>::values(Layout_t const& layou
 }
 
 template<typename Layout_t, typename Grid_t, typename Field_t>
+std::size_t GridTileSet<Layout_t, Grid_t, Field_t>::bound_values_() const
+{
+    std::size_t n = 0;
+    for (auto const& tile : super()())
+        n += aligned_(mkn::kul::math::product(alloc_shape(tile.layout(), tile().physicalQuantity()),
+                                              std::size_t{1}));
+    return n;
+}
+
+template<typename Layout_t, typename Grid_t, typename Field_t>
 void GridTileSet<Layout_t, Grid_t, Field_t>::point_at_(type* memory)
 {
     for (auto& tile : super()())
@@ -231,6 +245,16 @@ GridTileSet<Layout_t, Grid_t, Field_t>::GridTileSet(std::string const& name, Lay
     if (memory.size() < values(layout, qty))
         throw std::runtime_error("GridTileSet: " + name + ": memory smaller than its tiles'");
     check_tile_widths_();
+    point_at_(memory.data());
+}
+
+template<typename Layout_t, typename Grid_t, typename Field_t>
+void GridTileSet<Layout_t, Grid_t, Field_t>::rebind(Memory const memory)
+{
+    if (owned_.size())
+        throw std::runtime_error("GridTileSet: " + name_ + ": rebind of a tile set owning memory");
+    if (memory.size() < bound_values_())
+        throw std::runtime_error("GridTileSet: " + name_ + ": memory smaller than its tiles'");
     point_at_(memory.data());
 }
 

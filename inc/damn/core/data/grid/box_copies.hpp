@@ -96,12 +96,42 @@ public:
         total_ += size;
     }
 
+    // the queue emptied whether it ran or threw: no pointer kept past its buffers
     void run()
     {
-        zeros_.zero();
+        try
+        {
+            zeros_.zero();
+            if (total_ > 0)
+                run_();
+        }
+        catch (...)
+        {
+            discard();
+            throw;
+        }
+        discard();
+    }
+
+    // schedule(*this) then run: a throw in either leaves the queue empty
+    void run(auto&& schedule)
+    {
+        try
+        {
+            schedule(*this);
+        }
+        catch (...)
+        {
+            discard();
+            throw;
+        }
+        run();
+    }
+
+    // the queued copies and zeroings dropped, none run
+    void discard()
+    {
         zeros_.clear();
-        if (total_ > 0)
-            run_();
         items_.clear();
         total_ = 0;
     }
