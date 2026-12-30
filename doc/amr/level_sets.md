@@ -52,7 +52,8 @@ depends on its tiling.
 
 `LevelSets<opts, Scalar, Stores...>`: a store per type, none or more, kept slot for slot beside
 the fields (a model's particle arrays, one store per particle type). A store is a `SlotStore`:
-`resize(slots)`, `free(slot)`, `take(other, from, to)`. The sets take them made, empty
+`resize(slots)`, `free(slot)`, `take(other, from, to)`; `take` does not throw (it moves arrays
+between slots resized before it, the values already moved). The sets take them made, empty
 (`LevelSets(specs, stores...)`); laying out, freeing, placing and taking a slot does every
 store's. `store<S>()` is store S, `for_each_store(fn)` walks them.
 

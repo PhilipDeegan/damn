@@ -36,7 +36,8 @@ namespace damn::amr
 {
 // a store a model keeps per patch beside its fields, slot for slot (its particle arrays): the
 //  slots there are, a slot's freed, and patches taken in from another store at slots from, to
-//  slots to
+//  slots to. take does not throw: it moves arrays between slots there are (resized before), the
+//  sets' values already moved
 template<typename Store>
 concept SlotStore = requires(Store& s, std::vector<std::size_t> const& slots) {
     s.resize(std::size_t{});
@@ -102,15 +103,18 @@ public:
     void layout(std::vector<Layout> const& layouts)
     {
         auto const patches = patches_(layouts);
-        boxes_.assign(layouts.size(), {});
-        for (auto& laid : laid_)
-            laid.entries.clear();
-        for (std::size_t p = 0; p < patches.size(); ++p)
-            add_(p, patches[p]);
-        for (std::size_t c = 0; c < n_centerings; ++c)
-            build_(c);
-        reserve_(extent_());
-        for_each_store([&](auto, auto& store) { store.resize(slots()); });
+        auto staged        = stage_([&] {
+            boxes_.assign(layouts.size(), {});
+            for (auto& laid : laid_)
+                laid.entries.clear();
+            for (std::size_t p = 0; p < patches.size(); ++p)
+                add_(p, patches[p]);
+            for (std::size_t c = 0; c < n_centerings; ++c)
+                build_(c);
+        });
+        for (std::size_t s = 0; s < arenas_.size(); ++s)
+            std::ignore = arenas_[s].reserve(staged.capacity, std::move(staged.grown[s]));
+        capacity_ = staged.capacity;
     }
 
     // more patches (a regrid's new ones) in the free space of every set, the patches there
@@ -175,40 +179,26 @@ public:
             incoming.push_back(other.patch_(slot));
 
         std::vector<std::vector<typename Arena::Move>> moves(arenas_.size());
-        auto laid  = laid_;
-        auto boxes = boxes_;
-        auto slots = fit_(incoming);
-        if (!slots)
-            slots = pack_(incoming, moves);
-        for (std::size_t i = 0; i < from.size(); ++i)
-            for (std::size_t s = 0; s < arenas_.size(); ++s)
-                for (std::size_t f = 0; f < arenas_[s].fields(); ++f)
-                {
-                    auto const c      = centering_(s, f);
-                    auto const theirs = other.spans_(s, f).at(other.laid_[c].node[from[i]]);
-                    moves[s].push_back({f, theirs.data(),
-                                        laid_[c].layout->offset(0, laid_[c].node[(*slots)[i]]),
-                                        theirs.size()});
-                }
-        // every set's memory allocated before any moves: a throw leaves the sets as they were
-        auto const capacity = std::max(capacity_, extent_());
-        std::vector<typename Arena::Memory> grown;
-        try
-        {
-            for (auto const& arena : arenas_)
-                grown.push_back(arena.grown(capacity));
-        }
-        catch (...)
-        {
-            laid_  = std::move(laid);
-            boxes_ = std::move(boxes);
-            throw;
-        }
+        std::optional<std::vector<std::size_t>> slots;
+        auto staged = stage_([&] {
+            slots = fit_(incoming);
+            if (!slots)
+                slots = pack_(incoming, moves);
+            for (std::size_t i = 0; i < from.size(); ++i)
+                for (std::size_t s = 0; s < arenas_.size(); ++s)
+                    for (std::size_t f = 0; f < arenas_[s].fields(); ++f)
+                    {
+                        auto const c      = centering_(s, f);
+                        auto const theirs = other.spans_(s, f).at(other.laid_[c].node[from[i]]);
+                        moves[s].push_back({f, theirs.data(),
+                                            laid_[c].layout->offset(0, laid_[c].node[(*slots)[i]]),
+                                            theirs.size()});
+                    }
+        });
         for (std::size_t s = 0; s < arenas_.size(); ++s)
-            arenas_[s].move(capacity, moves[s], std::move(grown[s]));
-        capacity_ = capacity;
+            arenas_[s].move(staged.capacity, moves[s], std::move(staged.grown[s]));
+        capacity_ = staged.capacity;
         for_each_store([&](auto const s, auto& store) {
-            store.resize(this->slots());
             store.take(std::get<s>(other.stores_), from, *slots);
         });
         return *slots;
@@ -429,11 +419,35 @@ private:
         return end;
     }
 
-    void reserve_(std::size_t const capacity)
+    // relayout() changing the layouts (laid_, boxes_), then every set's memory for them
+    //  allocated and the stores resized: nothing committed to the arenas, a throw leaves the
+    //  sets as they were
+    struct Staged
     {
-        for (auto& arena : arenas_)
-            std::ignore = arena.reserve(capacity);
-        capacity_ = std::max(capacity_, capacity);
+        std::size_t capacity;
+        std::vector<typename Arena::Memory> grown; // per set: Arena::grown(capacity)
+    };
+    Staged stage_(auto&& relayout)
+    {
+        auto laid             = laid_;
+        auto boxes            = boxes_;
+        auto const slots_were = slots();
+        try
+        {
+            relayout();
+            Staged staged{std::max(capacity_, extent_()), {}};
+            for (auto const& arena : arenas_)
+                staged.grown.push_back(arena.grown(staged.capacity));
+            for_each_store([&](auto, auto& store) { store.resize(slots()); });
+            return staged;
+        }
+        catch (...)
+        {
+            laid_  = std::move(laid);
+            boxes_ = std::move(boxes);
+            for_each_store([&](auto, auto& store) { store.resize(slots_were); });
+            throw;
+        }
     }
 
     // leaves in centering c's first free space they fit (a free node, else after the last within
