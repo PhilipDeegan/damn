@@ -241,15 +241,6 @@ public:
     {
     }
 
-
-
-    //-------------------------------------------------------------------------
-    //                  start the ResourcesUser interface
-    //-------------------------------------------------------------------------
-
-
-
-
     void zero()
     {
         DAMN_DEBUG_DO({
@@ -261,11 +252,6 @@ public:
         for (auto& component : components_)
             component.zero();
     }
-
-
-    //-------------------------------------------------------------------------
-    //                  ends the ResourcesUser interface
-    //-------------------------------------------------------------------------
 
     MKN_KUL_FN_SIG_RET std::string const& name() const { return name_; }
 

@@ -72,7 +72,7 @@ public:
                 std::optional<type> val = std::nullopt);
 
     // memory it does not own: at least values(layout, qty) of a level's sets
-    //  (models/level_arena.hpp)
+    //  (damn/amr/level_arena.hpp)
     using Memory = mkn::kul::Span<type, std::size_t>;
     GridTileSet(std::string const& name, Layout_t const& layout, physical_quantity_type const qty,
                 Memory const memory);

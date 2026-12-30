@@ -70,3 +70,13 @@ when a check is due, and every rank holds the same state, so they agree on when.
 rebalances when the most loaded rank is more than `tolerance` over the average. After a balanced
 check the interval grows by `backoff`, up to `max_interval`; after a rebalance it restarts from
 `first`. Tests: `tst/damn/amr/test_rebalance_check.cpp`.
+
+`RebalanceSchedule` (same header) is the whole decision: by hand (`on_init`: at step 0, then
+every `every` steps) or automatically (its `CoarsestRebalanceCheck`, the workloads gathered only
+then); never when not `active`, or on one rank. `RebalanceSchedule::from(active, automatic,
+on_init, every, check)`: with `on_init` the check's first one is at step 0, else after its
+interval.
+
+A rebalance only moves data, so a client may check that it changed nothing: `RebalanceKept`, its
+values (per quantity, every rank's, one per point, the same for any decomposition) and sums
+(counts, totals), taken before and after; `check_kept(before, after, t)` throws naming what changed.

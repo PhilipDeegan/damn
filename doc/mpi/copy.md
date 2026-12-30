@@ -102,7 +102,8 @@ released copy's item messages frame each piece, one without it reads them unfram
 packs patch `i`'s values for every piece it feeds at once, into their places in their
 messages (a message is sent once all its pieces are in) and, for local ones, into the plan's buffer (ghosts too: a local ghost piece
 goes through it instead of straight from its source). From then on `i` is no source of the copy:
-it may change. As a destination it is written by `wait(i)` (or `finish`) alone, on the calling
+it may change, but as a destination of a reduction (`sum_borders`, `max_borders`) not until it is
+written, `wait(i)` reducing its arrivals onto its values then. As a destination it is written by `wait(i)` (or `finish`) alone, on the calling
 thread: nothing writes a patch while the caller is elsewhere (its resources may be leased
 temporaries only then).
 

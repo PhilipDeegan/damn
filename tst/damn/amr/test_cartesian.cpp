@@ -1,18 +1,25 @@
 #include "damn/core/geometry/box.hpp"
 
 #include "damn/amr/cartesian/coupling.hpp"
+#include "damn/amr/cartesian/hierarchy.hpp"
 #include "damn/amr/cartesian/links.hpp"
 #include "damn/amr/cartesian/patch_shape.hpp"
 #include "damn/amr/cost.hpp"
 #include "damn/amr/coupling.hpp"
 #include "damn/amr/decompose.hpp"
 #include "damn/amr/hierarchy.hpp"
+#include "damn/amr/physical_boundary.hpp"
 #include "damn/amr/topology.hpp"
+
+#include "damn/input/amr.hpp"
 
 #include "gtest/gtest.h"
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
+#include <initializer_list>
+#include <memory>
 #include <stdexcept>
 #include <tuple>
 #include <vector>
@@ -40,6 +47,18 @@ namespace
         set_level(h, Level<2>{1, {{box(20, 20, 59, 59), 0, 0}}});
         return h;
     }
+
+    // a level's patch data of ids only, its patches' boxes
+    struct IdPatch
+    {
+        static constexpr std::size_t field_ghost_width = 2;
+        int id;
+    };
+    struct LevelOfIds
+    {
+        std::vector<std::unique_ptr<IdPatch>> data;
+        std::vector<Patch<2>> patches;
+    };
 
     Weigh<2> by_cells()
     {
@@ -154,6 +173,90 @@ TEST(Cartesian, CouplingFromTheLevelsReach)
     static_assert(cartesian::coupling({.same = 3}, {.coarser = 8}, 2, 0).edge == 0);
     static_assert(cartesian::coupling({.same = 3}, {.coarser = 8}, 2, 2).edge == 6);
     EXPECT_TRUE(cartesian::coupling({}, {}, 2, 0).on()); // band 0: the cells under the finer level
+}
+
+TEST(Cartesian, PatchShapeFromTheInput)
+{
+    auto const h = two_levels();
+    damn::input::Amr amr;
+    amr.smallest_patch_size = {4, 4};
+    auto const by_level     = cartesian::patch_shape_from(amr, h);
+    EXPECT_EQ(by_level.largest, (std::array<std::size_t, 2>{40, 40})); // the domain
+    EXPECT_EQ(by_level.smallest, (std::array<std::size_t, 2>{4, 4}));
+    ASSERT_EQ(by_level.per_level.size(), 3u); // each level's domain
+    EXPECT_EQ(by_level.per_level[2], (std::array<std::size_t, 2>{160, 160}));
+
+    amr.largest_patch_size = {10, 20};
+    auto const largest     = cartesian::patch_shape_from(amr, h);
+    EXPECT_EQ(largest.largest, (std::array<std::size_t, 2>{10, 20}));
+    EXPECT_TRUE(largest.per_level.empty());
+
+    amr.largest_patch_size.clear();
+    auto far       = h; // level 1 at 2^30: the last level's domain not refined past it
+    far.domain     = box(1 << 29, 0, (1 << 29) + 39, 39);
+    far.max_levels = 2;
+    EXPECT_EQ(cartesian::patch_shape_from(amr, far).per_level.size(), 2u);
+
+    amr.smallest_patch_size = {4, 0};
+    EXPECT_THROW(std::ignore = cartesian::patch_shape_from(amr, h), std::runtime_error);
+}
+
+TEST(Cartesian, LinkingALevelGivesItANewGeneration)
+{
+    cartesian::Hierarchy<2> h;
+    h.boxes    = two_levels();
+    h.topology = single_node(1);
+    h.levels.resize(2);
+    cartesian::Reach const reach = {.same = 3, .coarser = 6, .ghosts = 2};
+    cartesian::link(h, 1, h.boxes.levels[1].patches, reach);
+    cartesian::link(h, 0, h.boxes.levels[0].patches, reach);
+    EXPECT_EQ(h.levels[1].generation, 1u);
+    EXPECT_EQ(h.levels[0].generation, 2u);
+    EXPECT_TRUE(h.levels[1].links.to_coarser);
+    cartesian::link(h, 1, h.boxes.levels[1].patches, reach); // made again: never one twice
+    EXPECT_EQ(h.levels[1].generation, 3u);
+
+    auto too_wide   = reach;
+    too_wide.ghosts = 81; // past the periodic level 1's 80 cells
+    EXPECT_THROW(cartesian::link(h, 1, h.boxes.levels[1].patches, too_wide), std::runtime_error);
+    EXPECT_EQ(h.levels[1].generation, 3u); // as it was
+    EXPECT_EQ(h.generations, 3u);
+}
+
+TEST(Cartesian, ALevelsPlaceAndSubstepsInItsCoarserLevelsStep)
+{
+    cartesian::Hierarchy<2> h;
+    h.boxes = two_levels(); // ratio 2, 3 levels
+    h.levels.resize(2);
+    EXPECT_EQ(cartesian::alpha(h, 1, 5.), 1.); // no coarser step: the coarser level's data now
+    h.levels[1].coarse_t  = 4.;
+    h.levels[1].coarse_dt = 2.;
+    EXPECT_EQ(cartesian::alpha(h, 1, 5.), .5);
+
+    EXPECT_EQ(cartesian::time_ratios(h), (std::vector<int>{1, 4, 4})); // dt ~ dx^2 by default
+    h.time_ratio_powers = {0, 1};
+    EXPECT_EQ(cartesian::time_ratios(h), (std::vector<int>{1, 2, 4}));
+    h.time_ratio = 3;
+    EXPECT_EQ(cartesian::time_ratio(h, 2), 3);
+}
+
+TEST(Cartesian, PhysicalBoundariesOfTheLevelsPatchesThatHaveAny)
+{
+    auto h     = two_levels();
+    h.periodic = {false, true}; // x bounded
+    LevelOfIds ld;
+    for (int i = 0; auto const& b : {box(0, 0, 19, 39), box(20, 0, 29, 39)})
+    {
+        ld.data.push_back(std::make_unique<IdPatch>(IdPatch{i++}));
+        ld.patches.push_back(Patch<2>{.box = b});
+    }
+    std::vector<int> with;
+    physical_boundaries(h, ld, 0, [&](IdPatch& p, auto const& regions) {
+        with.push_back(p.id);
+        for (auto const& r : regions)
+            EXPECT_EQ(r.sides[0], -1); // past x's lower face only
+    });
+    EXPECT_EQ(with, std::vector<int>{0}); // the other one is within x
 }
 
 TEST(Cartesian, LinksOfLevelZeroHaveNoCoarser)

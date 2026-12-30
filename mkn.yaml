@@ -55,6 +55,7 @@ profile:
         tst/damn/mpi/test_mpi_clustering.cpp
         tst/damn/mpi/test_mpi_scope_timing.cpp
         tst/damn/mpi/test_mpi_level_field.cpp
+        tst/damn/mpi/test_mpi_decomposition_log.cpp
 
 # work modes on mock fields (etc/bench/mpi/copy_overlap.cpp: whole_patch vs
 #  distance_first_overlaps), built on request: mkn build -p bench_damn_mpi -x res/mkn/mpi -dKO
@@ -123,6 +124,7 @@ profile:
         tst/damn/amr/test_time_refinement.cpp
         tst/damn/amr/test_stepper.cpp
         tst/damn/amr/test_rebalance_check.cpp
+        tst/damn/amr/test_unset_values.cpp
         tst/damn/amr/test_masked.cpp
         tst/damn/amr/test_device_field_refine.cpp
         tst/damn/core/exec/test_thread_pool.cpp
