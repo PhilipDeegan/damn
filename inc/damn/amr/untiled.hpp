@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -44,7 +45,8 @@ public:
                                       typename field_type::value_type>();
     }
 
-    field_type& lease(std::string const& name, Tiled& tiled, auto const& layout, Lease const how)
+    field_type& lease(std::string_view const name, Tiled& tiled, auto const& layout,
+                      Lease const how)
     {
         auto const before = n_active_;
         try
@@ -61,8 +63,8 @@ public:
     }
 
     // the temporary's values once copies run
-    field_type& lease(std::string const& name, Tiled& tiled, auto const& layout, Lease const how,
-                      auto& copies)
+    field_type& lease(std::string_view const name, Tiled& tiled, auto const& layout,
+                      Lease const how, auto& copies)
     {
         if (auto* const leased = find(name))
             return *leased; // leased once for this operation (a name both src and dst)
@@ -71,7 +73,7 @@ public:
         auto& pool    = pools_[pq];
         auto& used    = used_[pq];
         if (used == pool.size())
-            pool.push_back(std::make_unique<grid_type>(name, layout, pq));
+            pool.push_back(std::make_unique<grid_type>(std::string{name}, layout, pq));
         auto& tmp = **pool[used]; // the grid's view, no reallocation
 
         // active once whole: a throw before leaves the pool slot free, its copies the caller's
@@ -93,7 +95,7 @@ public:
         return tmp;
     }
 
-    field_type* find(std::string const& name) const
+    field_type* find(std::string_view const name) const
     {
         for (std::size_t i = 0; i < n_active_; ++i)
             if (active_[i].name == name)
@@ -152,7 +154,7 @@ template<typename Grid_t>
 struct NotTiled
 {
     using field_type = Grid_t;
-    Grid_t* find(std::string const&) const { return nullptr; }
+    Grid_t* find(std::string_view) const { return nullptr; }
     bool leased() const { return false; }
     void release() {}
 };
@@ -199,15 +201,15 @@ void modify_untiled(auto& field, auto&& fn)
 // fn(name, the field resource damn sees for a patch's grid): a tiled grid's leased untiled
 //  temporary (none outside a lease), an untiled grid itself
 template<std::uint32_t gw>
-void field_resource_for(auto const& untiled, std::string const& name, damn::core::TiledField auto&,
-                        auto&& fn)
+void field_resource_for(auto const& untiled, std::string_view const name,
+                        damn::core::TiledField auto&, auto&& fn)
 {
     using Field_t = typename std::decay_t<decltype(untiled)>::field_type;
     auto r        = FieldResource<Field_t, gw>{untiled.find(name)};
     fn(name, r);
 }
 template<std::uint32_t gw>
-void field_resource_for(auto const&, std::string const& name, auto& grid, auto&& fn)
+void field_resource_for(auto const&, std::string_view const name, auto& grid, auto&& fn)
     requires(!damn::core::TiledField<decltype(grid)>)
 {
     auto r = field_resource<gw>(grid);

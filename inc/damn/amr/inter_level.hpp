@@ -334,15 +334,16 @@ void unpack_coarse_piece(LevelPlan<dim>& plan, LevelPiece<dim> const& piece, Acc
             using R = std::decay_t<decltype(dst)>;
             if constexpr (CellItemData<R, dim>)
             {
-                using Item       = typename R::value_type;
-                auto const items = cell_items::read(dst, at); // the coarse items
+                using Item = typename R::value_type;
+                core::ScratchVector<Item> items; // the coarse items
+                cell_items::read(dst, at, items);
                 if constexpr (std::invocable<decltype(op)&, R&, core::Box<int, dim> const&,
                                              core::Box<int, dim> const&, std::span<Item const>,
                                              core::Point<int, dim> const&>)
                 {
                     DAMN_LOG_SCOPE(3, "damn::amr::refine::split");
-                    op(dst, target.fine.box, target.box, std::span<Item const>{items},
-                       piece.coarse.shift);
+                    op(dst, target.fine.box, target.box,
+                       std::span<Item const>{items.data(), items.size()}, piece.coarse.shift);
                 }
                 else
                     throw std::runtime_error("damn::amr::refine: the operator does not refine "

@@ -20,6 +20,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -192,7 +193,7 @@ void lease_each(auto& ld, auto& first, auto const& patches, std::vector<std::str
         for (auto const i : patches)
         {
             auto& patch = ld.data[i];
-            for_each_field_grid(*patch, [&](std::string const& name, auto& grid) {
+            for_each_field_grid(*patch, [&](std::string_view const name, auto& grid) {
                 if (std::find(names.begin(), names.end(), name) != names.end())
                     patch->untiled.lease(name, grid, patch->layout, how, copies);
             });
@@ -255,7 +256,7 @@ void lease_all(TiledFieldsPatch auto& patch, Lease const how)
     patch.untiled.mark();
     try
     {
-        for_each_field_grid(patch, [&](std::string const& name, auto& grid) {
+        for_each_field_grid(patch, [&](std::string_view const name, auto& grid) {
             patch.untiled.lease(name, grid, patch.layout, how, copies);
         });
         copies.run();
