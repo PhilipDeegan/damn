@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <numeric>
 #include <string>
+#include <tuple>
 #include <vector>
 
 static_assert(DAMN_HAS_HIGHFIVE);
@@ -117,6 +118,59 @@ TEST(HighFiveFile, resizableDatasetsStartEmpty)
         EXPECT_EQ(h5.read_data_set_flat<double>("/g/one"), (std::vector<double>{1, 2, 3, 4}));
     }
     std::remove(name.c_str());
+}
+
+TEST(HighFiveFile, parallelFilesHaveAFixedMetadataCache)
+{
+    auto const name = "metadata_cache_n" + std::to_string(damn::comm::size()) + ".h5";
+    {
+        HighFiveFile h5{name, HiFile::Truncate};
+        H5AC_cache_config_t config{};
+        config.version = H5AC__CURR_CACHE_CONFIG_VERSION;
+        ASSERT_GE(H5Fget_mdc_config(h5.file().getId(), &config), 0);
+        EXPECT_EQ(config.min_size, hdf5::h5::FixedMetadataCache::size);
+        EXPECT_EQ(config.max_size, hdf5::h5::FixedMetadataCache::size);
+        EXPECT_EQ(config.incr_mode, H5C_incr__off);
+        EXPECT_EQ(config.flash_incr_mode, H5C_flash_incr__off);
+        EXPECT_EQ(config.decr_mode, H5C_decr__off);
+    }
+    damn::comm::barrier();
+    if (damn::comm::rank() == 0)
+        std::remove(name.c_str());
+}
+
+// the ranks create objects together, and in between each reads the file on its own, one far
+//  more than the others: an adaptive cache resizes on that rank only, evicting entries the next
+//  collective creation reads
+TEST(HighFiveFile, ranksCreateTogetherAfterUnevenReads)
+{
+    auto const name            = "uneven_reads_n" + std::to_string(damn::comm::size()) + ".h5";
+    std::size_t constexpr size = 8, patches = 300, reads = 40'000;
+    auto const dataset = [](std::size_t const patch, std::string const& quantity) {
+        return "/t/pl0/p" + std::to_string(patch) + "/" + quantity;
+    };
+    auto const create = [&](HighFiveFile& h5, std::string const& quantity) {
+        for (std::size_t patch = 0; patch < patches; ++patch)
+            h5.create_data_set<float>(dataset(patch, quantity), size);
+    };
+    {
+        HighFiveFile h5{name, HiFile::ReadWrite | HiFile::Truncate};
+        create(h5, "x");
+        h5.create_data_set<float>("/elsewhere/x", size);
+    }
+    {
+        HighFiveFile h5{name, HiFile::ReadWrite}; // a dump adds to a file holding others
+        create(h5, "y");
+        if (damn::comm::rank() == damn::comm::size() - 1)
+            for (std::size_t i = 0; i < reads; ++i)
+                std::ignore = h5.file().getDataSet("/elsewhere/x");
+        create(h5, "z");
+        for (std::size_t patch = 0; patch < patches; ++patch)
+            EXPECT_TRUE(h5.file().exist(dataset(patch, "z")));
+    }
+    damn::comm::barrier();
+    if (damn::comm::rank() == 0)
+        std::remove(name.c_str());
 }
 
 
