@@ -22,6 +22,14 @@
 #include <string>
 #include <vector>
 
+#if defined(H5_HAVE_PARALLEL)
+namespace damn::hdf5::h5::detail
+{
+inline void fix_metadata_cache(hid_t fapl, std::size_t size);
+} // namespace damn::hdf5::h5::detail
+#endif
+
+
 namespace damn::hdf5::h5
 {
 using HiFile = HighFive::File;
@@ -78,6 +86,17 @@ struct SubfilingFileAccess
 };
 #endif
 
+#if defined(H5_HAVE_PARALLEL)
+// a parallel file's metadata cache: the same fixed size on every rank. An adaptive cache resizes
+//  on each rank's own accesses and evicts collectively read entries as it does: a rank missing
+//  one waits in its broadcast at the next collective creation, the others past it, for ever
+struct FixedMetadataCache
+{
+    static constexpr std::size_t size = 128 * 1024 * 1024; // the largest HDF5 takes
+    void apply(hid_t fapl) const;
+};
+#endif
+
 class HighFiveFile
 {
 public:
@@ -93,6 +112,7 @@ public:
                                          "MPI_THREAD_MULTIPLE ("
                                          + path + ")");
             fapl.add(SubfilingFileAccess{});
+            fapl.add(FixedMetadataCache{});
             return HiFile{path, flags, fapl};
 #else
             throw std::runtime_error("damn::hdf5: DAMN_H5_SUB_FILES, HDF5 built without "
@@ -104,6 +124,7 @@ public:
         {
 #if defined(H5_HAVE_PARALLEL)
             fapl.add(HighFive::MPIOFileAccess{comm::world().mpi(), MPI_INFO_NULL});
+            fapl.add(FixedMetadataCache{});
 #else
             std::cout << "WARNING: PARALLEL HDF5 not available" << std::endl;
             if (comm::size() > 1)
@@ -390,7 +411,39 @@ private:
     }
 };
 
+#if defined(H5_HAVE_PARALLEL)
+inline void FixedMetadataCache::apply(hid_t const fapl) const
+{
+    detail::fix_metadata_cache(fapl, size);
+}
+#endif
+
 } // namespace damn::hdf5::h5
+
+
+namespace damn::hdf5::h5::detail
+{
+#if defined(H5_HAVE_PARALLEL)
+// the cache at size, never resized: no resize, no eviction by age; those for room spare the
+//  collectively read entries
+inline void fix_metadata_cache(hid_t const fapl, std::size_t const size)
+{
+    H5AC_cache_config_t config{};
+    config.version = H5AC__CURR_CACHE_CONFIG_VERSION;
+    if (H5Pget_mdc_config(fapl, &config) < 0)
+        throw std::runtime_error("damn::hdf5: the metadata cache defaults failed");
+    config.set_initial_size = true;
+    config.initial_size     = size;
+    config.min_size         = size;
+    config.max_size         = size;
+    config.incr_mode        = H5C_incr__off;
+    config.flash_incr_mode  = H5C_flash_incr__off;
+    config.decr_mode        = H5C_decr__off;
+    if (H5Pset_mdc_config(fapl, &config) < 0)
+        throw std::runtime_error("damn::hdf5: the fixed metadata cache failed");
+}
+#endif
+} // namespace damn::hdf5::h5::detail
 
 
 #endif /* DAMN_HDF5_H5_FILE_HPP */

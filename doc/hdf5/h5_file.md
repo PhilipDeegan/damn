@@ -12,6 +12,25 @@ path (attributes) and still takes part. Similar sized paths on every rank are be
 
 Missing parent groups are created on the way: HighFive does not.
 
+## Metadata cache
+
+A parallel file (MPI-IO or subfiling) has a fixed metadata cache, the same on every rank
+(`FixedMetadataCache`): 128 MiB, the largest HDF5 takes, never resized. Serial files keep HDF5's
+default.
+
+- A collective creation reads the metadata it needs on one rank and broadcasts it to the ranks
+  that do not hold it. HDF5's default adaptive cache resizes on each rank's own accesses and
+  evicts, as it does, entries not used for a while, collectively read ones too. The ranks read and
+  write their own patches between creations, so they resize at different times: a rank missing
+  an entry waits in its broadcast while the others are past it, and the file hangs.
+- With no resize there is no eviction by age, and evictions for room spare the collectively read
+  entries.
+- The cost: entries are kept until the file closes, about 8 kB per dataset, per rank and open
+  file, up to the 128 MiB.
+- Test: `HighFiveFile.ranksCreateTogetherAfterUnevenReads` (`tst/damn/hdf5/test_h5_file.cpp`),
+  300 patch datasets created together, then 40 000 reads on one rank alone, then 300 more. With
+  the adaptive cache it hangs on 2 and 4 ranks.
+
 ## Subfiling
 
 HDF5's subfiling VFD can write parallel files as several subfiles.
