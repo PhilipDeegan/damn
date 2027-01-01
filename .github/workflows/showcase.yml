@@ -6,8 +6,10 @@ name: Showcase
 #  cases run at its tag and kept as its asset, then this workflow dispatched on latest to
 #  deploy (the github-pages environment deploys from latest only). On demand: as a push to latest
 
+# one deploy at a time; a release's run in a group of its own: a group keeps one pending run, a
+#  later push's would replace a release's waiting behind a deploy (its asset never made)
 concurrency:
-  group: showcase # one deploy at a time, a release's never cancelled by a push's
+  group: ${{ github.event_name == 'release' && format('showcase-release-{0}', github.ref) || 'showcase' }}
   cancel-in-progress: false
 
 on:
