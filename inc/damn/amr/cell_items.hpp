@@ -92,21 +92,21 @@ void unpack(R& dst, std::byte const*& at, core::Point<int, dim> const& shift)
     }
 }
 
-// what pack wrote, as items (their cells as they were); at moves past it
+// what pack wrote into items, as items (their cells as they were); at moves past it. items: a
+//  vector of R's value_type, resized to the count
 template<typename R>
-std::vector<typename R::value_type> read(R const& like, std::byte const*& at)
+void read(R const& like, std::byte const*& at, auto& items)
 {
     using Item = typename R::value_type;
-    if constexpr (requires { read_items(like, at); })
-        return read_items(like, at);
+    if constexpr (requires { read_items(like, at, items); })
+        read_items(like, at, items);
     else
     {
         auto const count = detail::read<std::uint64_t>(at);
-        std::vector<Item> items(count);
+        items.resize(count);
         if (count)
             std::memcpy(items.data(), at, count * sizeof(Item));
         at += count * sizeof(Item);
-        return items;
     }
 }
 
