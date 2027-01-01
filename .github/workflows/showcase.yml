@@ -1,0 +1,111 @@
+name: Showcase
+
+# etc/showcase's cases run and published on GitHub Pages (Settings > Pages > Source: GitHub
+#  Actions). A push to latest: the current cases, the site rebuilt with every release's kept
+#  cases (each release's showcase-<tag>.tar.gz asset) and deployed. A release published: its
+#  cases run at its tag and kept as its asset, then this workflow dispatched on latest to
+#  deploy (the github-pages environment deploys from latest only). On demand: as a push to latest
+
+concurrency:
+  group: showcase # one deploy at a time, a release's never cancelled by a push's
+  cancel-in-progress: false
+
+on:
+  push:
+    branches: [latest]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CCACHE_DISABLE: 1
+  OMPI_ALLOW_RUN_AS_ROOT: 1
+  OMPI_ALLOW_RUN_AS_ROOT_CONFIRM: 1
+
+jobs:
+  cases:
+    runs-on: ubuntu-24.04
+    container: ghcr.io/pharchive/phare_dep/ubuntu:26.04
+    timeout-minutes: 45
+    permissions:
+      contents: write # a release's asset uploaded
+      actions: write # a release's deploy dispatched on latest
+    steps:
+    - uses: actions/checkout@v4
+
+    - run: apt update && apt install -y curl git ccache
+    - uses: ./.github/actions/mkn
+    # the image's python venv (numpy, matplotlib) first on PATH for later steps
+    - run: |
+        for venv in /.venv /root/.venv; do
+          if [ -x $venv/bin/python3 ]; then echo "$venv/bin" >> $GITHUB_PATH; break; fi
+        done
+
+    # -g 0: NDEBUG; no -march=native (the image's runner is not the build's)
+    - name: build
+      run: |
+        for p in $(python3 etc/showcase/run_cases.py --builds); do
+          mkn build -dKOqp $p -x res/mkn/mpi -t 4 -g 0
+        done
+
+    - name: cases
+      # a case failing is published as failed, and flagged here
+      run: python3 etc/showcase/run_cases.py --out bin/showcase/current || echo "::warning::a showcase case did not pass"
+
+    - name: release asset
+      if: github.event_name == 'release'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        TAG: ${{ github.event.release.tag_name }}
+        DATE: ${{ github.event.release.published_at }}
+      run: |
+        command -v gh || apt install -y gh
+        mkdir -p bin/showcase/asset/$TAG && cp -r bin/showcase/current/. bin/showcase/asset/$TAG/
+        printf '{"tag": "%s", "date": "%s", "commit": "%s"}\n' "$TAG" "$DATE" "$GITHUB_SHA" \
+          > bin/showcase/asset/$TAG/release.json
+        tar czf bin/showcase-$TAG.tar.gz -C bin/showcase/asset $TAG
+        gh release upload "$TAG" bin/showcase-$TAG.tar.gz --clobber -R "$GITHUB_REPOSITORY"
+
+    - name: deploy from latest
+      if: github.event_name == 'release'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: gh workflow run showcase.yml --ref latest -R "$GITHUB_REPOSITORY"
+
+    # every release's asset (gh release download without a tag: only the newest release's)
+    - name: site
+      if: github.event_name != 'release'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        command -v gh || apt install -y gh
+        mkdir -p bin/showcase/assets bin/showcase/releases
+        for tag in $(gh release list -R "$GITHUB_REPOSITORY" --limit 1000 --json tagName -q '.[].tagName'); do
+          gh release download "$tag" -R "$GITHUB_REPOSITORY" --pattern 'showcase-*.tar.gz' \
+            --dir bin/showcase/assets --skip-existing || echo "$tag: no showcase asset"
+        done
+        for a in bin/showcase/assets/*.tar.gz; do [ -e "$a" ] && tar xzf "$a" -C bin/showcase/releases; done
+        python3 etc/showcase/make_site.py --current bin/showcase/current \
+          --releases bin/showcase/releases --site bin/showcase/site --repo damn
+
+    - uses: actions/upload-pages-artifact@v3
+      if: github.event_name != 'release'
+      with:
+        path: bin/showcase/site
+
+  deploy:
+    needs: cases
+    if: github.event_name != 'release'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+    - id: deployment
+      uses: actions/deploy-pages@v4
