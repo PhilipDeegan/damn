@@ -23,10 +23,14 @@ default.
   evicts, as it does, entries not used for a while, collectively read ones too. The ranks read and
   write their own patches between creations, so they resize at different times: a rank missing
   an entry waits in its broadcast while the others are past it, and the file hangs.
-- With no resize there is no eviction by age, and evictions for room spare the collectively read
-  entries.
-- The cost: entries are kept until the file closes, about 8 kB per dataset, per rank and open
-  file, up to the 128 MiB.
+- With no resize there is no eviction by age: the ranks evict the same entries only while the
+  cache has room for what they read.
+- The limit: once the collectively read entries pass 40 % of the cache (about 51 MiB; 80 % with
+  collective metadata reads on), HDF5 (1.14) takes the collective mark off half of them, and
+  evictions for room may then take them, differently on each rank. A file of very many datasets
+  could still hang; not reproduced.
+- The cost: about 8 kB per dataset, per rank and open file. 128 MiB is HDF5's soft limit: the
+  cache may hold more.
 - Test: `HighFiveFile.ranksCreateTogetherAfterUnevenReads` (`tst/damn/hdf5/test_h5_file.cpp`),
   300 patch datasets created together, then 40 000 reads on one rank alone, then 300 more. With
   the adaptive cache it hangs on 2 and 4 ranks.

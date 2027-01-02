@@ -424,8 +424,9 @@ inline void FixedMetadataCache::apply(hid_t const fapl) const
 namespace damn::hdf5::h5::detail
 {
 #if defined(H5_HAVE_PARALLEL)
-// the cache at size, never resized: no resize, no eviction by age; those for room spare the
-//  collectively read entries
+// the cache at size (a soft limit), never resized: no eviction by age. Past 40 % of it in
+//  collectively read entries, HDF5 unmarks half of them, which evictions for room may then take:
+//  doc/hdf5/h5_file.md
 inline void fix_metadata_cache(hid_t const fapl, std::size_t const size)
 {
     H5AC_cache_config_t config{};
