@@ -32,7 +32,7 @@ Writes
                                            bools (each probe passed) and Toolchain (discover.py's
                                            flags, gpu); run time: damn::bootstrap::entries, every
                                            fact a string by path ("mpi/exchange_node/latency_s",
-                                           "toolchain/mpi/version"), read with damn::bon::get<T>
+                                           "toolchain/mpi/version", "cpu/physical"), read with damn::bon::get<T>
                                            or as a tree (damn::bon::tree)
     <run>/bootstrap.json                   the same facts, nested by path
 
@@ -180,10 +180,14 @@ def run(project, p, exe, args, log, env):
     return r.returncode == 0, values, f"exit {r.returncode}"
 
 
-def entries(results, settings, tool):
+def entries(results, settings, tool, cpu=None):
     """every fact as a string by path: "settings", "toolchain/<area>/<key>" (discover.py's),
-    "<area>/<probe>/ok" (1 / 0) and "<area>/<probe>/<key>" (its output)"""
+    "cpu/<key>" (discover.find_cpu's: logical, physical, smt, ...), "<area>/<probe>/ok" (1 / 0)
+    and "<area>/<probe>/<key>" (its output)"""
     out = [("settings", settings)]
+    for k, v in (cpu or {}).items():
+        if k != "why":
+            out.append((f"cpu/{k}", str(int(v)) if isinstance(v, bool) else str(v)))
     for k, v in tool.items():
         area, _, key = k.partition("_")
         path = f"toolchain/{area}/{key}" if key else f"toolchain/{area}"
@@ -215,11 +219,11 @@ def area_struct(area):
     return area[:1].upper() + area[1:]
 
 
-def header(project, results, settings, tool, defaults=False):
+def header(project, results, settings, tool, defaults=False, cpu=None):
     """the generated header (or, defaults, the committed one for builds without a bootstrap):
     macros for #if, a struct per area of compile time facts (bools; Toolchain's gpu), every fact
     as a string in entries"""
-    table = [] if defaults else entries(results, settings, tool)
+    table = [] if defaults else entries(results, settings, tool, cpu)
     prefix, ns = project.name.upper(), f"{project.name}::bootstrap"
     guard = project.defaults_guard if defaults else project.guard
     what = (
@@ -375,9 +379,9 @@ def main(project=DAMN, argv=None):
         sys.stdout.flush()
 
     project.header.parent.mkdir(parents=True, exist_ok=True)
-    project.header.write_text(header(project, results, args.settings, tool))
+    project.header.write_text(header(project, results, args.settings, tool, cpu=found["cpu"]))
     (project.out / "bootstrap.json").write_text(
-        json.dumps(nested(entries(results, args.settings, tool)), indent=1)
+        json.dumps(nested(entries(results, args.settings, tool, found["cpu"])), indent=1)
     )
     print(
         f"wrote {project.header.relative_to(project.root)}, "

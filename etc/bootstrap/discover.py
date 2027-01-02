@@ -25,6 +25,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 ARCH = os.uname().machine
@@ -269,6 +270,32 @@ def find_rocm(args):
     )
 
 
+def find_cpu():
+    """this process's CPUs and their layout (phlop.cpus: affinity, sysfs, a cgroup quota): the
+    logical and physical counts, the SMT width, and how many packages, NUMA nodes, L3 caches and
+    core kinds they make; found False (why) without phlop.cpus (tpp/phlop older than it)"""
+    phlop = Path(__file__).resolve().parents[2] / "tpp" / "phlop"
+    if phlop.is_dir() and str(phlop) not in sys.path:
+        sys.path.insert(0, str(phlop))
+    try:
+        from phlop.cpus import topology
+    except ImportError as e:
+        return dict(found=False, why=f"no phlop.cpus ({e})")
+    t = topology()
+    kinds = {c.kind for c in t.cpus if c.kind}
+    return dict(
+        found=True,
+        logical=t.logical,
+        physical=t.physical,
+        smt=t.smt,
+        packages=len(t.packages),
+        numa_nodes=len(t.numa_nodes),
+        l3_groups=len(t.l3_groups),
+        kinds=",".join(f"{k}:{len(t.of_kind(k))}" for k in sorted(kinds)),
+        quota=t.quota if t.quota is not None else 0,
+    )
+
+
 def discover(args):
     mpi = find_mpi(args)
     found = dict(
@@ -282,6 +309,7 @@ def discover(args):
         )
     found["gpu"] = gpu
     found["compiler"] = choose_compiler(args, gpu, found["cuda"])
+    found["cpu"] = find_cpu()
     return found
 
 
@@ -367,6 +395,15 @@ def report(found):
             if g["found"]
             else f"{k:<5} none: {g['why']}"
         )
+    c = found["cpu"]
+    lines.append(
+        f"cpu   {c['logical']} logical, {c['physical']} physical (smt {c['smt']}), "
+        f"{c['packages']} package(s), {c['numa_nodes']} numa node(s), {c['l3_groups']} L3"
+        + (f", kinds {c['kinds']}" if c["kinds"] else "")
+        + (f", quota {c['quota']}" if c["quota"] else "")
+        if c["found"]
+        else f"cpu   unknown: {c['why']}"
+    )
     lines.append(f"gpu   {found['gpu']}")
     cc = found["compiler"]
     lines.append(

@@ -24,6 +24,6 @@ Every fact is a string, by path.
 
 | Name | What |
 |---|---|
-| `damn::bootstrap::entries` | `(path, value)` pairs; paths are `<area>/<probe>/<key>`, `<area>/<probe>/ok`, `toolchain/<area>/<key>` and `settings`. Empty without a bootstrap |
+| `damn::bootstrap::entries` | `(path, value)` pairs; paths are `<area>/<probe>/<key>`, `<area>/<probe>/ok`, `toolchain/<area>/<key>`, `cpu/<key>` and `settings`. `cpu/` is this process's CPUs from phlop.cpus (tpp/phlop): `logical`, `physical`, `smt`, `packages`, `numa_nodes`, `l3_groups`, `kinds` (`kind:count,...` on hybrid parts), `quota` (a cgroup CPU quota, 0 for none) and `found` (0 without phlop.cpus). Empty without a bootstrap |
 | `damn::bootstrap::get<T>(path, fallback)` | a fact as `T` (kul's `from_string`), `fallback` without it, e.g. `get<double>("mpi/exchange_node/latency_s", 1e-6)` |
 | `damn::bootstrap::tree()` | the facts as a bon tree (`damn/core/bon.hpp`): `bon::find(tree(), "mpi")` for an area's |
